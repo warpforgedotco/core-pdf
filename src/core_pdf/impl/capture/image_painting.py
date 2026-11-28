@@ -130,6 +130,8 @@ def image_overprint(self: TextState, stencil: bool, source: ImageSource) -> int 
     """The process components an image marks while overprinting: an image mask, those of
     the current colour; any other image, those of its colour space."""
     if not self.graphics.fill_overprint and not self.capture_cmyk:
+        if not stencil and not self.uses_spot:
+            self.note_raw_spot(self.resolver.deep_resolve(source.dictionary.get("ColorSpace")))
         return None
     if stencil:
         return self.capture_overprint(stroke=False)

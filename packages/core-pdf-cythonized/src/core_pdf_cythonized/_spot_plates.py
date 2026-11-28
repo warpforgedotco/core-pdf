@@ -43,6 +43,30 @@ def ratio(numerator: cython.double, denominator: cython.double) -> cython.double
     return clamp_unit(numerator / denominator)
 
 
+@cython.cfunc
+def plate_fits(
+    plate: cython.uchar[:, :, :],
+    rows: cython.Py_ssize_t,
+    cols: cython.Py_ssize_t,
+    channels: cython.Py_ssize_t,
+) -> cython.bint:
+    return plate.shape[0] == rows and plate.shape[1] == cols and plate.shape[2] == channels
+
+
+@cython.cfunc
+def plane_fits(
+    plane: cython.uchar[:, :], rows: cython.Py_ssize_t, cols: cython.Py_ssize_t
+) -> cython.bint:
+    return plane.shape[0] == rows and plane.shape[1] == cols
+
+
+@cython.cfunc
+def floats_fit(
+    plane: cython.float[:, :], rows: cython.Py_ssize_t, cols: cython.Py_ssize_t
+) -> cython.bint:
+    return plane.shape[0] == rows and plane.shape[1] == cols
+
+
 @cython.boundscheck(False)
 @cython.wraparound(False)
 def composite_spot_plate(
@@ -67,11 +91,14 @@ def composite_spot_plate(
     group's own (GROUP), layer the paint's colour, whose components it does not mark (bits of
     marked) hold the complements of its tints (NAMED; one component on a K pass's plate).
     source is the alpha the element composited with, element_alpha the alpha after it
-    composited with that backdrop, backdrop_alpha the backdrop's, a byte each. A group's
-    share is source / group_alpha where it gives one, else source / element_alpha. With
-    cover, the knockout shape, the element replaces previous, the plate before, by it: (Pe ae
-    + (1 - shape) (Pc ac - Pb ab)) / ar, current being ac and result ar. Every value is
-    clamped to 0 to 1 and rounded to a byte.
+    composited with that backdrop, backdrop_alpha the backdrop's, a byte each; the element
+    takes source / element_alpha of its own value. A non-isolated group, given its own alpha
+    group_alpha, first has its backdrop removed (ISO 32000-2 11.4.8): C = G + (G - Pb)
+    (ab / ag - ab). With cover, the knockout shape, the element replaces previous, the plate
+    before, by it: (Pe ae + (1 - shape) (Pc ac - Pb ab)) / ar, current being ac and result
+    ar. Every value is clamped to 0 to 1 and rounded to a byte. Every array must have values'
+    rows and columns, a plate its components too, and layer at least as many: ValueError
+    otherwise.
     """
     rows: cython.Py_ssize_t = values.shape[0]
     cols: cython.Py_ssize_t = values.shape[1]
@@ -86,6 +113,28 @@ def composite_spot_plate(
         raise ValueError("a knockout plate needs the plate before")
     if mode == NAMED and not has_layer:
         raise ValueError("a paint naming the plate needs its layer")
+    if (
+        (has_below and not plate_fits(below, rows, cols, channels))
+        or (has_inner and not plate_fits(inner, rows, cols, channels))
+        or (has_previous and not plate_fits(previous, rows, cols, channels))
+    ):
+        raise ValueError("every plate must have values' rows, columns and components")
+    if has_layer and (
+        layer.shape[0] != rows or layer.shape[1] != cols or layer.shape[2] < channels
+    ):
+        raise ValueError("layer must have values' rows and columns, and its components")
+    if not (
+        plane_fits(source, rows, cols)
+        and plane_fits(result, rows, cols)
+        and plane_fits(current, rows, cols)
+        and plane_fits(backdrop_alpha, rows, cols)
+        and plane_fits(element_alpha, rows, cols)
+    ):
+        raise ValueError("every alpha must have values' rows and columns")
+    if (has_group and not floats_fit(group_alpha, rows, cols)) or (
+        knockout and not floats_fit(cover, rows, cols)
+    ):
+        raise ValueError("group_alpha and cover must have values' rows and columns")
     i: cython.Py_ssize_t
     j: cython.Py_ssize_t
     k: cython.Py_ssize_t
@@ -101,16 +150,21 @@ def composite_spot_plate(
     ar: cython.double
     ca: cython.double
     p: cython.double
+    ga: cython.double
+    removal: cython.double
+    g: cython.double
     with cython.nogil:
         for i in range(rows):
             for j in range(cols):
                 s = UNIT_FROM_BYTE[source[i, j]]
                 ea = UNIT_FROM_BYTE[element_alpha[i, j]]
                 ba = UNIT_FROM_BYTE[backdrop_alpha[i, j]]
-                if mode == 3 and has_group:  # GROUP
-                    share = ratio(s, cython.cast(cython.double, group_alpha[i, j]))
-                else:
-                    share = ratio(s, ea)
+                share = ratio(s, ea)
+                removal = 0.0
+                if mode == 3 and has_group:  # GROUP, non-isolated
+                    ga = cython.cast(cython.double, group_alpha[i, j])
+                    if ga > 0.0:
+                        removal = ba / ga - ba
                 kept = ratio(ba, ea) if ea > 0.0 else 1.0
                 sh = 0.0
                 if knockout:
@@ -131,8 +185,11 @@ def composite_spot_plate(
                         e = b * (1.0 - share)
                     elif mode == 2:  # KEPT
                         e = b * kept
+                    elif has_inner:
+                        g = UNIT_FROM_BYTE[inner[i, j, k]]
+                        e = b + share * (g + (g - b) * removal - b)
                     else:
-                        e = b + share * ((UNIT_FROM_BYTE[inner[i, j, k]] if has_inner else 0.0) - b)
+                        e = b * (1.0 - share)
                     if knockout:
                         p = UNIT_FROM_BYTE[previous[i, j, k]]
                         if sh > 0.0:
@@ -153,6 +210,8 @@ def apply_spot_plate(pixels: cython.uchar[:, :, :], ink: cython.uchar[:, :, :]) 
     rows: cython.Py_ssize_t = pixels.shape[0]
     cols: cython.Py_ssize_t = pixels.shape[1]
     channels: cython.Py_ssize_t = ink.shape[2]
+    if pixels.shape[2] < 3:
+        raise ValueError("pixels must have at least three components")
     if ink.shape[0] != rows or ink.shape[1] != cols or (channels != 1 and channels != 3):
         raise ValueError("ink must have pixels' rows and columns, and one or three components")
     single: cython.bint = channels == 1

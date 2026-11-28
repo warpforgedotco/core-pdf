@@ -10,7 +10,8 @@ implement. This compares them bit for bit on random plates, alphas, shapes and l
 on edge cases: alpha 0 and 1 everywhere, empty boxes, widths of 1 and odd widths, plates of
 one and three components, every input that may be missing missing, NaN and infinite
 floats, views that are not contiguous, and a window composited in bands of
-raster_spots.BAND rows, as composite_plates does, against the whole.
+raster_spots.BAND rows, as composite_plates does, against the whole. Arguments whose
+extents or components do not match must raise ValueError.
 
 uv run --all-packages python scripts/check_spot_plates.py [random cases]
 """
@@ -81,10 +82,12 @@ def reference_composite(
             s = unit(int(source[i, j]))
             ea = unit(int(element_alpha[i, j]))
             ba = unit(int(backdrop_alpha[i, j]))
+            share = ratio(s, ea)
+            removal = 0.0
             if mode == GROUP and group_alpha is not None:
-                share = ratio(s, float(group_alpha[i, j]))
-            else:
-                share = ratio(s, ea)
+                group = float(group_alpha[i, j])
+                if group > 0.0:
+                    removal = ba / group - ba
             kept = ratio(ba, ea) if ea > 0.0 else 1.0
             covered = 0.0
             if cover is not None:
@@ -102,9 +105,11 @@ def reference_composite(
                     e = b * (1.0 - share)
                 elif mode == KEPT:
                     e = b * kept
+                elif inner is not None:
+                    own = unit(int(inner[i, j, k]))
+                    e = b + share * (own + (own - b) * removal - b)
                 else:
-                    own = unit(int(inner[i, j, k])) if inner is not None else 0.0
-                    e = b + share * (own - b)
+                    e = b * (1.0 - share)
                 if cover is not None:
                     assert previous is not None
                     p = unit(int(previous[i, j, k]))
@@ -255,6 +260,87 @@ def edge_shapes() -> list[tuple[int, int]]:
     ]
 
 
+def mismatch_failures() -> list[str]:
+    """Arguments whose extents or components do not match must raise ValueError rather than
+    reach the unchecked loops."""
+    rows, columns = 4, 5
+    plate = numpy.zeros((rows, columns, 3), numpy.uint8)
+    alpha = numpy.zeros((rows, columns), numpy.uint8)
+    floats = numpy.zeros((rows, columns), numpy.float32)
+    layer = numpy.zeros((rows, columns, 4), numpy.uint8)
+
+    def composite(**changes: Any) -> list[Any]:
+        arguments = {
+            "values": plate.copy(),
+            "below": plate,
+            "inner": plate,
+            "previous": plate,
+            "layer": layer,
+            "marked": 0,
+            "source": alpha,
+            "result": alpha,
+            "current": alpha,
+            "backdrop_alpha": alpha,
+            "element_alpha": alpha,
+            "group_alpha": floats,
+            "cover": floats,
+            "mode": GROUP,
+        }
+        arguments.update(changes)
+        return list(arguments.values())
+
+    short_plate = numpy.zeros((rows - 1, columns, 3), numpy.uint8)
+    narrow_plate = numpy.zeros((rows, columns - 1, 3), numpy.uint8)
+    single = numpy.zeros((rows, columns, 1), numpy.uint8)
+    cases: list[tuple[str, Callable[[], None]]] = [
+        ("below of other rows", lambda: composite_spot_plate(*composite(below=short_plate))),
+        ("inner of other components", lambda: composite_spot_plate(*composite(inner=single))),
+        (
+            "previous of other columns",
+            lambda: composite_spot_plate(*composite(previous=narrow_plate)),
+        ),
+        (
+            "layer of fewer components",
+            lambda: composite_spot_plate(*composite(layer=plate[..., :2], mode=NAMED)),
+        ),
+        ("source of other rows", lambda: composite_spot_plate(*composite(source=alpha[:-1]))),
+        ("result of other columns", lambda: composite_spot_plate(*composite(result=alpha[:, :-1]))),
+        ("current of other rows", lambda: composite_spot_plate(*composite(current=alpha[1:]))),
+        (
+            "backdrop alpha of other columns",
+            lambda: composite_spot_plate(*composite(backdrop_alpha=alpha[:, 1:])),
+        ),
+        (
+            "element alpha of other rows",
+            lambda: composite_spot_plate(*composite(element_alpha=alpha[:-1])),
+        ),
+        (
+            "group alpha of other rows",
+            lambda: composite_spot_plate(*composite(group_alpha=floats[:-1])),
+        ),
+        ("cover of other columns", lambda: composite_spot_plate(*composite(cover=floats[:, :-1]))),
+        (
+            "a knockout without the plate before",
+            lambda: composite_spot_plate(*composite(previous=None)),
+        ),
+        (
+            "a named paint without its layer",
+            lambda: composite_spot_plate(*composite(layer=None, mode=NAMED)),
+        ),
+        ("pixels of two components", lambda: apply_spot_plate(layer[..., :2], single)),
+        ("ink of other rows", lambda: apply_spot_plate(layer, single[:-1])),
+        ("ink of two components", lambda: apply_spot_plate(layer, plate[..., :2])),
+    ]
+    failures = []
+    for name, call in cases:
+        try:
+            call()
+        except ValueError:
+            continue
+        failures.append(f"{name}: no ValueError")
+    return failures
+
+
 def run(check: Callable[[], str | None], name: str, failures: list[str]) -> None:
     message = check()
     if message is not None:
@@ -332,6 +418,9 @@ def main(argv: list[str]) -> int:
                 failures,
             )
             checked += 1
+    mismatches = mismatch_failures()
+    failures.extend(mismatches)
+    checked += 16
     for failure in failures[:20]:
         print(failure)
     print(f"{checked} spot plate kernel cases: {len(failures)} differ from the reference")

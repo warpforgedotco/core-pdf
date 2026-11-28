@@ -375,6 +375,8 @@ class TextState(RecoveringTextState):
     # one has its overprint parameter on, whatever it marks.
     uses_overprint: bool
     overprint_on: bool
+    # Whether a colour space naming a spot colorant is painted in (graphics.overprint.names_spot).
+    uses_spot: bool
     text_layout: TextLayout | None
     stream_executor: CaptureStreamExecutor
     stream_executor_type = CaptureStreamExecutor
@@ -428,6 +430,7 @@ class TextState(RecoveringTextState):
         self.ancestors_without_cmyk = {}
         self.uses_overprint = False
         self.overprint_on = False
+        self.uses_spot = False
 
         raster_font_provider = getattr(document, "raster_font_provider", None)
         resolver_context = getattr(document.resolver, "semantic_context", None)
@@ -838,6 +841,7 @@ class TextState(RecoveringTextState):
             matrix=None if matrix == IDENTITY_MATRIX else matrix,
             overprints=nested.uses_overprint,
             overprint_on=nested.overprint_on,
+            uses_spot=nested.uses_spot,
         )
 
     @cites(
@@ -1011,6 +1015,8 @@ class TextState(RecoveringTextState):
     captured_image_source = image_painting.captured_image_source
     paint_image = image_painting.paint_image
     image_overprint = image_painting.image_overprint
+    set_color_space = paint_sources.set_color_space
+    note_raw_spot = paint_sources.note_raw_spot
     paint_inline_image = image_painting.paint_inline_image
     paint_shading = image_painting.paint_shading
 

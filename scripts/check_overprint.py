@@ -1280,7 +1280,49 @@ def second_review_cases() -> list[Case]:
             ),
             ((BACKDROP_ONLY, SPOT_FULL), (OVERLAP, SPOT_FULL), (PAINT_ONLY, MAGENTA)),
         ),
+        Case(
+            # The page overprints only with every process component marked, which changes
+            # nothing but the spot plate it keeps: simulation must see it.
+            "simulation keeps a spot under a paint overprinting every process component",
+            document(
+                b"",
+                b"/Off gs /Spot cs 1 sc "
+                + BACKDROP_RECT
+                + b"/On0 gs 0 1 0 0 k "
+                + PAINT_RECT
+                + b" f",
+            ),
+            regions(SPOT_FULL, MAGENTA, (0.0, 1.0, 1.0, 0.0)),
+            "simulate",
+        ),
     ]
+
+
+def opacity_form(colour: bytes) -> bytes:
+    """A form XObject (object 10) whose non-isolated DeviceCMYK group fills the paint's
+    rectangle with colour, overprinting."""
+    return stream(
+        b"/Type /XObject /Subtype /Form /BBox [0 0 200 200] "
+        b"/Group << /S /Transparency /CS /DeviceCMYK >> /Resources << "
+        + EXTGSTATES
+        + SPACES
+        + b">>",
+        b"/On0 gs " + colour + b" " + PAINT_RECT + b" f",
+    )
+
+
+def group_opacity_sames() -> list[Same]:
+    """A spot painted in a non-isolated group at half opacity over the transparent page
+    group keeps its full tint there, sharing the group's alpha, as the same colour in process
+    components does: its plate composites as the group's colour does (11.4.8)."""
+    half = b"/ExtGState << /G50 << /ca 0.5 /CA 0.5 >> "
+    spot, process = (
+        document(CMYK_GROUP, b"/G50 gs /X10 Do", [opacity_form(colour)]).replace(
+            b"/ExtGState << ", half, 1
+        )
+        for colour in (b"/Spot cs 1 sc", b"0 0.5 1 0 k")
+    )
+    return [Same("a spot in a group at half opacity keeps its full tint", spot, process)]
 
 
 def review_cases() -> list[Case]:
@@ -1698,7 +1740,7 @@ def main(argv: list[str]) -> int:
     failures = []
     for case in cases:
         failures.extend(check_case(case))
-    sames = [*same_cases(), *icc_group_sames(), *spot_sames()]
+    sames = [*same_cases(), *icc_group_sames(), *spot_sames(), *group_opacity_sames()]
     for same in sames:
         failures.extend(check_same(same))
     failures.extend(text_failures())

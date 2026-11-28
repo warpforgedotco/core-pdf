@@ -64,8 +64,8 @@ composite MuPDF's overprint simulation makes of its spot plates).
 
 from __future__ import annotations
 
-import zlib
 from collections.abc import Sequence
+lazy import zlib
 
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.spec.citations import cites
@@ -195,6 +195,18 @@ def overprint_marks(
     if kind in {"Separation", "DeviceN"}:
         return colorant_marks(kind, space.colorants, device=device)
     return None
+
+
+def names_spot(space: ColorSpace | None) -> bool:
+    """Whether a Separation or DeviceN space, or an Indexed space over one, names a spot
+    colorant: one other than the process colorants, None and All."""
+    while space is not None and space.kind == "Indexed":
+        space = space.base
+    if space is None or space.kind not in {"Separation", "DeviceN"}:
+        return False
+    return any(
+        name not in PROCESS_COLORANTS and name not in {"None", "All"} for name in space.colorants
+    )
 
 
 def process_color(space: ColorSpace, color: Sequence[float]) -> tuple[float, ...] | None:

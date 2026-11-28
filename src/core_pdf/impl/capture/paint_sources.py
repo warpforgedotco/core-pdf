@@ -16,7 +16,9 @@ from core_pdf.impl.graphics.color import color_operands_to_cmyk, color_operands_
 from core_pdf.impl.graphics.color_spec import GRAY_RGB_KINDS
 from core_pdf.impl.graphics.overprint import (
     ALL_PROCESS,
+    SPOT,
     knockout_marks,
+    names_spot,
     overprint_marks,
     paints_tints,
     process_color,
@@ -25,6 +27,7 @@ from core_pdf.impl.graphics.overprint import (
 )
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_content import model
+from core_pdf.impl.spec.s_07_content.interpreter import ContentInterpreter
 from core_pdf.impl.spec.s_08_graphics.color import color_space_paints
 from core_pdf.impl.spec.s_08_graphics.color_rendering import override_color_rendering
 from core_pdf.impl.spec.s_08_graphics.default_spaces import (
@@ -36,6 +39,7 @@ from core_pdf.impl.spec.s_08_graphics.matrix import IDENTITY_MATRIX
 
 if TYPE_CHECKING:
     from core_pdf.impl.capture.recording import TextState
+    from core_pdf.impl.spec.s_07_content.interpreter import ContentOperands
 
 
 def initial_pattern(self: TextState, *, stroke: bool) -> bool:
@@ -106,6 +110,26 @@ def capture_color(self: TextState, *, stroke: bool) -> tuple[float, ...] | None:
     return result
 
 
+def set_color_space(self: TextState, operands: ContentOperands, *, stroke: bool) -> None:
+    """cs and CS, noting a space that names a spot colorant, or a Pattern space whose
+    underlying space does (uses_spot); the colour operators themselves stay native."""
+    ContentInterpreter.set_color_space(self, operands, stroke=stroke)
+    if self.uses_spot:
+        return
+    graphics = self.graphics
+    space = graphics.stroke_space if stroke else graphics.fill_space
+    if names_spot(space.base if space is not None and space.kind == "Pattern" else space):
+        self.uses_spot = True
+
+
+def note_raw_spot(self: TextState, space: object) -> None:
+    """Note an image's or a shading's ColorSpace entry, a resolved PDF object, that names a
+    spot colorant (uses_spot)."""
+    marks = raw_overprint_marks(space, device=True)
+    if marks is not None and marks & SPOT:
+        self.uses_spot = True
+
+
 def capture_overprint(self: TextState, *, stroke: bool) -> int | None:
     """The process components a paint with the current stroking or nonstroking colour
     marks while that overprint parameter is on (graphics.overprint.overprint_marks), or
@@ -170,6 +194,8 @@ def overprint_color(
 def capture_space_overprint(self: TextState, space: object) -> int | None:
     """capture_overprint for an image or a shading painted in space, a resolved ColorSpace
     entry, which the nonstroking overprint parameter governs."""
+    if not self.uses_spot:
+        self.note_raw_spot(space)
     on = self.graphics.fill_overprint
     if not on and not self.capture_cmyk:
         return None
@@ -260,6 +286,7 @@ def capture_pattern(self: TextState, pattern: object) -> PatternPaint | None:
         if isinstance(cached, TilingPattern):
             self.uses_overprint |= cached.overprints
             self.overprint_on |= cached.overprint_on
+            self.uses_spot |= cached.uses_spot
         return cached
     result: PatternPaint | None = None
     if isinstance(pattern, model.ShadingPattern):
@@ -272,6 +299,8 @@ def capture_pattern(self: TextState, pattern: object) -> PatternPaint | None:
             with suppress(ValueError):
                 rendering = override_color_rendering(values, rendering)
         matrix = pattern.matrix
+        if not self.uses_spot:
+            self.note_raw_spot(shading_space(self.capture_shading_dictionary(pattern.dictionary)))
         result = ShadingPattern(
             self.capture_shading_dictionary(pattern.dictionary),
             color_rendering=rendering,
@@ -292,5 +321,6 @@ def capture_pattern(self: TextState, pattern: object) -> PatternPaint | None:
             # Overprinting in a cell is the page's too, for simulation to see.
             self.uses_overprint |= result.overprints
             self.overprint_on |= result.overprint_on
+            self.uses_spot |= result.uses_spot
     pins = tuple(spaces for spaces in (defaults, self.ancestor_spaces) if spaces is not None)
     return self.capture_patterns.put_key(pattern, cache_key, result, pins)

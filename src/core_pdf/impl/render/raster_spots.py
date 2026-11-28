@@ -577,6 +577,8 @@ def composite_band(
         mode = ERASED if channels[4] else KEPT
     else:
         mode = GROUP
+    # A non-isolated group's own alpha, by which its backdrop is removed from its plates
+    # before they composite, as from its colour (11.4.8).
     group_alpha = (
         group.source_alpha[rows, columns]
         if channels is None and group.backdrop is not None and group.source_alpha is not None
