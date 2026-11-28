@@ -566,7 +566,9 @@ def batch_of(batch: Callable[[Any], Any], rows: Inputs) -> Any:
 
 
 def same_bits(found: Any, expected: Any) -> bool:
-    """Equal bit for bit: -0.0 is not 0.0, and a NaN only matches the same NaN."""
+    """Equal bit for bit: float64 both, -0.0 is not 0.0, and a NaN only matches the same NaN."""
+    if not isinstance(found, numpy.ndarray) or found.dtype != numpy.float64:
+        return False
     return found.shape == expected.shape and numpy.array_equal(
         found.view(numpy.uint64), expected.view(numpy.uint64)
     )
@@ -604,12 +606,31 @@ def check_function(function: object, rows: Inputs) -> tuple[int, list[str]]:
         wanted = numpy.asarray(expected, dtype=numpy.float64)
         found = batch_of(batch, succeeded)
         if found is None:
-            if numpy.isnan(wanted).any():
-                continue  # a NaN is left to one at a time, which then finds it
-            if not exact and not numpy.isfinite(numpy.asarray(succeeded)).all():
-                continue  # so is an input that is not finite, but a sampled function's batch
-            problems.append(f"{label}: the batch fails where every input succeeds: {function!r}")
-        elif not same_bits(found, wanted):
+            finite_inputs = numpy.isfinite(numpy.asarray(succeeded, dtype=numpy.float64)).all(
+                axis=1
+            )
+            finite_outputs = ~numpy.isnan(wanted).any(axis=1)
+            # A NaN output, or an input that is not finite (but not a sampled function's), may
+            # be left to one at a time, which then finds it; the batch of the other rows must
+            # still succeed and match.
+            excused = ~finite_outputs | (~finite_inputs if not exact else False)
+            if not excused.any():
+                problems.append(
+                    f"{label}: the batch fails where every input succeeds: {function!r}"
+                )
+                continue
+            clean = (~excused).tolist()
+            if not any(clean):
+                continue
+            compared += 1
+            found = batch_of(batch, [row for row, keep in zip(succeeded, clean) if keep])
+            wanted = wanted[~excused]
+            if found is None:
+                problems.append(
+                    f"{label}: the batch fails on finite inputs and outputs: {function!r}"
+                )
+                continue
+        if not same_bits(found, wanted):
             problems.append(f"{label}: the batch differs for {function!r}")
     return compared, problems
 
@@ -857,13 +878,29 @@ def function_pages() -> list[tuple[str, bytes]]:
     return pages
 
 
-def rendered(source: bytes) -> bytes:
-    """The page's pixels, or the error rendering it raised."""
-    with PdfDocument(source) as pdf:
-        try:
-            return bytes(pdf.pages[0].render().rasterize().pixels)
-        except Exception as error:  # noqa: BLE001 - the error must be the same both ways
-            return f"{type(error).__name__}: {error}".encode()
+def rendered(source: bytes) -> tuple[bytes | None, str | None]:
+    """The page's pixels, or None and the error rendering it raised."""
+    try:
+        with PdfDocument(source) as pdf:
+            return bytes(pdf.pages[0].render().rasterize().pixels), None
+    except Exception as error:  # noqa: BLE001 - a page that fails is reported
+        return None, f"{type(error).__name__}: {error}"
+
+
+def compare_page(label: str, source: bytes) -> list[str]:
+    """The page rendered with the batch forms and without them: any failure to render is a
+    problem, and the pixels must be the same."""
+    with_batch, batch_error = rendered(source)
+    with without_batches():
+        one_by_one, error = rendered(source)
+    problems = [
+        f"page: {label} fails to render {mode}: {message}"
+        for mode, message in (("with batches", batch_error), ("one at a time", error))
+        if message is not None
+    ]
+    if not problems and with_batch != one_by_one:
+        problems.append(f"page: {label} differs")
+    return problems
 
 
 @contextmanager
@@ -905,21 +942,13 @@ def main(argv: list[str]) -> int:
         for shading_type in (2, 3):
             for placement in PLACEMENTS:
                 source = page(space, c0, c1, shading_type, placement)
-                with_batch = rendered(source)
-                with without_batches():
-                    one_by_one = rendered(source)
                 pages += 1
-                if with_batch != one_by_one:
-                    problems.append(
-                        f"page: {space[:24]!r} type {shading_type} under {placement!r} differs"
-                    )
+                problems += compare_page(
+                    f"{space[:24]!r} type {shading_type} under {placement!r}", source
+                )
     for label, source in function_pages():
-        with_batch = rendered(source)
-        with without_batches():
-            one_by_one = rendered(source)
         pages += 1
-        if with_batch != one_by_one:
-            problems.append(f"page: {label} differs")
+        problems += compare_page(label, source)
     for problem in problems[:20]:
         print(problem)
     print(
