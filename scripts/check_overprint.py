@@ -1428,6 +1428,49 @@ def review_cases() -> list[Case]:
             regions(SPOT_FULL, SPOT_LIGHT, SPOT_LIGHT),
             known=True,
         ),
+        *devicen_over_separation_cases(),
+    ]
+
+
+def devicen_over_separation_cases() -> list[Case]:
+    """An overprinting DeviceN space naming a spot and another replaces the plate of a
+    Separation of that spot, as Ghent Output Suite patch 8.01 checks: "Spot colourant named
+    in source space" takes Cs (Table 146), the DeviceN tint, which its own plate holds, so the
+    Separation's plate gives way to it -- a fill, and a shading, whose function gives the
+    tints."""
+    pair = b"[/DeviceN [/Spot /Spot2] /DeviceCMYK 10 0 R]"
+    both = (0.3, 0.2, 0.4, 0.0)
+    return [
+        Case(
+            "a DeviceN fill naming a spot replaces a Separation of it",
+            with_spot_pair(
+                document(
+                    CMYK_GROUP, SPOT_UNDER + b"/SS cs 0.4 0 sc " + PAINT_RECT + b" f", [SPOT_PAIR]
+                )
+            ),
+            regions(SPOT_FULL, SPOT_LIGHT, SPOT_LIGHT),
+        ),
+        Case(
+            "a DeviceN fill naming a spot and another replaces a Separation of the spot",
+            with_spot_pair(
+                document(
+                    CMYK_GROUP, SPOT_UNDER + b"/SS cs 0.4 1 sc " + PAINT_RECT + b" f", [SPOT_PAIR]
+                )
+            ),
+            regions(SPOT_FULL, both, both),
+        ),
+        Case(
+            "a DeviceN shading naming a spot replaces a Separation of it",
+            with_shadings(
+                document(
+                    CMYK_GROUP,
+                    SPOT_UNDER + b"/On0 gs q " + PAINT_RECT + b" W n /Sh sh Q",
+                    [SPOT_PAIR],
+                ),
+                b"/Sh " + constant_shading(pair, b"0.4 0"),
+            ),
+            regions(SPOT_FULL, SPOT_LIGHT, SPOT_LIGHT),
+        ),
     ]
 
 

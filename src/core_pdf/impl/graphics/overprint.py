@@ -132,8 +132,32 @@ def colorant_marks(kind: str, names: Sequence[str], *, device: bool = True) -> i
 def spot_plate(names: set[str]) -> int:
     """The number of the plate a paint naming the spot colorants names paints on: the same
     for the same set in any order, from a CRC-32 of the names, whose collisions between the
-    few spots of a page are negligible; never 0."""
-    return zlib.crc32("\0".join(sorted(names)).encode("utf-8", "surrogatepass")) | 1 << 32
+    few spots of a page are negligible; never 0. The names are kept for plate_spots."""
+    key = zlib.crc32("\0".join(sorted(names)).encode("utf-8", "surrogatepass")) | 1 << 32
+    if key not in PLATE_SPOTS:
+        PLATE_SPOTS[key] = frozenset(names)
+    return key
+
+
+# The spot colorants each plate number spot_plate gave stands for.
+PLATE_SPOTS: dict[int, frozenset[str]] = {}
+
+
+@cites(
+    "ISO 32000-2",
+    "11.7.4.5",
+    introduced="1.4",
+    rule="an overprinting paint naming every spot colourant of a plate takes the source's "
+    "value for each of them",
+)
+def replaces_plate(named: int, key: int) -> bool:
+    """Whether a paint on plate named sets every spot colorant of plate key, another plate,
+    so that plate's ink there gives way to the paint's: "Spot colourant named in source
+    space" takes the source's value (Table 146), which the paint's own plate holds. A plate
+    naming a colorant the paint does not name as well is kept whole, its other colorants
+    being the backdrop's: a plate holds its colorants' ink together, which cannot be split."""
+    spots = PLATE_SPOTS.get(key)
+    return spots is not None and spots <= PLATE_SPOTS.get(named, frozenset())
 
 
 def spot_key(marks: int | None) -> int:
