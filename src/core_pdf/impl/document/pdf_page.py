@@ -558,9 +558,11 @@ class PdfPage:
         annotations = tuple(self.get_annotations()) if options.include_annotations else None
         program = self.get_page_program(fields=fields, annotations=annotations or None)
         mode = options.overprint
+        # A page that does not overprint renders the same either way, so whether the
+        # document is PDF/X, which may parse its XMP, is asked only of one that does.
         simulate = (
-            (mode == "simulate" or (mode == "auto" and self.document.is_pdfx))
-            and program.overprints
+            program.overprints
+            and (mode == "simulate" or (mode == "auto" and self.document.is_pdfx))
             and simulates_overprint(self.resolve_transparency_group_space())
         )
         if simulate:
