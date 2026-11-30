@@ -163,8 +163,9 @@ def rgb(image: RasterImage) -> numpy.ndarray:
 def core_render(data: bytes, index: int, mode: str, scale: float) -> numpy.ndarray:
     with PdfDocument(data) as pdf:
         page = pdf.pages[index]
+        # The CropBox, as MuPDF and Ghostscript (-dUseCropBox) render, not the MediaBox.
         image = page.render(RenderOptions(overprint=mode)).rasterize(
-            scale=scale, background=(255, 255, 255, 255)
+            scale=scale, background=(255, 255, 255, 255), crop=page.crop_box
         )
         return rgb(image)
 
@@ -328,54 +329,66 @@ def main(argv: list[str]) -> int:
     differing = 0
     misdetected = []
     totals = {mode: [0.0, 0] for mode in MODES}
+    failed: list[str] = []
     for path in files:
-        data = path.read_bytes()
-        with PdfDocument(data) as pdf:
-            count = len(pdf.pages)
-            is_pdfx = pdf.is_pdfx
-            how = detection(pdf)
-        if not is_pdfx:
-            misdetected.append(path.name)
-        print(f"{path.name}: pdfx={is_pdfx} {how}")
-        gs_pages = gs_renders(path, args.dpi) if args.gs else []
-        for index in range(count):
-            pages += 1
-            renders = {mode: core_render(data, index, mode, scale) for mode in MODES}
-            refs: dict[str, numpy.ndarray] = {}
-            if args.mupdf:
-                refs["MuPDF"] = mupdf_render(data, index, scale)
-            if args.gs and index < len(gs_pages):
-                refs["gs"] = gs_pages[index]
-            same = numpy.array_equal(renders["auto"], renders["groups"])
-            simulated = numpy.array_equal(renders["auto"], renders["simulate"])
-            differing += not same
-            cells = []
-            for mode in MODES:
-                shares = []
-                for reference, pixels in refs.items():
-                    share = far_share(renders[mode], pixels)
-                    agree[mode, reference] += share <= AGREE
-                    shares.append(f"{reference} {share:6.2%}")
-                cells.append(f"{mode} [{', '.join(shares)}]" if shares else mode)
-            note = "auto=groups" if same else "auto=simulate" if simulated else "auto differs"
-            print(f"  page {index + 1}: {note}; " + "; ".join(cells))
-            if args.time:
-                line = []
+        try:
+            data = path.read_bytes()
+            with PdfDocument(data) as pdf:
+                count = len(pdf.pages)
+                is_pdfx = pdf.is_pdfx
+                how = detection(pdf)
+            if not is_pdfx:
+                misdetected.append(path.name)
+            print(f"{path.name}: pdfx={is_pdfx} {how}")
+            gs_pages = []
+            if args.gs:
+                try:
+                    gs_pages = gs_renders(path, args.dpi)
+                except (OSError, subprocess.CalledProcessError) as error:
+                    print(f"  gs failed: {error}")
+            for index in range(count):
+                pages += 1
+                renders = {mode: core_render(data, index, mode, scale) for mode in MODES}
+                refs: dict[str, numpy.ndarray] = {}
+                if args.mupdf:
+                    refs["MuPDF"] = mupdf_render(data, index, scale)
+                if args.gs and index < len(gs_pages):
+                    refs["gs"] = gs_pages[index]
+                same = numpy.array_equal(renders["auto"], renders["groups"])
+                simulated = numpy.array_equal(renders["auto"], renders["simulate"])
+                differing += not same
+                cells = []
                 for mode in MODES:
-                    seconds, peak = timed(data, index, mode, scale, args.repeat)
-                    totals[mode][0] += seconds
-                    totals[mode][1] = max(totals[mode][1], peak)
-                    line.append(f"{mode} {seconds * 1000:7.1f} ms {peak / 1e6:6.1f} MB")
-                print("    " + "; ".join(line))
-            if args.out:
-                stem = path.stem.replace(" ", "_")
-                for mode, pixels in renders.items():
-                    write_png(args.out / f"{stem}-p{index + 1}-{mode}.png", pixels)
-                for reference, pixels in refs.items():
-                    write_png(args.out / f"{stem}-p{index + 1}-{reference}.png", pixels)
+                    shares = []
+                    for reference, pixels in refs.items():
+                        share = far_share(renders[mode], pixels)
+                        agree[mode, reference] += share <= AGREE
+                        shares.append(f"{reference} {share:6.2%}")
+                    cells.append(f"{mode} [{', '.join(shares)}]" if shares else mode)
+                note = "auto=groups" if same else "auto=simulate" if simulated else "auto differs"
+                print(f"  page {index + 1}: {note}; " + "; ".join(cells))
+                if args.time:
+                    line = []
+                    for mode in MODES:
+                        seconds, peak = timed(data, index, mode, scale, args.repeat)
+                        totals[mode][0] += seconds
+                        totals[mode][1] = max(totals[mode][1], peak)
+                        line.append(f"{mode} {seconds * 1000:7.1f} ms {peak / 1e6:6.1f} MB")
+                    print("    " + "; ".join(line))
+                if args.out:
+                    stem = path.stem.replace(" ", "_")
+                    for mode, pixels in renders.items():
+                        write_png(args.out / f"{stem}-p{index + 1}-{mode}.png", pixels)
+                    for reference, pixels in refs.items():
+                        write_png(args.out / f"{stem}-p{index + 1}-{reference}.png", pixels)
+        except Exception as error:  # noqa: BLE001 -- one bad file must not end the run
+            failed.append(path.name)
+            print(f"{path.name}: failed: {type(error).__name__}: {error}")
     print(f"{len(files)} files, {pages} pages; auto differs from groups on {differing}")
     if misdetected:
         print(f"not taken for PDF/X: {', '.join(misdetected)}")
+    if failed:
+        print(f"failed: {', '.join(failed)}")
     for reference in references:
         counts = ", ".join(f"{mode} {agree[mode, reference]}/{pages}" for mode in MODES)
         cells = f"{AGREE:.1%} of {BLOCK}x{BLOCK} cells > {DELTA} apart"
@@ -390,7 +403,7 @@ def main(argv: list[str]) -> int:
     if args.time:
         for mode, (seconds, peak) in totals.items():
             print(f"{mode}: {seconds:.2f} s in all, peak {peak / 1e6:.1f} MB")
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
