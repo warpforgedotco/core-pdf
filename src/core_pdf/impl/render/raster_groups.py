@@ -35,9 +35,9 @@ lazy from core_pdf_cythonized import (
 if TYPE_CHECKING:
     from core_pdf.impl.render.target import RasterTarget
 
-# Whether depths share idle elementary planes (idle_scratch) and let a popped knockout group
-# go: off, each depth keeps planes of its own for the page, as check_knockout_memory
-# compares.
+# Whether targets made from now on share idle elementary planes between depths (idle_scratch)
+# and let a popped knockout group go (RasterTarget.share_idle_scratch): off, each depth keeps
+# planes of its own for the page, as check_knockout_memory compares.
 SHARE_IDLE_SCRATCH: bool = True
 
 
@@ -357,8 +357,8 @@ def idle_scratch(self: RasterTarget) -> ElementaryScratch | None:
     knockout group's backdrop (synced_parent): such planes are only a copy of some
     backdrop inside a box, which a group starting on them copies again (push_scratch_group),
     as it does on planes another group at the same depth left. None when no planes are
-    idle, or when SHARE_IDLE_SCRATCH is off."""
-    if not SHARE_IDLE_SCRATCH:
+    idle, or when the target does not share them (share_idle_scratch)."""
+    if not self.share_idle_scratch:
         return None
     for depth, scratch in list(self.elementary_scratch.items()):
         if scratch.synced_parent is not None:
@@ -445,7 +445,7 @@ def pop_group(self: RasterTarget) -> RasterGroup:
     scratch = scratches.get(len(self.buffer_stack))
     if scratch is not None and child.pixels is scratch.buffer:
         scratch.dirty = child.paint_window.slices()
-    if child.knockout and SHARE_IDLE_SCRATCH:
+    if child.knockout and self.share_idle_scratch:
         # Planes synced to child's backdrop can never be synced to it again: let child,
         # its pixels and its planes go, and the planes become idle (idle_scratch).
         for other in scratches.values():

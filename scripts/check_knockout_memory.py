@@ -7,9 +7,10 @@ A non-isolated group, and the elementary group each member of a knockout group p
 of its backdrop, its source alpha and its source shape (raster_groups.push_scratch_group).
 The renderer lends one depth's planes to another while no group paints on them and they
 hold no knockout group's backdrop, and lets a popped knockout group go
-(raster_groups.SHARE_IDLE_SCRATCH). Planes another depth left are a stale copy of some
-backdrop, as the planes another group at the same depth left always were, so a group
-starting on them copies its backdrop again and paints the same pixels.
+(RasterTarget.share_idle_scratch, from raster_groups.SHARE_IDLE_SCRATCH). Planes another
+depth left are a stale copy of some backdrop, as the planes another group at the same depth
+left always were, so a group starting on them copies its backdrop again and paints the same
+pixels.
 
 This writes pages that move between depths: soft-masked fills on the page, knockout groups
 with translucent overlapping fills, a fill and stroke and translucent stroked text, a
@@ -17,9 +18,12 @@ knockout group nested in a non-isolated group nested in a knockout group, soft m
 inside them, a group whose bounding box crosses the page's edge, one whose bounding box is
 empty, one whose bounding box reaches far past the page, and one whose bounding box is not
 finite on the page, which core fails to render either way. Each renders, in each overprint
-mode, with the sharing on and off, and the two must agree byte for byte; with it on, the
-page's peak of traced memory must be lower on a page that reaches more depths than it nests
-at once, and no higher on any, but for a few small objects.
+mode, with the sharing on and off, and the two must agree byte for byte. With it on, the
+peak of traced memory, the lower of two runs of each after an untraced one, must be lower by
+a page buffer at least on every page that renders (each reaches more depths than it nests at
+once, or pops a knockout group before the next), and no higher, but for a few small objects,
+on the one that fails. The page has no group colour space, so "simulate" composites it in
+DeviceCMYK, through the CMYK passes and their spot plates.
 
 uv run --all-packages python scripts/check_knockout_memory.py
 """
@@ -38,7 +42,8 @@ from scripts.check_patterns import document, stream  # noqa: E402
 
 SCALE = 1.5
 MODES = ("groups", "simulate", "ignore", "auto")
-# Bytes the peak may grow by with the sharing on: the few small objects idle_scratch makes.
+# Bytes the peak may grow by with the sharing on, on the page that fails before it could save
+# anything: the few small objects idle_scratch makes.
 PEAK_SLACK = 1 << 16
 # 10^200, written out, as PDF numbers have no exponent.
 HUGE = b"1" + b"0" * 200
@@ -156,7 +161,8 @@ def pdf(body: bytes, knockout_form: bytes, other_form: bytes) -> bytes:
             b"<< /Type /Catalog /Pages 2 0 R >>",
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 8 0 R "
-            b"/Group << /S /Transparency /CS /DeviceRGB >> "
+            # No group colour space: "simulate" composites the page in DeviceCMYK.
+            b"/Group << /S /Transparency >> "
             b"/Resources << " + RESOURCES % b"/K 6 0 R /NI 7 0 R" + b" >> >>",
             MASK,
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
@@ -167,23 +173,39 @@ def pdf(body: bytes, knockout_form: bytes, other_form: bytes) -> bytes:
     )
 
 
-def render(data: bytes, mode: str, share: bool) -> tuple[bytes | str, int]:
-    """The page's pixels, or the error rasterizing it raised, and the peak of traced memory
-    while it rasterizes."""
+def render(data: bytes, mode: str, share: bool) -> tuple[bytes | str, int, int]:
+    """The page's pixels, or the error rasterizing it raised, the peak of traced memory
+    while it rasterizes, and the size of its page buffer. The targets it makes share idle
+    planes when share is set (RasterTarget.share_idle_scratch takes the module's choice)."""
+    saved = raster_groups.SHARE_IDLE_SCRATCH
     raster_groups.SHARE_IDLE_SCRATCH = share
     try:
         with PdfDocument(data) as document_:
             rendered = document_.pages[0].render(RenderOptions(overprint=mode))
+            width, height = rendered.unrotated_raster_size(SCALE)
             tracemalloc.start()
             try:
                 image = rendered.rasterize(scale=SCALE)
-                return bytes(image.pixels), tracemalloc.get_traced_memory()[1]
+                result: bytes | str = bytes(image.pixels)
             except Exception as error:  # noqa: BLE001 - compared between the two renders
-                return f"{type(error).__name__}: {error}", tracemalloc.get_traced_memory()[1]
-            finally:
-                tracemalloc.stop()
+                result = f"{type(error).__name__}: {error}"
+            peak = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            return result, peak, width * height * 4
     finally:
-        raster_groups.SHARE_IDLE_SCRATCH = True
+        raster_groups.SHARE_IDLE_SCRATCH = saved
+
+
+def compare(data: bytes, mode: str) -> tuple[bytes | str, bytes | str, int, int, int]:
+    """Both renders' pixels, their peaks and the page buffer's size. An untraced render first
+    fills the caches either render would otherwise pay for, and each runs twice, in turns,
+    keeping its lower peak, so neither pays for running first."""
+    render(data, mode, True)
+    shared, shared_peak, page = render(data, mode, True)
+    kept, kept_peak, _ = render(data, mode, False)
+    kept_peak = min(kept_peak, render(data, mode, False)[1])
+    shared_peak = min(shared_peak, render(data, mode, True)[1])
+    return shared, kept, shared_peak, kept_peak, page
 
 
 def main() -> int:
@@ -192,21 +214,27 @@ def main() -> int:
     for name, (body, knockout_form, other_form) in PAGES.items():
         data = pdf(body, knockout_form, other_form)
         for mode in MODES:
-            shared, shared_peak = render(data, mode, True)
-            kept, kept_peak = render(data, mode, False)
+            shared, kept, shared_peak, kept_peak, page = compare(data, mode)
             checked += 1
             if shared != kept:
                 failures.append(f"{name} ({mode}): pixels differ with idle planes shared")
-            if shared_peak > kept_peak + PEAK_SLACK:
-                failures.append(
-                    f"{name} ({mode}): peak {shared_peak} sharing idle planes, {kept_peak} not"
-                )
-            if name == "depths" and mode == "groups" and not shared_peak < kept_peak:
-                failures.append(f"{name}: sharing saved no memory ({shared_peak} >= {kept_peak})")
             if name == "infinite":
+                # It fails before reaching a second depth: nothing to save.
+                if shared_peak > kept_peak + PEAK_SLACK:
+                    failures.append(
+                        f"{name} ({mode}): peak {shared_peak} sharing idle planes, {kept_peak} not"
+                    )
                 if not isinstance(shared, str):
                     failures.append(f"{name} ({mode}): rendered; update this case")
-            elif isinstance(shared, str):
+                continue
+            # Every other page reaches more depths than it nests at once, or pops a
+            # knockout group before the next: sharing must save a page buffer at least.
+            if shared_peak + page > kept_peak:
+                failures.append(
+                    f"{name} ({mode}): peak {shared_peak} sharing idle planes, {kept_peak} not, "
+                    f"less than a page buffer ({page}) saved"
+                )
+            if isinstance(shared, str):
                 failures.append(f"{name} ({mode}): {shared}")
             elif not any(shared[3::4]):
                 failures.append(f"{name} ({mode}): the page painted nothing")
