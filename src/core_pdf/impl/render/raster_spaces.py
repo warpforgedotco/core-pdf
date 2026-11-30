@@ -33,6 +33,7 @@ bytes inside a DeviceCMYK group as outside one.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import suppress
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
@@ -45,6 +46,7 @@ from core_pdf.impl.graphics.device_profiles import (
     cmyk_bytes_to_srgb,
     component_byte,
     srgb_bytes_to_cmyk,
+    srgb_colors_to_cmyk,
 )
 from core_pdf.impl.graphics.icc_profiles import IccProfileError
 from core_pdf.impl.graphics.images import decode_cmyk_samples, decode_process_samples
@@ -82,7 +84,10 @@ SPACE_PASSES: dict[BlendingSpace, tuple[SpaceMode, ...]] = {
     "DeviceGray": (SpaceMode.GRAY,),
     "DeviceCMYK": (SpaceMode.CMY, SpaceMode.BLACK),
 }
-SRGB_CMYK_CACHE_LIMIT = 4096
+SRGB_CMYK_CACHE_LIMIT: int = 4096
+# The shading colours shading_space_colors converts at a time: a quarter of the cache, so
+# a batch's colours stay in it until they are taken.
+SHADING_PREFETCH: int = SRGB_CMYK_CACHE_LIMIT // 4
 
 
 def gray_bytes(rgb: UInt8Array) -> UInt8Array:
@@ -119,7 +124,7 @@ def srgb_cmyk(self: RasterTarget, red: int, green: int, blue: int) -> tuple[int,
     if found is None:
         if len(cache) >= SRGB_CMYK_CACHE_LIMIT:
             cache.clear()
-        row = srgb_bytes_to_cmyk(numpy.array([key], dtype=numpy.uint8), self.space_profile)[0]
+        row = srgb_colors_to_cmyk(numpy.array([key], dtype=numpy.uint8), self.space_profile)[0]
         found = cache[key] = (int(row[0]), int(row[1]), int(row[2]), int(row[3]))
     return found
 
@@ -166,15 +171,80 @@ def item_fill_rgba(self: RasterTarget, item: PaintItemBase) -> Rgba:
     return self.space_color(item.fill, rgba)
 
 
-def shading_space_color(self: RasterTarget, color_model: str, components: Any, rgba: Rgba) -> Rgba:
-    """A shading's colour, rgba as sRGB, in the current space's components."""
+def prefetch_srgb_cmyk(self: RasterTarget, colors: Iterable[tuple[int, int, int]]) -> None:
+    """Find the CMYK of the sRGB colours srgb_cmyk has not found yet, all in one conversion,
+    so that srgb_cmyk then takes each from space_colors: at most SRGB_CMYK_CACHE_LIMIT
+    distinct colours."""
+    cache = self.space_colors
+    distinct = list(dict.fromkeys(colors))
+    missing = [color for color in distinct if color not in cache]
+    if not missing:
+        return
+    if len(cache) + len(missing) > SRGB_CMYK_CACHE_LIMIT:
+        # Emptying the cache drops the batch's colours it held too: find them again.
+        cache.clear()
+        missing = distinct
+    rows = srgb_colors_to_cmyk(numpy.array(missing, dtype=numpy.uint8), self.space_profile)
+    for color, (cyan, magenta, yellow, black) in zip(missing, rows.tolist(), strict=True):
+        cache[color] = (cyan, magenta, yellow, black)
+
+
+def shading_color_kind(color_model: str, components: Any) -> str:
+    """How shading_space_color takes a colour of color_model to the space: as a gray level
+    ("gray"), by its own CMYK components ("cmyk"), or from its sRGB ("srgb")."""
     name = color_model or "DeviceRGB"
     count = len(components)
     if name.endswith("DeviceGray") or count == 1:
-        return self.space_color((0.0,), rgba)
+        return "gray"
     if name.endswith("DeviceCMYK") and count >= 4:
+        return "cmyk"
+    return "srgb"
+
+
+def shading_space_color(self: RasterTarget, color_model: str, components: Any, rgba: Rgba) -> Rgba:
+    """A shading's colour, rgba as sRGB, in the current space's components."""
+    kind = shading_color_kind(color_model, components)
+    if kind == "gray":
+        return self.space_color((0.0,), rgba)
+    if kind == "cmyk":
         return self.space_color(tuple(float(c) for c in components[:4]), rgba)
     return self.space_color(None, rgba)
+
+
+def takes_srgb(color_model: str, components: Any) -> bool:
+    """Whether shading_space_color converts a colour of color_model from its sRGB in a CMYK
+    space; False for components it cannot classify, which it fails at itself."""
+    try:
+        return shading_color_kind(color_model, components) == "srgb"
+    except TypeError:
+        return False
+
+
+def shading_space_colors(
+    self: RasterTarget, color_model: str, colors: Sequence[tuple[Any, Rgba]]
+) -> tuple[list[Rgba], Exception | None]:
+    """shading_space_color of each (components, rgba) of colors, in order, up to the first
+    that fails, and its error. The colours a CMYK space converts from their sRGB are
+    converted SHADING_PREFETCH at a time, each batch in one conversion."""
+    found: list[Rgba] = []
+    prefetch = self.space_mode is not SpaceMode.GRAY
+    for start in range(0, len(colors), SHADING_PREFETCH):
+        batch = colors[start : start + SHADING_PREFETCH]
+        if prefetch:
+            # When the batch fails, each colour is converted alone below, failing where it
+            # failed alone.
+            with suppress(Exception):
+                self.prefetch_srgb_cmyk(
+                    (rgba[0], rgba[1], rgba[2])
+                    for components, rgba in batch
+                    if takes_srgb(color_model, components)
+                )
+        for components, rgba in batch:
+            try:
+                found.append(self.shading_space_color(color_model, components, rgba))
+            except Exception as error:  # noqa: BLE001 - the caller stops at a colour that fails
+                return found, error
+    return found, None
 
 
 def space_samples(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import cache, lru_cache
 from typing import Any
+lazy import hashlib
 
 lazy import imagecodecs
 lazy import numpy
@@ -56,6 +57,8 @@ class IccTransform(GeneratedRecord, eq=False):
     profile: bytes
     color_space: str
     input_channels: int
+    # The profile's SHA-256, which keys what is cached from it without keeping it alive.
+    digest: bytes
 
     @property
     def alternate_color_space(self) -> str:
@@ -198,4 +201,9 @@ def parse_icc_transform_cached(profile: bytes) -> IccTransform:
         raise IccProfileError("unsupported or malformed ICC profile")
     if str(info.get("pcs") or "") not in INTERNAL_PCS_NAMES:
         raise IccProfileError("unsupported or malformed ICC profile")
-    return IccTransform(profile=profile, color_space=color_space, input_channels=channels)
+    return IccTransform(
+        profile=profile,
+        color_space=color_space,
+        input_channels=channels,
+        digest=hashlib.sha256(profile).digest(),
+    )

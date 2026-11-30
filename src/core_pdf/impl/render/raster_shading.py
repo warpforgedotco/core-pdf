@@ -28,6 +28,7 @@ from core_pdf.impl.graphics.shading import (
     PreparedShading,
     SpaceEvaluator,
 )
+from core_pdf.impl.render import raster_spaces as spaces
 from core_pdf.impl.render.blend import kernel_blend_code
 from core_pdf.impl.render.clipping import ClipState
 from core_pdf.impl.render.model import (
@@ -291,6 +292,12 @@ def blend_shading_colors(
         order = []
     else:
         evaluated = 0
+    # In another blending space the colours are taken to it SHADING_PREFETCH at a time (read
+    # from raster_spaces, which converts them), so that the ones it converts from their sRGB
+    # are converted together; a colour that cannot be taken to it stops the shading as one
+    # its evaluation fails at does.
+    pending: list[tuple[Any, tuple[int, int, int, int]]] = []
+    taken = 0
     for step, unique_index in enumerate(order):
         position = int(first[unique_index])
         try:
@@ -301,13 +308,27 @@ def blend_shading_colors(
                 components = evaluate(*value) if type(value) is tuple else evaluate(float(value))
             rgba = shading_rgba(color_model, components, fill_opacity, rendering, shading_alpha)
             if in_space:
-                rgba = self.shading_space_color(color_model, components, rgba)
-            colors[unique_index] = rgba
+                pending.append((components, rgba))
+            else:
+                colors[unique_index] = rgba
             evaluated = step + 1
         except Exception as error:
             color_error = error
             reached = position
             break
+        if len(pending) >= spaces.SHADING_PREFETCH:
+            space_error = take_to_space(self, color_model, pending, colors, order, taken)
+            taken += len(pending)
+            pending = []
+            if space_error is not None:
+                color_error, evaluated = space_error
+                reached = int(first[order[evaluated]])
+                break
+    if pending:
+        space_error = take_to_space(self, color_model, pending, colors, order, taken)
+        if space_error is not None:
+            color_error, evaluated = space_error
+            reached = int(first[order[evaluated]])
     room = SHADING_KNOWN_LIMIT - len(known[0]) if known is not None else 0
     if known is not None and evaluated and room > 0:
         found = todo[: min(evaluated, room)]
@@ -353,6 +374,22 @@ def blend_shading_colors(
         raise blend_error
     if color_error is not None:
         raise color_error
+
+
+def take_to_space(
+    self: RasterTarget,
+    color_model: str,
+    pending: list[tuple[Any, tuple[int, int, int, int]]],
+    colors: Any,
+    order: list[int],
+    taken: int,
+) -> tuple[Exception, int] | None:
+    """Take pending, the colours of order[taken:] as (components, rgba), to the current
+    space into colors; on a colour that fails, its error and its step in order."""
+    converted, error = self.shading_space_colors(color_model, pending)
+    if converted:
+        colors[order[taken : taken + len(converted)]] = converted
+    return None if error is None else (error, taken + len(converted))
 
 
 def process_space(
