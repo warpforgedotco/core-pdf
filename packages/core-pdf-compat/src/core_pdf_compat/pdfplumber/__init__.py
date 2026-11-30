@@ -25,6 +25,7 @@ from core_pdf.impl.capture.program import CapturedProgram, CaptureOptions
 from core_pdf.impl.fonts.helpers import LIGATURE_TEXT_OVERRIDES
 from core_pdf.impl.graphics.stream_decoding import PNG_SIGNATURE, png_chunk
 lazy from core_pdf.impl.output.media import ImageRecord
+lazy from core_pdf.impl.render.model import RenderOptions
 
 from .._shared import BBox, ClosingMixin, PdfInput
 from ..pdfminer._parsing import pdfminer_open_error
@@ -304,7 +305,8 @@ class EnginePageAdapter:
         return self.page.extract_program_images(program)
 
     def render(self, *, dpi: float, antialias: bool = False) -> Any:
-        rendered = self.page.render()
+        # pdfplumber renders through PDFium, which does not simulate overprinting.
+        rendered = self.page.render(RenderOptions(overprint="groups"))
         rendered.width = rendered.display_list.width
         rendered.height = rendered.display_list.height
         rendered.user_unit = 1.0

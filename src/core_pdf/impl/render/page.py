@@ -237,6 +237,21 @@ def simulates_overprint(color_space: ColorSpace | None) -> bool:
     return blending_space_of(color_space) is None
 
 
+def overprint_simulated(page: Any, options: RenderOptions, program: PageProgram) -> bool:
+    """Whether page, whose program is program, composites in DeviceCMYK for its overprinting
+    under options.overprint: "simulate", or "auto" in a PDF/X document, on a page that
+    overprints and has no group colour space (simulates_overprint). Whether the document is
+    PDF/X, which may parse its XMP, is asked only of a page that overprints."""
+    mode = options.overprint
+    if not program.overprints or mode not in {"simulate", "auto"}:
+        return False
+    if mode == "auto":
+        document = getattr(page, "document", None)
+        if document is None or not document.is_pdfx:
+            return False
+    return simulates_overprint(page.resolve_transparency_group_space())
+
+
 def compose_page(
     page: PdfPage,
     options: RenderOptions | None = None,
@@ -245,13 +260,25 @@ def compose_page(
     fields: Iterable[Any] | None = None,
     annotations: Iterable[Any] | None = None,
     semantic_context: SemanticContext | None = None,
-    simulate_overprint: bool = False,
+    simulate_overprint: bool | None = None,
 ) -> RenderedPage:
-    """The page's display list. simulate_overprint: composite the page in DeviceCMYK, for
-    which page_program was captured (PdfPage.render), unless its group already does."""
+    """The page's display list. simulate_overprint: composite the page in DeviceCMYK, unless
+    its group already does; None, the default, decides it from options.overprint
+    (overprint_simulated), so every caller renders a mode the same. A page that simulates is
+    captured for its DeviceCMYK page (capture_page_program's cmyk_page) when page_program
+    was not."""
     options = options or RenderOptions()
     fields = tuple(fields) if fields is not None else None
     annotations = tuple(annotations) if annotations is not None else None
+    capture_inputs: dict[str, Any] = {}
+    if fields is not None:
+        capture_inputs["fields"] = fields
+    if annotations is not None:
+        capture_inputs["annotations"] = annotations
+    if simulate_overprint is None:
+        if page_program is None:
+            page_program = page.get_page_program(**capture_inputs)
+        simulate_overprint = overprint_simulated(page, options, page_program)
     media_box = getattr(page, "media_box", None) or (0.0, 0.0, page.width, page.height)
     x0, y0, x1, y1 = media_box
     width = max(0.0, x1 - x0)
@@ -263,12 +290,7 @@ def compose_page(
     if cmyk_page:
         group_space = DEVICE_CMYK
 
-    if page_program is None:
-        capture_inputs: dict[str, Any] = {}
-        if fields is not None:
-            capture_inputs["fields"] = fields
-        if annotations is not None:
-            capture_inputs["annotations"] = annotations
+    if page_program is None or (cmyk_page and not page_program.cmyk_page):
         if cmyk_page:
             capture_inputs["cmyk_page"] = True
         page_program = page.get_page_program(**capture_inputs)

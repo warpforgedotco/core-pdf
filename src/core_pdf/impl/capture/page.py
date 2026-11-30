@@ -224,6 +224,7 @@ def capture_page_program(
             # the spot plates it keeps, so it overprints where a spot is painted.
             overprints=state.uses_overprint or (state.overprint_on and state.uses_spot),
             overprint_on=state.overprint_on,
+            cmyk_page=cmyk_page,
         )
     finally:
         state.release()

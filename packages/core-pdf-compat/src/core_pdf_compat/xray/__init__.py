@@ -28,6 +28,7 @@ from core_pdf.impl.capture.page import capture_annotation_appearances
 from core_pdf.impl.capture.program import DEFAULT_CAPTURE, CaptureOptions, PageProgram
 from core_pdf.impl.capture.recording import TextState
 from core_pdf.impl.fonts.cmap import ToUnicodeCMap
+from core_pdf.impl.render.model import RenderOptions
 from core_pdf.impl.render.page import compose_page
 from core_pdf.impl.spec.s_07_content.model import PATH_OPERAND_COUNTS, PATH_RECT, PdfPath
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
@@ -328,8 +329,11 @@ class _PageRaster:
 
     def rasterize(self, box: tuple[float, float, float, float]) -> Any:
         if self.rendered is None:
+            # x-ray rasterizes with PyMuPDF's get_pixmap, which does not simulate
+            # overprinting.
             self.rendered = compose_page(
                 self.page,
+                RenderOptions(overprint="groups"),
                 page_program=self.program,
                 semantic_context=self.page.document.resolver.semantic_context,
             )

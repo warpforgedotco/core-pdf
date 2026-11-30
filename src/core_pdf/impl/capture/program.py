@@ -94,6 +94,9 @@ class PageProgram:
     # Whether a paint has its overprint parameter on, whatever it marks: only then can a
     # spot plate a paint without overprinting leaves be kept by another (render.raster_spots).
     overprint_on: bool = False
+    # Whether its paint was captured for a DeviceCMYK page group (capture_page_program's
+    # cmyk_page), as overprint simulation composites the page in.
+    cmyk_page: bool = False
     runs: tuple[TextRun, ...] = field(init=False)
     glyphs: tuple[GlyphObservation, ...] = field(init=False)
     drawings: tuple[CapturedDrawing, ...] = field(init=False)
