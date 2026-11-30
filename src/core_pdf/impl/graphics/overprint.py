@@ -64,8 +64,8 @@ composite MuPDF's overprint simulation makes of its spot plates).
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Sequence
-lazy import zlib
 
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.spec.citations import cites
@@ -130,17 +130,20 @@ def colorant_marks(kind: str, names: Sequence[str], *, device: bool = True) -> i
 
 
 def spot_plate(names: set[str]) -> int:
-    """The number of the plate a paint naming the spot colorants names paints on: the same
-    for the same set in any order, from a CRC-32 of the names, whose collisions between the
-    few spots of a page are negligible; never 0. The names are kept for plate_spots."""
-    key = zlib.crc32("\0".join(sorted(names)).encode("utf-8", "surrogatepass")) | 1 << 32
-    if key not in PLATE_SPOTS:
-        PLATE_SPOTS[key] = frozenset(names)
-    return key
+    """The number of the plate a paint naming the spot colorants names paints on: their
+    names themselves, sorted and joined by NUL (which no PDF name holds) after a 1 byte, read
+    as an integer -- the same for the same set in any order, a different one for any other
+    set, and never 0 -- which plate_spots reads back."""
+    return int.from_bytes(
+        b"\x01" + "\0".join(sorted(names)).encode("utf-8", "surrogatepass"), "big"
+    )
 
 
-# The spot colorants each plate number spot_plate gave stands for.
-PLATE_SPOTS: dict[int, frozenset[str]] = {}
+@functools.lru_cache(maxsize=256)
+def plate_spots(key: int) -> frozenset[str]:
+    """The spot colorants plate key, a number spot_plate gave, stands for."""
+    data = key.to_bytes((key.bit_length() + 7) // 8, "big")[1:]
+    return frozenset(data.decode("utf-8", "surrogatepass").split("\0"))
 
 
 @cites(
@@ -156,8 +159,7 @@ def replaces_plate(named: int, key: int) -> bool:
     space" takes the source's value (Table 146), which the paint's own plate holds. A plate
     naming a colorant the paint does not name as well is kept whole, its other colorants
     being the backdrop's: a plate holds its colorants' ink together, which cannot be split."""
-    spots = PLATE_SPOTS.get(key)
-    return spots is not None and spots <= PLATE_SPOTS.get(named, frozenset())
+    return plate_spots(key) <= plate_spots(named)
 
 
 def spot_key(marks: int | None) -> int:

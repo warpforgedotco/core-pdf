@@ -52,6 +52,7 @@ import numpy
 from core_pdf import PdfDocument
 from core_pdf.impl.graphics.device_profiles import INTERNAL_DEFAULT_CMYK_PROFILE, cmyk_bytes_to_srgb
 from core_pdf.impl.render.model import RenderOptions
+from core_pdf.impl.render.page import RenderedPage
 
 SIZE = 200
 TOLERANCE = 3
@@ -898,6 +899,49 @@ def auto_cases() -> list[Case]:
     ]
 
 
+def default_failures() -> list[str]:
+    """The default overprint mode is auto: a PDF/X page that overprints renders as with
+    "simulate", and a page of any other document as with "groups", whether through
+    PdfPage.render or straight through compose_page, given the page's program or not."""
+    from core_pdf.impl.render.page import compose_page  # noqa: PLC0415
+
+    failures = []
+    for label, data, mode in (
+        (
+            "a PDF/X page",
+            document(b"", PDFX_CONTENT, catalog=output_intent(b"GTS_PDFX")),
+            "simulate",
+        ),
+        ("a page of a plain document", document(b"", PDFX_CONTENT), "groups"),
+    ):
+        if RenderOptions().overprint != "auto":
+            failures.append(f"the default overprint mode is {RenderOptions().overprint!r}")
+        with PdfDocument(data) as pdf:
+            page = pdf.pages[0]
+            other = "groups" if mode == "simulate" else "simulate"
+            wanted = page_pixels(page.render(RenderOptions(overprint=mode)))
+            unwanted = page_pixels(page.render(RenderOptions(overprint=other)))
+            if wanted == unwanted:
+                failures.append(f"{label}: simulate and groups render the same, nothing to tell")
+            renders = {
+                "PdfPage.render()": page.render(),
+                "compose_page(page)": compose_page(page),
+                "compose_page(page, RenderOptions(), page_program=...)": compose_page(
+                    page, RenderOptions(), page_program=page.get_page_program()
+                ),
+            }
+            failures.extend(
+                f"{label}: {name} does not render as {mode!r}"
+                for name, rendered in renders.items()
+                if page_pixels(rendered) != wanted
+            )
+    return failures
+
+
+def page_pixels(rendered: RenderedPage) -> bytes:
+    return bytes(rendered.rasterize().pixels)
+
+
 # The spot colorant Spot's alternate at tint 1 and at 0.4: c m y k of 0, t / 2, t, 0.
 SPOT_FULL: Cmyk = (0.0, 0.5, 1.0, 0.0)
 SPOT_LIGHT: Cmyk = (0.0, 0.2, 0.4, 0.0)
@@ -1429,7 +1473,56 @@ def review_cases() -> list[Case]:
             known=True,
         ),
         *devicen_over_separation_cases(),
+        *crc_twin_cases(),
     ]
+
+
+# Two spot names of the same length whose CRC-32s are equal, as are those of any names they
+# are joined to alike: plates numbered by a hash of their names would share one.
+CRC_TWINS = (b"erJIIsgT", b"hKrOElKs")
+
+
+def renamed(data: bytes, spot: bytes, spot2: bytes) -> bytes:
+    """data, a page from document, with the colorants Spot and Spot2 named spot and spot2."""
+    data = data.replace(b"/Separation /Spot2 ", b"/Separation /" + spot2 + b" ")
+    data = data.replace(b"/Separation /Spot ", b"/Separation /" + spot + b" ")
+    return data.replace(b"[/Spot /Spot2]", b"[/" + spot + b" /" + spot2 + b"]")
+
+
+def crc_twin_cases() -> list[Case]:
+    """Spots whose names a hash would confuse keep plates of their own: one over the other
+    adds to it, as any spot over another does."""
+    spot2 = (0.3, 0.0, 0.0, 0.0)
+    return [
+        Case(
+            "spots whose names share a CRC-32 keep plates of their own",
+            renamed(
+                document(
+                    CMYK_GROUP,
+                    b"/On0 gs /Spot cs 1 sc "
+                    + BACKDROP_RECT
+                    + b"/Spot2 cs 1 sc "
+                    + PAINT_RECT
+                    + b" f",
+                ),
+                *CRC_TWINS,
+            ),
+            regions(SPOT_FULL, spot2, add(SPOT_FULL, spot2, "")),
+        )
+    ]
+
+
+def crc_twin_failures() -> list[str]:
+    """A document's plates do not depend on another rendered before it: a DeviceN naming a
+    spot replaces a Separation of it after a document whose spot's name has the same CRC-32."""
+    case = devicen_over_separation_cases()[0]
+    render(renamed(case.data, CRC_TWINS[0], b"Spot2"))
+    second = replace_case(case, renamed(case.data, CRC_TWINS[1], b"Othr2"))
+    return [f"after another document, {failure}" for failure in check_case(second)]
+
+
+def replace_case(case: Case, data: bytes) -> Case:
+    return case._replace(data=data)
 
 
 def devicen_over_separation_cases() -> list[Case]:
@@ -1789,11 +1882,13 @@ def main(argv: list[str]) -> int:
     failures.extend(text_failures())
     failures.extend(cyan_shading_failures())
     failures.extend(memory_failures())
+    failures.extend(crc_twin_failures())
+    failures.extend(default_failures())
     for failure in failures:
         print(failure)
     if "--mupdf" in argv:
         mupdf_distances(cases)
-    print(f"{len(cases) + len(sames) + 2} overprint pages: {len(failures)} failures")
+    print(f"{len(cases) + len(sames) + 5} overprint pages: {len(failures)} failures")
     return 1 if failures else 0
 
 
