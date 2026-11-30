@@ -291,6 +291,9 @@ def blend_shading_colors(
         order = []
     else:
         evaluated = 0
+    # In another blending space the colours are taken to it after they are all found, so
+    # that the ones it converts from their sRGB are converted together.
+    pending: list[tuple[Any, tuple[int, int, int, int]]] = []
     for step, unique_index in enumerate(order):
         position = int(first[unique_index])
         try:
@@ -301,13 +304,24 @@ def blend_shading_colors(
                 components = evaluate(*value) if type(value) is tuple else evaluate(float(value))
             rgba = shading_rgba(color_model, components, fill_opacity, rendering, shading_alpha)
             if in_space:
-                rgba = self.shading_space_color(color_model, components, rgba)
-            colors[unique_index] = rgba
+                pending.append((components, rgba))
+            else:
+                colors[unique_index] = rgba
             evaluated = step + 1
         except Exception as error:
             color_error = error
             reached = position
             break
+    if pending:
+        converted, space_error = self.shading_space_colors(color_model, pending)
+        if converted:
+            colors[order[: len(converted)]] = converted
+        if space_error is not None:
+            # A colour that cannot be taken to the space stops the shading before any colour
+            # after it, as one its evaluation fails at does.
+            color_error = space_error
+            evaluated = len(converted)
+            reached = int(first[order[evaluated]])
     room = SHADING_KNOWN_LIMIT - len(known[0]) if known is not None else 0
     if known is not None and evaluated and room > 0:
         found = todo[: min(evaluated, room)]

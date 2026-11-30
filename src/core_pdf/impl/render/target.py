@@ -257,6 +257,8 @@ class RasterTarget:
     paint_rgba = spaces.paint_rgba
     item_fill_rgba = spaces.item_fill_rgba
     shading_space_color = spaces.shading_space_color
+    prefetch_srgb_cmyk = spaces.prefetch_srgb_cmyk
+    shading_space_colors = spaces.shading_space_colors
     space_samples = spaces.space_samples
     process_samples = spaces.process_samples
     switches_space = spaces.switches_space
