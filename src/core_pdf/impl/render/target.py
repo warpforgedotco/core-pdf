@@ -67,6 +67,7 @@ class RasterTarget:
         "overprint_scratch",
         "overprints",
         "plate_page",
+        "share_idle_scratch",
     )
     pixels: bytearray
     pixel_array: UInt8Array
@@ -117,6 +118,10 @@ class RasterTarget:
     # The blank page a paint erasing spot plates is drawn on again to find its alpha
     # (raster_spots), made when one first does.
     plate_page: bytearray | None
+    # Whether depths share idle elementary planes (raster_groups.idle_scratch), taken from
+    # raster_groups.SHARE_IDLE_SCRATCH when the target is made, so that every push and pop
+    # of its groups follows the same choice.
+    share_idle_scratch: bool
 
     KNOCKOUT_DISJOINT_LIMIT = 96
 
@@ -165,6 +170,7 @@ class RasterTarget:
         self.overprint_scratch = {}
         self.overprints = True
         self.plate_page = None
+        self.share_idle_scratch = groups.SHARE_IDLE_SCRATCH
         if group_alpha is not None:
             self.push_group(bytearray(len(pixels)), group_alpha, None)
             self.group_floor = len(self.buffer_stack)

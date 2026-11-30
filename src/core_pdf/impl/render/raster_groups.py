@@ -35,6 +35,11 @@ lazy from core_pdf_cythonized import (
 if TYPE_CHECKING:
     from core_pdf.impl.render.target import RasterTarget
 
+# Whether targets made from now on share idle elementary planes between depths (idle_scratch)
+# and let a popped knockout group go (RasterTarget.share_idle_scratch): off, each depth keeps
+# planes of its own for the page, as check_knockout_memory compares.
+SHARE_IDLE_SCRATCH: bool = True
+
 
 def group_window(self: RasterTarget, group: RasterGroup) -> tuple[slice, slice] | None:
     return group.paint_window.slices()
@@ -288,7 +293,7 @@ def push_scratch_group(
     depth = len(self.buffer_stack)
     scratch = self.elementary_scratch.get(depth)
     if scratch is None:
-        scratch = self.elementary_scratch[depth] = ElementaryScratch(
+        scratch = self.elementary_scratch[depth] = idle_scratch(self) or ElementaryScratch(
             len(self.pixels), self.height, self.width
         )
     buffer = scratch.buffer
@@ -343,6 +348,36 @@ def push_scratch_group(
     )
     self.sync_group_mirrors()
     return limit
+
+
+def idle_scratch(self: RasterTarget) -> ElementaryScratch | None:
+    """Take an idle depth's planes for another depth, so that a page holds as many as its
+    deepest nesting of non-isolated groups uses at once, not one for every depth it ever
+    reached. Planes are idle when no group on the stack paints on them and they hold no
+    knockout group's backdrop (synced_parent): such planes are only a copy of some
+    backdrop inside a box, which a group starting on them copies again (push_scratch_group),
+    as it does on planes another group at the same depth left. A group takes all three
+    planes or none (push_scratch_group), but each is checked: this runs only when a depth
+    has no planes. None when no planes are idle, or when the target does not share them
+    (share_idle_scratch)."""
+    if not self.share_idle_scratch:
+        return None
+    for depth, scratch in list(self.elementary_scratch.items()):
+        if scratch.synced_parent is not None:
+            continue
+        buffer = scratch.buffer
+        alpha = scratch.source_alpha
+        shape = scratch.source_shape
+        if any(
+            group.pixels is buffer or group.source_alpha is alpha or group.source_shape is shape
+            for group in self.buffer_stack
+        ):
+            continue
+        del self.elementary_scratch[depth]
+        scratch.synced_box = None
+        scratch.dirty = None
+        return scratch
+    return None
 
 
 def copy_box(
@@ -413,9 +448,16 @@ def push_group(
 
 def pop_group(self: RasterTarget) -> RasterGroup:
     child = self.buffer_stack.pop()
-    scratch = self.elementary_scratch.get(len(self.buffer_stack))
+    scratches = self.elementary_scratch
+    scratch = scratches.get(len(self.buffer_stack))
     if scratch is not None and child.pixels is scratch.buffer:
         scratch.dirty = child.paint_window.slices()
+    if child.knockout and self.share_idle_scratch:
+        # Planes synced to child's backdrop can never be synced to it again: let child,
+        # its pixels and its planes go, and the planes become idle (idle_scratch).
+        for other in scratches.values():
+            if other.synced_parent is child:
+                other.synced_parent = None
     self.sync_group_mirrors()
     return child
 
