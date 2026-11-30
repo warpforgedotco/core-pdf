@@ -77,16 +77,17 @@ def cmyk_bytes_to_srgb(
     return cmyk_components_to_srgb(samples.astype(numpy.float64) / 255.0, rendering=rendering)
 
 
-# Colours srgb_bytes_to_cmyk has converted, per (destination profile, intent, flags): each
+# Colours srgb_colors_to_cmyk has converted, per (destination profile, intent, flags): each
 # conversion builds a littlecms transform, which for a printing profile with black point
 # compensation costs milliseconds, far more than converting the colours, so a page that
-# converts its colours one at a time pays it once per colour. A call with at most
-# SRGB_CMYK_MEMO_BATCH distinct colours takes the ones converted before from here and converts
-# the rest in one transform; a larger one (an image) converts directly. Each table holds
-# packed 0xRRGGBB keys and packed 0xCCMMYYKK values, at most SRGB_CMYK_MEMO_LIMIT of them,
-# and is dropped whole when full, as BoundedDict does; the profiles' tables are bounded by
-# SRGB_CMYK_MEMO_PROFILES the same way. Entries are only ever added whole, so concurrent
-# renders at worst convert a colour twice.
+# converts its colours one at a time would pay it once per colour. A call takes the colours
+# converted before from here and converts the rest in one transform. A profile is keyed by
+# its SHA-256 (IccTransform.digest), so the memo keeps no profile alive once a document
+# closes. Each table holds packed 0xRRGGBB keys and packed 0xCCMMYYKK values, at most
+# SRGB_CMYK_MEMO_LIMIT of them, and is dropped whole when full, as BoundedDict does; the
+# profiles' tables are bounded by SRGB_CMYK_MEMO_PROFILES the same way. Entries are only ever
+# added whole, so concurrent renders at worst convert a colour twice. Images, whose colours
+# rarely repeat across calls, convert through srgb_bytes_to_cmyk without it.
 SRGB_CMYK_MEMO_BATCH = 4096
 SRGB_CMYK_MEMO_LIMIT = 16384
 SRGB_CMYK_MEMO_PROFILES = 8
@@ -98,9 +99,10 @@ SRGB_CMYK_MEMO: BoundedDict[tuple[bytes | None, int, int], BoundedDict[int, int]
 def srgb_cmyk_memo_key(
     destination: bytes | None, intent: int, flags: int
 ) -> tuple[bytes | None, int, int]:
-    """What decides the CMYK an sRGB colour converts to: the destination CMYK profile (None:
-    no profile could be read, the classic conversion), the intent and the littlecms flags,
-    which hold black point compensation. The source profile is always sRGB's."""
+    """What decides the CMYK an sRGB colour converts to: the SHA-256 of the destination CMYK
+    profile (None: no profile could be read, the classic conversion), the intent and the
+    littlecms flags, which hold black point compensation. The source profile is always
+    sRGB's."""
     return destination, intent, flags
 
 
@@ -113,8 +115,23 @@ def srgb_bytes_to_cmyk(
     """(n, 3) sRGB bytes as (n, 4) CMYK bytes: through profile, or the built-in DeviceCMYK
     profile, the inverse of cmyk_bytes_to_srgb, each distinct colour once; without a profile,
     the classic conversion of ISO 32000-2 10.4.2.4 with black generation and undercolour
-    removal the identity. The same bytes srgb_bytes_to_cmyk_uncached gives, a few distinct
-    colours at a time taken from SRGB_CMYK_MEMO."""
+    removal the identity."""
+    rows = numpy.ascontiguousarray(samples, dtype=numpy.uint8).reshape(-1, 3)
+    if len(rows) == 0:
+        return numpy.empty((0, 4), dtype=numpy.uint8)
+    distinct, inverse = distinct_srgb(rows)
+    return convert_distinct_srgb(distinct, profile, rendering)[inverse.reshape(-1)]
+
+
+def srgb_colors_to_cmyk(
+    samples: ByteSamples,
+    profile: bytes | None = None,
+    *,
+    rendering: ColorRendering = DEFAULT_COLOR_RENDERING,
+) -> ByteSamples:
+    """srgb_bytes_to_cmyk of a few colours painted one by one, the same bytes, the ones
+    converted before taken from SRGB_CMYK_MEMO; more than SRGB_CMYK_MEMO_BATCH distinct
+    colours convert without it."""
     rows = numpy.ascontiguousarray(samples, dtype=numpy.uint8).reshape(-1, 3)
     if len(rows) == 0:
         return numpy.empty((0, 4), dtype=numpy.uint8)
@@ -123,7 +140,7 @@ def srgb_bytes_to_cmyk(
         return convert_distinct_srgb(distinct, profile, rendering)[inverse.reshape(-1)]
     transform = cmyk_profile_transform(profile)
     intent, flags = cms_options(rendering)
-    key = srgb_cmyk_memo_key(None if transform is None else transform.profile, intent, flags)
+    key = srgb_cmyk_memo_key(None if transform is None else transform.digest, intent, flags)
     memo = SRGB_CMYK_MEMO.get(key)
     if memo is None:
         memo = SRGB_CMYK_MEMO.put(key, BoundedDict(SRGB_CMYK_MEMO_LIMIT))
@@ -137,20 +154,6 @@ def srgb_bytes_to_cmyk(
             found[index] = memo.put(packed_colors[index], word)
     table = numpy.array(found, dtype=">u4").view(numpy.uint8).reshape(-1, 4)
     return table[inverse.reshape(-1)]
-
-
-def srgb_bytes_to_cmyk_uncached(
-    samples: ByteSamples,
-    profile: bytes | None = None,
-    *,
-    rendering: ColorRendering = DEFAULT_COLOR_RENDERING,
-) -> ByteSamples:
-    """srgb_bytes_to_cmyk without SRGB_CMYK_MEMO, each distinct colour converted afresh."""
-    rows = numpy.ascontiguousarray(samples, dtype=numpy.uint8).reshape(-1, 3)
-    if len(rows) == 0:
-        return numpy.empty((0, 4), dtype=numpy.uint8)
-    distinct, inverse = distinct_srgb(rows)
-    return convert_distinct_srgb(distinct, profile, rendering)[inverse.reshape(-1)]
 
 
 def distinct_srgb(rows: ByteSamples) -> tuple[numpy.ndarray, numpy.ndarray]:

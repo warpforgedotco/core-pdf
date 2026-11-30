@@ -3,18 +3,18 @@
 """Check that converting sRGB to CMYK through the memo gives the bytes converting afresh does.
 
 Converting an sRGB colour to a CMYK group's colour builds a littlecms transform, which costs
-milliseconds; device_profiles.srgb_bytes_to_cmyk keeps the colours it converted in
-SRGB_CMYK_MEMO, per destination profile, intent and flags, and a shading in a CMYK group
-converts its colours together (raster_spaces.shading_space_colors). Neither may change a
-byte. Three parts:
+milliseconds; device_profiles.srgb_colors_to_cmyk, which converts the colours painted one
+by one, keeps the colours it converted in SRGB_CMYK_MEMO, per destination profile (by its
+SHA-256), intent and flags, and a shading in a CMYK group converts its colours together
+(raster_spaces.shading_space_colors). Neither may change a byte. Four parts:
 
 - Conversions: random sRGB colours, the corners of the cube, and the bytes color_rgba gives
   components of 0, 1 and out of range (NaN and infinity have none), converted through
-  srgb_bytes_to_cmyk and through srgb_bytes_to_cmyk_uncached, through several CMYK profiles
-  (the built-in DeviceCMYK one, two built here that differ only in their numbers, an equal
-  copy of one in another bytes object, one littlecms cannot convert to, an RGB profile and
-  malformed bytes, which the built-in one stands in for), every intent, and black point
-  compensation by default, on and off; one colour, a few with repeats, more than
+  srgb_colors_to_cmyk and through srgb_bytes_to_cmyk, which converts afresh, through several
+  CMYK profiles (the built-in DeviceCMYK one, two built here that differ only in their
+  numbers, an equal copy of one in another bytes object, one littlecms cannot convert to, an
+  RGB profile and malformed bytes, which the built-in one stands in for), every intent, and
+  black point compensation by default, on and off; one colour, a few with repeats, more than
   SRGB_CMYK_MEMO_BATCH, each twice and interleaved, so that the second pass takes them from
   the memo.
 - Mutations: the same conversions with srgb_cmyk_memo_key dropping each of its fields, each
@@ -25,6 +25,10 @@ byte. Three parts:
   a shading converts several batches and the cache empties between them), and a DeviceCMYK
   one -- rendered as they are and with each colour converted alone, without the memo, the
   way srgb_cmyk converted every colour before: the same pixels.
+- Failures: the RGB shading pages again, with one of the shading's colours made to raise,
+  once in its sRGB conversion (which fails the whole batch it is in) and once in
+  shading_space_color: the pixels the target holds when the error is raised, and the error,
+  must be those of converting each colour alone, which paints the colours before it.
 
 uv run --all-packages python scripts/check_srgb_cmyk_memo.py
 """
@@ -34,8 +38,10 @@ from __future__ import annotations
 import itertools
 import math
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import numpy
 
@@ -47,9 +53,9 @@ from core_pdf.impl.graphics.device_profiles import (  # noqa: E402
     SRGB_CMYK_MEMO,
     SRGB_CMYK_MEMO_BATCH,
     srgb_bytes_to_cmyk,
-    srgb_bytes_to_cmyk_uncached,
+    srgb_colors_to_cmyk,
 )
-from core_pdf.impl.render import raster_spaces  # noqa: E402
+from core_pdf.impl.render import raster_shading, raster_spaces  # noqa: E402
 from core_pdf.impl.render.blend import convert_color_rgba  # noqa: E402
 from core_pdf.impl.render.target import RasterTarget  # noqa: E402
 from core_pdf.impl.spec.s_08_graphics.color_rendering import ColorRendering  # noqa: E402
@@ -71,6 +77,8 @@ RENDERINGS = [
 SMALL_CACHE = 128
 SMALL_PREFETCH = 32
 EDGES = (0.0, 1.0, -0.5, 1.5, math.nan, math.inf, -math.inf, 0.5)
+
+type Convert = Callable[..., numpy.ndarray]
 
 
 def profiles() -> list[tuple[str, bytes | None]]:
@@ -129,7 +137,7 @@ def conversions(
         for rendering in renderings
     ]
     expected = [
-        srgb_bytes_to_cmyk_uncached(colors, profile, rendering=rendering)
+        srgb_bytes_to_cmyk(colors, profile, rendering=rendering)
         for name, profile, rendering, colors in cases
     ]
     for round_number in range(2):
@@ -138,16 +146,19 @@ def conversions(
                 f"round {round_number}, {name}, {rendering.intent}/"
                 f"{rendering.black_point_compensation}, {len(colors)} colours"
             )
-            yield label, srgb_bytes_to_cmyk(colors, profile, rendering=rendering), fresh
+            yield label, srgb_colors_to_cmyk(colors, profile, rendering=rendering), fresh
 
 
 def compare_conversions(seed: int, *, few: bool = False) -> list[str]:
     SRGB_CMYK_MEMO.clear()
-    return [
-        f"{label}: {int((found != expected).any(axis=1).sum())} colours differ"
-        for label, found, expected in conversions(seed, few=few)
-        if found.shape != expected.shape or not numpy.array_equal(found, expected)
-    ]
+    failures = []
+    for label, found, expected in conversions(seed, few=few):
+        if found.shape != expected.shape:
+            failures.append(f"{label}: shape {found.shape}, afresh {expected.shape}")
+        elif not numpy.array_equal(found, expected):
+            differ = int((found != expected).any(axis=1).sum())
+            failures.append(f"{label}: {differ} colours differ")
+    return failures
 
 
 def check_mutations() -> list[str]:
@@ -222,27 +233,48 @@ def render(data: bytes) -> bytes:
     return bytes(image.pixels)
 
 
-def render_alone(data: bytes) -> bytes:
-    """render with each colour converted to CMYK on its own, without the memo."""
+@contextmanager
+def converting(convert: Convert, *, alone: bool) -> Generator[None]:
+    """Colours painted one by one converted through convert in place of
+    srgb_colors_to_cmyk; with alone, a shading's colours each on their own too, as
+    srgb_cmyk converted every colour before the memo and batches."""
     prefetch = RasterTarget.prefetch_srgb_cmyk
-    convert = raster_spaces.srgb_bytes_to_cmyk
-    RasterTarget.prefetch_srgb_cmyk = lambda self, colors: None
-    raster_spaces.srgb_bytes_to_cmyk = srgb_bytes_to_cmyk_uncached  # ty: ignore[invalid-assignment]
+    original = raster_spaces.srgb_colors_to_cmyk
+    if alone:
+        RasterTarget.prefetch_srgb_cmyk = lambda self, colors: None
+    raster_spaces.srgb_colors_to_cmyk = convert  # ty: ignore[invalid-assignment]
     try:
-        return render(data)
+        yield
     finally:
         RasterTarget.prefetch_srgb_cmyk = prefetch
-        raster_spaces.srgb_bytes_to_cmyk = convert
+        raster_spaces.srgb_colors_to_cmyk = original
+
+
+@contextmanager
+def small_limits() -> Generator[None]:
+    """The target's cache and the shading batches shrunk to SMALL_CACHE and SMALL_PREFETCH."""
+    limits = (
+        raster_spaces.SRGB_CMYK_CACHE_LIMIT,
+        raster_spaces.SHADING_PREFETCH,
+        raster_shading.SHADING_PREFETCH,
+    )
+    raster_spaces.SRGB_CMYK_CACHE_LIMIT = SMALL_CACHE
+    raster_spaces.SHADING_PREFETCH = SMALL_PREFETCH
+    raster_shading.SHADING_PREFETCH = SMALL_PREFETCH
+    try:
+        yield
+    finally:
+        (
+            raster_spaces.SRGB_CMYK_CACHE_LIMIT,
+            raster_spaces.SHADING_PREFETCH,
+            raster_shading.SHADING_PREFETCH,
+        ) = limits
+        SRGB_CMYK_MEMO.clear()
 
 
 def compare_pages() -> list[str]:
     failures = []
-    limits = raster_spaces.SRGB_CMYK_CACHE_LIMIT, raster_spaces.SHADING_PREFETCH
-    raster_spaces.SRGB_CMYK_CACHE_LIMIT, raster_spaces.SHADING_PREFETCH = (
-        SMALL_CACHE,
-        SMALL_PREFETCH,
-    )
-    try:
+    with small_limits():
         cases = page_cases()
         pixels = numpy.frombuffer(render(cases[0][1]), numpy.uint8).reshape(-1, 4)
         distinct = len(numpy.unique(pixels.view(numpy.uint32)))
@@ -252,12 +284,101 @@ def compare_pages() -> list[str]:
             SRGB_CMYK_MEMO.clear()
             found = render(data)
             again = render(data)
-            expected = render_alone(data)
+            with converting(srgb_bytes_to_cmyk, alone=True):
+                expected = render(data)
             if found != expected or again != expected:
                 failures.append(f"{name}: the pixels differ from converting each colour alone")
+    return failures
+
+
+class ColourFailure(Exception):
+    pass
+
+
+def shading_colors(data: bytes) -> list[tuple[int, int, int]]:
+    """The sRGB colours, in the order converted, that the page's shading takes to CMYK."""
+    seen: list[tuple[int, int, int]] = []
+
+    def recording(samples: numpy.ndarray, profile: bytes | None = None) -> numpy.ndarray:
+        seen.extend(tuple(row) for row in numpy.asarray(samples).reshape(-1, 3).tolist())
+        return srgb_bytes_to_cmyk(samples, profile)
+
+    with converting(recording, alone=True):
+        render(data)
+    return seen
+
+
+def render_failing(data: bytes) -> tuple[bytes, str]:
+    """The pixels the target holds when painting the shading raises, and the error."""
+    snapshot: list[bytes] = []
+    paint = RasterTarget.paint_shading
+
+    def watched(self: RasterTarget, item: Any, *args: Any, **kwargs: Any) -> None:
+        try:
+            paint(self, item, *args, **kwargs)
+        except ColourFailure:
+            snapshot.append(bytes(self.pixel_array))
+            raise
+
+    RasterTarget.paint_shading = watched
+    try:
+        render(data)
+    except ColourFailure as error:
+        return (snapshot[0] if snapshot else b""), repr(error)
     finally:
-        raster_spaces.SRGB_CMYK_CACHE_LIMIT, raster_spaces.SHADING_PREFETCH = limits
-        SRGB_CMYK_MEMO.clear()
+        RasterTarget.paint_shading = paint
+    return b"", "no error"
+
+
+def failing_render(
+    data: bytes, bad: tuple[int, int, int], kind: str, *, alone: bool
+) -> tuple[bytes, str]:
+    """render_failing with bad's sRGB conversion, or its shading_space_color, raising."""
+
+    def failing_conversion(samples: numpy.ndarray, profile: bytes | None = None) -> numpy.ndarray:
+        rows = numpy.asarray(samples).reshape(-1, 3)
+        if (rows == numpy.array(bad, dtype=numpy.uint8)).all(axis=1).any():
+            raise ColourFailure("sRGB conversion", bad)
+        return srgb_bytes_to_cmyk(samples, profile)
+
+    space_color = RasterTarget.shading_space_color
+
+    def failing_space_color(
+        self: RasterTarget, model: str, components: Any, rgba: tuple[int, int, int, int]
+    ) -> tuple[int, int, int, int]:
+        if tuple(rgba[:3]) == bad:
+            raise ColourFailure("space colour", bad)
+        return space_color(self, model, components, rgba)
+
+    convert = failing_conversion if kind == "sRGB conversion" else srgb_colors_to_cmyk
+    SRGB_CMYK_MEMO.clear()
+    if kind == "space colour":
+        RasterTarget.shading_space_color = failing_space_color  # ty: ignore[invalid-assignment]
+    try:
+        with converting(convert, alone=alone):
+            return render_failing(data)
+    finally:
+        RasterTarget.shading_space_color = space_color
+
+
+def compare_failures() -> list[str]:
+    """A colour whose conversion raises stops the shading where converting alone stops it."""
+    failures = []
+    with small_limits():
+        for name, data in page_cases()[:2]:
+            colors = shading_colors(data)
+            # Halfway through the first pass: both passes convert the same colours.
+            bad = colors[len(colors) // 4]
+            for kind in ("sRGB conversion", "space colour"):
+                found, found_error = failing_render(data, bad, kind, alone=False)
+                expected, expected_error = failing_render(data, bad, kind, alone=True)
+                if expected_error == "no error" or not expected:
+                    failures.append(f"{name}, failing {kind}: converting alone did not fail")
+                elif found_error != expected_error or found != expected:
+                    failures.append(
+                        f"{name}, failing {kind}: {found_error} and its pixels, against "
+                        f"{expected_error} converting alone"
+                    )
     return failures
 
 
@@ -265,6 +386,7 @@ def main() -> int:
     failures = compare_conversions(seed=0)
     failures += check_mutations()
     failures += compare_pages()
+    failures += compare_failures()
     for failure in failures:
         print(failure)
     if failures:
