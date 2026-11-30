@@ -60,11 +60,13 @@ class RenderOptions(ReplaceFields, ReprFields, metaclass=RecordType, frozen=Fals
     # space, and is its alternate in an ICCBased CMYK one (11.7.3). "simulate": a page
     # without a group colour space that overprints also composites in DeviceCMYK, as the
     # overprint simulation of mutool draw, Ghostscript, pdftoppm and Acrobat's overprint
-    # preview do. "auto": "simulate" for a PDF/X document,
-    # made for print, whose overprinting is part of its appearance, and "groups" for any
-    # other, as Acrobat's default overprint preview, "Only for PDF/X files", chooses.
-    # "ignore": nothing overprints.
-    overprint: str = "groups"
+    # preview do. "auto", the default: "simulate" for a PDF/X document (PdfDocument.is_pdfx),
+    # made for print, whose overprinting is part of its appearance -- "the overprint settings
+    # applied to objects within a PDF/X file reflect the intent of the PDF/X file's creator"
+    # (ISO 15930 application notes) -- and "groups" for any other, as Acrobat's default
+    # overprint preview, "Only for PDF/X files", chooses; a page that does not overprint
+    # renders the same in every mode. "ignore": nothing overprints.
+    overprint: str = "auto"
 
     __hash__ = None  # type: ignore[assignment]
 

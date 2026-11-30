@@ -52,6 +52,7 @@ import numpy
 from core_pdf import PdfDocument
 from core_pdf.impl.graphics.device_profiles import INTERNAL_DEFAULT_CMYK_PROFILE, cmyk_bytes_to_srgb
 from core_pdf.impl.render.model import RenderOptions
+from core_pdf.impl.render.page import RenderedPage
 
 SIZE = 200
 TOLERANCE = 3
@@ -898,6 +899,103 @@ def auto_cases() -> list[Case]:
     ]
 
 
+def default_failures() -> list[str]:
+    """The default overprint mode is auto: a PDF/X page that overprints renders as with
+    "simulate", and a page of any other document as with "groups", whether through
+    PdfPage.render or straight through compose_page, given the page's program or not."""
+    from core_pdf.impl.render.page import compose_page  # noqa: PLC0415
+
+    failures = []
+    if RenderOptions().overprint != "auto":
+        failures.append(f"the default overprint mode is {RenderOptions().overprint!r}")
+    for label, data, mode in (
+        (
+            "a PDF/X page",
+            document(b"", PDFX_CONTENT, catalog=output_intent(b"GTS_PDFX")),
+            "simulate",
+        ),
+        ("a page of a plain document", document(b"", PDFX_CONTENT), "groups"),
+    ):
+        with PdfDocument(data) as pdf:
+            page = pdf.pages[0]
+            other = "groups" if mode == "simulate" else "simulate"
+            wanted = page_pixels(page.render(RenderOptions(overprint=mode)))
+            unwanted = page_pixels(page.render(RenderOptions(overprint=other)))
+            if wanted == unwanted:
+                failures.append(f"{label}: simulate and groups render the same, nothing to tell")
+            renders = {
+                "PdfPage.render()": page.render(),
+                "compose_page(page)": compose_page(page),
+                "compose_page(page, RenderOptions(), page_program=...)": compose_page(
+                    page, RenderOptions(), page_program=page.get_page_program()
+                ),
+            }
+            failures.extend(
+                f"{label}: {name} does not render as {mode!r}"
+                for name, rendered in renders.items()
+                if page_pixels(rendered) != wanted
+            )
+    return failures
+
+
+def hidden_layer_failures() -> list[str]:
+    """A program captured with a layer hidden, given to compose_page on an overprinting
+    PDF/X page, is simulated with that layer still hidden: it is captured again for the
+    CMYK page with its own hidden layers, so it renders as the page without the layer."""
+    from core_pdf.impl.render.page import compose_page  # noqa: PLC0415
+
+    catalog = output_intent(b"GTS_PDFX") + (
+        b"/OCProperties << /OCGs [10 0 R] /D << /ON [10 0 R] >> >> "
+    )
+    layered = document(
+        b"",
+        PDFX_CONTENT + b" /OC /L BDC 0 0 0 1 k 0 160 40 40 re f EMC",
+        [b"<< /Type /OCG /Name (Hidden) >>"],
+        resources_extra=b"/Properties << /L 10 0 R >> ",
+        catalog=catalog,
+    )
+    with PdfDocument(document(b"", PDFX_CONTENT, catalog=output_intent(b"GTS_PDFX"))) as pdf:
+        wanted = page_pixels(pdf.pages[0].render())
+    with PdfDocument(layered) as pdf:
+        page = pdf.pages[0]
+        program = page.get_page_program(hidden_layers=frozenset({"L"}))
+        got = page_pixels(compose_page(page, RenderOptions(), page_program=program))
+    if got != wanted:
+        return ["a supplied program's hidden layer shows when compose_page simulates it"]
+    return []
+
+
+def annotation_failures() -> list[str]:
+    """A program captured without annotations, given to compose_page on an overprinting
+    PDF/X page without them either, is simulated without them: it is captured again for the
+    CMYK page with its own selection of fields and annotations, so it renders as the page
+    without its annotation."""
+    from core_pdf.impl.render.page import compose_page  # noqa: PLC0415
+
+    annotated = document(
+        b"/Annots [11 0 R] ",
+        PDFX_CONTENT,
+        [
+            stream(b"/Type /XObject /Subtype /Form /BBox [0 0 40 40]", b"0 0 0 1 k 0 0 40 40 re f"),
+            b"<< /Type /Annot /Subtype /Square /Rect [0 160 40 200] /AP << /N 10 0 R >> >>",
+        ],
+        catalog=output_intent(b"GTS_PDFX"),
+    )
+    with PdfDocument(document(b"", PDFX_CONTENT, catalog=output_intent(b"GTS_PDFX"))) as pdf:
+        wanted = page_pixels(pdf.pages[0].render())
+    with PdfDocument(annotated) as pdf:
+        page = pdf.pages[0]
+        program = page.get_page_program(annotations=())
+        got = page_pixels(compose_page(page, RenderOptions(), page_program=program))
+    if got != wanted:
+        return ["a program captured without annotations gains them when compose_page simulates it"]
+    return []
+
+
+def page_pixels(rendered: RenderedPage) -> bytes:
+    return bytes(rendered.rasterize().pixels)
+
+
 # The spot colorant Spot's alternate at tint 1 and at 0.4: c m y k of 0, t / 2, t, 0.
 SPOT_FULL: Cmyk = (0.0, 0.5, 1.0, 0.0)
 SPOT_LIGHT: Cmyk = (0.0, 0.2, 0.4, 0.0)
@@ -1428,6 +1526,107 @@ def review_cases() -> list[Case]:
             regions(SPOT_FULL, SPOT_LIGHT, SPOT_LIGHT),
             known=True,
         ),
+        *devicen_over_separation_cases(),
+        *crc_twin_cases(),
+    ]
+
+
+# Two spot names of the same length whose CRC-32s are equal, as are those of any names they
+# are joined to alike: plates numbered by a hash of their names would share one.
+CRC_TWINS = (b"erJIIsgT", b"hKrOElKs")
+
+
+def renamed(data: bytes, spot: bytes, spot2: bytes) -> bytes:
+    """data, a page from document, with the colorants Spot and Spot2 named spot and spot2."""
+    data = data.replace(b"/Separation /Spot2 ", b"/Separation /" + spot2 + b" ")
+    data = data.replace(b"/Separation /Spot ", b"/Separation /" + spot + b" ")
+    return data.replace(b"[/Spot /Spot2]", b"[/" + spot + b" /" + spot2 + b"]")
+
+
+def crc_twin_cases() -> list[Case]:
+    """Spots whose names a hash or a join would confuse keep plates of their own: one over
+    the other adds to it, as any spot over another does. A name may hold NUL, as a
+    recovered #00 does, so Spot#00Spot2 is no DeviceN of Spot and Spot2."""
+    spot2 = (0.3, 0.0, 0.0, 0.0)
+    joined = devicen_over_separation_cases()[0].data.replace(
+        b"/Separation /Spot ", b"/Separation /Spot#00Spot2 ", 1
+    )
+    return [
+        Case(
+            "a DeviceN of two spots keeps a Separation whose name joins theirs with NUL",
+            joined,
+            regions(SPOT_FULL, SPOT_LIGHT, add(SPOT_FULL, SPOT_LIGHT, "")),
+        ),
+        Case(
+            "spots whose names share a CRC-32 keep plates of their own",
+            renamed(
+                document(
+                    CMYK_GROUP,
+                    b"/On0 gs /Spot cs 1 sc "
+                    + BACKDROP_RECT
+                    + b"/Spot2 cs 1 sc "
+                    + PAINT_RECT
+                    + b" f",
+                ),
+                *CRC_TWINS,
+            ),
+            regions(SPOT_FULL, spot2, add(SPOT_FULL, spot2, "")),
+        ),
+    ]
+
+
+def crc_twin_failures() -> list[str]:
+    """A document's plates do not depend on another rendered before it: a DeviceN naming a
+    spot replaces a Separation of it after a document whose spot's name has the same CRC-32."""
+    case = devicen_over_separation_cases()[0]
+    render(renamed(case.data, CRC_TWINS[0], b"Spot2"))
+    second = replace_case(case, renamed(case.data, CRC_TWINS[1], b"Othr2"))
+    return [f"after another document, {failure}" for failure in check_case(second)]
+
+
+def replace_case(case: Case, data: bytes) -> Case:
+    return case._replace(data=data)
+
+
+def devicen_over_separation_cases() -> list[Case]:
+    """An overprinting DeviceN space naming a spot and another replaces the plate of a
+    Separation of that spot, as Ghent Output Suite patch 8.01 checks: "Spot colourant named
+    in source space" takes Cs (Table 146), the DeviceN tint, which its own plate holds, so the
+    Separation's plate gives way to it -- a fill, and a shading, whose function gives the
+    tints."""
+    pair = b"[/DeviceN [/Spot /Spot2] /DeviceCMYK 10 0 R]"
+    both = (0.3, 0.2, 0.4, 0.0)
+    return [
+        Case(
+            "a DeviceN fill naming a spot replaces a Separation of it",
+            with_spot_pair(
+                document(
+                    CMYK_GROUP, SPOT_UNDER + b"/SS cs 0.4 0 sc " + PAINT_RECT + b" f", [SPOT_PAIR]
+                )
+            ),
+            regions(SPOT_FULL, SPOT_LIGHT, SPOT_LIGHT),
+        ),
+        Case(
+            "a DeviceN fill naming a spot and another replaces a Separation of the spot",
+            with_spot_pair(
+                document(
+                    CMYK_GROUP, SPOT_UNDER + b"/SS cs 0.4 1 sc " + PAINT_RECT + b" f", [SPOT_PAIR]
+                )
+            ),
+            regions(SPOT_FULL, both, both),
+        ),
+        Case(
+            "a DeviceN shading naming a spot replaces a Separation of it",
+            with_shadings(
+                document(
+                    CMYK_GROUP,
+                    SPOT_UNDER + b"/On0 gs q " + PAINT_RECT + b" W n /Sh sh Q",
+                    [SPOT_PAIR],
+                ),
+                b"/Sh " + constant_shading(pair, b"0.4 0"),
+            ),
+            regions(SPOT_FULL, SPOT_LIGHT, SPOT_LIGHT),
+        ),
     ]
 
 
@@ -1746,11 +1945,15 @@ def main(argv: list[str]) -> int:
     failures.extend(text_failures())
     failures.extend(cyan_shading_failures())
     failures.extend(memory_failures())
+    failures.extend(crc_twin_failures())
+    failures.extend(default_failures())
+    failures.extend(hidden_layer_failures())
+    failures.extend(annotation_failures())
     for failure in failures:
         print(failure)
     if "--mupdf" in argv:
         mupdf_distances(cases)
-    print(f"{len(cases) + len(sames) + 2} overprint pages: {len(failures)} failures")
+    print(f"{len(cases) + len(sames) + 7} overprint pages: {len(failures)} failures")
     return 1 if failures else 0
 
 

@@ -13,6 +13,7 @@ from core_pdf.impl.capture.program import (
     DEFAULT_CAPTURE,
     AppearanceProgram,
     CaptureOptions,
+    CaptureSettings,
     PageProgram,
 )
 from core_pdf.impl.capture.recording import TextState
@@ -192,11 +193,13 @@ def capture_page_program(
 ) -> PageProgram:
     """The page's program. cmyk_page: capture its paint for a DeviceCMYK page group, as
     overprint simulation composites the page in, whatever group the page has."""
+    if hidden_layers is None:
+        hidden_layers = page.document.oc_hidden_layers()
+    fields = tuple(fields) if fields is not None else None
+    annotations = tuple(annotations) if annotations is not None else None
     state = TextState(
         page.document,
-        hidden_layers=(
-            page.document.oc_hidden_layers() if hidden_layers is None else hidden_layers
-        ),
+        hidden_layers=hidden_layers,
         page_clip=page.effective_page_clip(),
         options=options,
     )
@@ -224,6 +227,8 @@ def capture_page_program(
             # the spot plates it keeps, so it overprints where a spot is painted.
             overprints=state.uses_overprint or (state.overprint_on and state.uses_spot),
             overprint_on=state.overprint_on,
+            cmyk_page=cmyk_page,
+            capture_settings=CaptureSettings(hidden_layers, options, fields, annotations),
         )
     finally:
         state.release()

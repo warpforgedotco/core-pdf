@@ -102,6 +102,7 @@ Features a version introduced, which core reads whatever version a document decl
 | PDF 1.4 | a spot colour's plate prints over the process colorants when its CMYK group ends | ISO 32000-2 11.7.3 (Spot colours and transparency) | `core_pdf.impl.render.raster_spots.apply_plates` |
 | PDF 1.4 | a transparency group's colour space | ISO 32000-2 11.6.6 (Transparency group XObjects) | `core_pdf.impl.spec.s_11_transparency.blending_space.group_blending_space` |
 | PDF 1.4 | an overprinting paint blends by a mode taking the source for the components it marks and the backdrop for the rest, then by the current blend mode | ISO 32000-2 11.7.4.3 (Compatibility with opaque overprinting) | `core_pdf.impl.render.raster_overprint.composite_overprint_layer` |
+| PDF 1.4 | an overprinting paint naming every spot colourant of a plate takes the source's value for each of them | ISO 32000-2 11.7.4.5 (Summary of overprinting behavior) | `core_pdf.impl.graphics.overprint.replaces_plate` |
 | PDF 1.4 | blend a subtractive space's complements | ISO 32000-2 11.3.4 (Blending colour space) | `core_pdf.impl.spec.s_11_transparency.blending_space.blend_in_space` |
 | PDF 1.4 | device colour in a group is the nearest CIE-based ancestor group's space | ISO 32000-2 11.7.2 (Colour spaces for transparency groups) | `core_pdf.impl.spec.s_08_graphics.default_spaces.ancestor_spaces` |
 | PDF 1.4 | non-separable blending in gray and CMYK | ISO 32000-2 11.3.5.3 (Non-separable blend modes) | `core_pdf.impl.spec.s_11_transparency.blending_space.additive_blend` |
@@ -366,6 +367,7 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - 11.7.3 (Spot colours and transparency) `core_pdf.impl.render.raster_spots.composite_plates`: a group keeps a separate value for each spot colour component, which composites with objects using the same spot colour
 - 11.7.4.3 (Compatibility with opaque overprinting) `core_pdf.impl.render.raster_overprint.composite_overprint_layer`: an overprinting paint blends by a mode taking the source for the components it marks and the backdrop for the rest, then by the current blend mode
 - 11.7.4.5 (Summary of overprinting behavior) `core_pdf.impl.graphics.overprint.overprint_marks`: under overprint mode 1 a zero DeviceCMYK component of the current colour keeps the backdrop's
+- 11.7.4.5 (Summary of overprinting behavior) `core_pdf.impl.graphics.overprint.replaces_plate`: an overprinting paint naming every spot colourant of a plate takes the source's value for each of them
 - 11.7.4.5 (Summary of overprinting behavior) `core_pdf.impl.render.raster_spots.erase_under`: a paint that does not overprint takes 0 for every spot colourant its space does not name
 - 12.5.6.2 (Markup annotations) `core_pdf.impl.spec.s_07_document.markup_annotations.reply_relation`: IRT names the annotation this one replies to (RT R) or is grouped with (RT Group)
 - 12.5.6.14 (Popup annotations) `core_pdf.impl.spec.s_07_document.markup_annotations.popup_link`: a markup annotation's Popup names its pop-up; the pop-up's Parent names it back

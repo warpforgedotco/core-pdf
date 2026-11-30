@@ -34,7 +34,7 @@ lazy from core_pdf.impl.graphics.images import decode_image
 lazy from core_pdf.impl.output.media import DrawingRecord, ImageMetadata, ImageRecord
 lazy from core_pdf.impl.output.model import Page
 lazy from core_pdf.impl.render.model import RenderOptions
-lazy from core_pdf.impl.render.page import compose_page, simulates_overprint
+lazy from core_pdf.impl.render.page import compose_page
 lazy from core_pdf.impl.spec.s_08_graphics.color_spec import ColorSpace, parse_color_space
 lazy from core_pdf.impl.spec.s_08_graphics.default_spaces import (
     DEFAULT_SPACE_KEYS,
@@ -557,17 +557,6 @@ class PdfPage:
                 fields = tuple(self.get_fields())
         annotations = tuple(self.get_annotations()) if options.include_annotations else None
         program = self.get_page_program(fields=fields, annotations=annotations or None)
-        mode = options.overprint
-        simulate = (
-            (mode == "simulate" or (mode == "auto" and self.document.is_pdfx))
-            and program.overprints
-            and simulates_overprint(self.resolve_transparency_group_space())
-        )
-        if simulate:
-            # The page composites in DeviceCMYK, so its paint is captured for it.
-            program = self.get_page_program(
-                fields=fields, annotations=annotations or None, cmyk_page=True
-            )
         return compose_page(
             self,
             options,
@@ -575,5 +564,4 @@ class PdfPage:
             fields=fields,
             annotations=annotations,
             semantic_context=self.document.resolver.semantic_context,
-            simulate_overprint=simulate,
         )

@@ -17,7 +17,9 @@ mode of Table 146:
 - a paint naming the plate's spots takes its own value, "Spot colourant named in source
   space" being Cs with overprint on or off: a spot over the same spot replaces it;
 - an overprinting paint naming other colorants keeps it, Cb, even one that marks every
-  process component;
+  process component, but for one naming every colorant of the plate among others, a
+  DeviceN space over a Separation of one of its spots: its own plate holds those colorants'
+  new value, so this one gives way to it as under a paint that does not overprint;
 - a paint that does not overprint erases it: the value of a colorant it does not name is 0
   ("1.0" additive);
 - a group, which "is considered to paint all colour components, both process and spot"
@@ -45,6 +47,7 @@ lazy import numpy
 
 from core_pdf.impl.base.arrays import UInt8Array
 from core_pdf.impl.base.types import frozen_setattr
+from core_pdf.impl.graphics.overprint import replaces_plate
 from core_pdf.impl.render.model import (
     GlyphBitmapItem,
     ImagePaintItem,
@@ -586,10 +589,17 @@ def composite_band(
     )
     source = numpy.asarray(effective, dtype=numpy.uint8)
     spots = group_plates(self, parent)
+    # The plates whose every colorant the paint names too, which give way to its own as
+    # one that does not overprint erases them.
+    replaced = (
+        {key for key in keys if key != layer_key and replaces_plate(layer_key, key)}
+        if layer_key and mode == KEPT
+        else set()
+    )
     for key in keys:
-        if keeps and key != layer_key:
+        if keeps and key != layer_key and key not in replaced:
             continue
-        if initial_kept and key != layer_key and parent.spots is not None:
+        if initial_kept and key != layer_key and key not in replaced and parent.spots is not None:
             changed = parent.spots.own.get(key)
             if changed is None or intersect(changed.extent, window) is None:
                 continue
@@ -624,7 +634,7 @@ def composite_band(
             if knockout is not None and parent.spots is not None
             else None
         )
-        key_mode = NAMED if key == layer_key else mode
+        key_mode = NAMED if key == layer_key else ERASED if key in replaced else mode
         if (
             key_mode != NAMED
             and (below is None or not below.any())

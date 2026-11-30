@@ -64,8 +64,8 @@ composite MuPDF's overprint simulation makes of its spot plates).
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Sequence
-lazy import zlib
 
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.spec.citations import cites
@@ -130,10 +130,46 @@ def colorant_marks(kind: str, names: Sequence[str], *, device: bool = True) -> i
 
 
 def spot_plate(names: set[str]) -> int:
-    """The number of the plate a paint naming the spot colorants names paints on: the same
-    for the same set in any order, from a CRC-32 of the names, whose collisions between the
-    few spots of a page are negligible; never 0."""
-    return zlib.crc32("\0".join(sorted(names)).encode("utf-8", "surrogatepass")) | 1 << 32
+    """The number of the plate a paint naming the spot colorants names paints on: their
+    names themselves, sorted, each as its UTF-8 bytes after their count in four bytes, after
+    a 1 byte, read as an integer -- the same for the same set in any order, a different one
+    for any other set (a name may hold any byte, NUL included, as a recovered #00 does), and
+    never 0 -- which plate_spots reads back."""
+    data = bytearray(b"\x01")
+    for name in sorted(names):
+        encoded = name.encode("utf-8", "surrogatepass")
+        data += len(encoded).to_bytes(4, "big") + encoded
+    return int.from_bytes(data, "big")
+
+
+@functools.lru_cache(maxsize=256)
+def plate_spots(key: int) -> frozenset[str]:
+    """The spot colorants plate key, a number spot_plate gave, stands for."""
+    data = key.to_bytes((key.bit_length() + 7) // 8, "big")
+    names = []
+    position = 1
+    while position < len(data):
+        size = int.from_bytes(data[position : position + 4], "big")
+        position += 4
+        names.append(data[position : position + size].decode("utf-8", "surrogatepass"))
+        position += size
+    return frozenset(names)
+
+
+@cites(
+    "ISO 32000-2",
+    "11.7.4.5",
+    introduced="1.4",
+    rule="an overprinting paint naming every spot colourant of a plate takes the source's "
+    "value for each of them",
+)
+def replaces_plate(named: int, key: int) -> bool:
+    """Whether a paint on plate named sets every spot colorant of plate key, another plate,
+    so that plate's ink there gives way to the paint's: "Spot colourant named in source
+    space" takes the source's value (Table 146), which the paint's own plate holds. A plate
+    naming a colorant the paint does not name as well is kept whole, its other colorants
+    being the backdrop's: a plate holds its colorants' ink together, which cannot be split."""
+    return plate_spots(key) <= plate_spots(named)
 
 
 def spot_key(marks: int | None) -> int:

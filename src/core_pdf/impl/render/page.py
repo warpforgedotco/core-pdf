@@ -237,6 +237,45 @@ def simulates_overprint(color_space: ColorSpace | None) -> bool:
     return blending_space_of(color_space) is None
 
 
+def overprint_simulated(page: Any, options: RenderOptions, program: PageProgram) -> bool:
+    """Whether page, whose program is program, composites in DeviceCMYK for its overprinting
+    under options.overprint: "simulate", or "auto" in a PDF/X document, on a page that
+    overprints and has no group colour space (simulates_overprint). Whether the document is
+    PDF/X, which may parse its XMP, is asked only of a page that overprints."""
+    mode = options.overprint
+    if not program.overprints or mode not in {"simulate", "auto"}:
+        return False
+    if mode == "auto":
+        document = getattr(page, "document", None)
+        if document is None or not document.is_pdfx:
+            return False
+    return simulates_overprint(page.resolve_transparency_group_space())
+
+
+def simulation_program(page: Any, program: PageProgram) -> PageProgram | None:
+    """program captured for a DeviceCMYK page group, as overprint simulation composites the
+    page in: program itself if it was, or the page captured again with what program was
+    captured with -- its hidden layers, options, fields and annotations
+    (PageProgram.capture_settings) -- never others;
+    None for a program built otherwise, which then renders without simulation. Capturing
+    for the CMYK page is needed, not a choice: there a paint keeps its CMYK, a Separation or
+    DeviceN naming process colorants paints its tints, and a spot that does not overprint
+    erases the plates it does not name (graphics.overprint), none of which a capture for
+    sRGB records."""
+    if program.cmyk_page:
+        return program
+    settings = program.capture_settings
+    if settings is None:
+        return None
+    return page.get_page_program(
+        hidden_layers=settings.hidden_layers,
+        options=settings.options,
+        fields=settings.fields,
+        annotations=settings.annotations,
+        cmyk_page=True,
+    )
+
+
 def compose_page(
     page: PdfPage,
     options: RenderOptions | None = None,
@@ -245,13 +284,24 @@ def compose_page(
     fields: Iterable[Any] | None = None,
     annotations: Iterable[Any] | None = None,
     semantic_context: SemanticContext | None = None,
-    simulate_overprint: bool = False,
+    simulate_overprint: bool | None = None,
 ) -> RenderedPage:
-    """The page's display list. simulate_overprint: composite the page in DeviceCMYK, for
-    which page_program was captured (PdfPage.render), unless its group already does."""
+    """The page's display list. simulate_overprint: composite the page in DeviceCMYK, unless
+    its group already does; None, the default, decides it from options.overprint
+    (overprint_simulated), so every caller renders a mode the same. A page that simulates
+    paints page_program as simulation_program captures it for its DeviceCMYK page."""
     options = options or RenderOptions()
     fields = tuple(fields) if fields is not None else None
     annotations = tuple(annotations) if annotations is not None else None
+    capture_inputs: dict[str, Any] = {}
+    if fields is not None:
+        capture_inputs["fields"] = fields
+    if annotations is not None:
+        capture_inputs["annotations"] = annotations
+    if page_program is None:
+        page_program = page.get_page_program(**capture_inputs)
+    if simulate_overprint is None:
+        simulate_overprint = overprint_simulated(page, options, page_program)
     media_box = getattr(page, "media_box", None) or (0.0, 0.0, page.width, page.height)
     x0, y0, x1, y1 = media_box
     width = max(0.0, x1 - x0)
@@ -261,17 +311,13 @@ def compose_page(
     group_space = page.resolve_transparency_group_space()
     cmyk_page = simulate_overprint and simulates_overprint(group_space)
     if cmyk_page:
-        group_space = DEVICE_CMYK
+        simulated = simulation_program(page, page_program)
+        if simulated is None:
+            cmyk_page = False
+        else:
+            page_program = simulated
+            group_space = DEVICE_CMYK
 
-    if page_program is None:
-        capture_inputs: dict[str, Any] = {}
-        if fields is not None:
-            capture_inputs["fields"] = fields
-        if annotations is not None:
-            capture_inputs["annotations"] = annotations
-        if cmyk_page:
-            capture_inputs["cmyk_page"] = True
-        page_program = page.get_page_program(**capture_inputs)
     if page_program is None:
         raise ValueError("compose_page requires the canonical page program")
     selected_appearances = tuple(
