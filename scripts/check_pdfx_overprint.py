@@ -102,9 +102,16 @@ def fetch(target: Path) -> Path:
     for url in ARCHIVES:
         archive = archives / url.rsplit("/", 1)[1]
         if not archive.exists():
+            # Into a file of its own first, renamed into place once whole, so a download
+            # that fails leaves nothing a later --fetch would take for the archive.
+            partial = archive.with_name(archive.name + ".part")
             request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})  # noqa: S310
-            with urllib.request.urlopen(request) as response, archive.open("wb") as out:  # noqa: S310
-                shutil.copyfileobj(response, out)
+            try:
+                with urllib.request.urlopen(request) as response, partial.open("wb") as out:  # noqa: S310
+                    shutil.copyfileobj(response, out)
+                partial.replace(archive)
+            finally:
+                partial.unlink(missing_ok=True)
         with zipfile.ZipFile(archive) as unpacked:
             for member in unpacked.infolist():
                 name = Path(member.filename)
