@@ -15,14 +15,19 @@ from core_pdf.impl.capture.records import PatternPaint, ShadingPattern, TilingPa
 from core_pdf.impl.graphics.color import color_operands_to_cmyk, color_operands_to_srgb
 from core_pdf.impl.graphics.color_spec import GRAY_RGB_KINDS
 from core_pdf.impl.graphics.overprint import (
+    ALL_PROCESS,
     SPOT,
+    knockout_marks,
+    names_spot,
     overprint_marks,
+    paints_tints,
     process_color,
     raw_overprint_marks,
     shading_space,
 )
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_content import model
+from core_pdf.impl.spec.s_07_content.interpreter import ContentInterpreter
 from core_pdf.impl.spec.s_08_graphics.color import color_space_paints
 from core_pdf.impl.spec.s_08_graphics.color_rendering import override_color_rendering
 from core_pdf.impl.spec.s_08_graphics.default_spaces import (
@@ -34,6 +39,7 @@ from core_pdf.impl.spec.s_08_graphics.matrix import IDENTITY_MATRIX
 
 if TYPE_CHECKING:
     from core_pdf.impl.capture.recording import TextState
+    from core_pdf.impl.spec.s_07_content.interpreter import ContentOperands
 
 
 def initial_pattern(self: TextState, *, stroke: bool) -> bool:
@@ -104,12 +110,34 @@ def capture_color(self: TextState, *, stroke: bool) -> tuple[float, ...] | None:
     return result
 
 
+def set_color_space(self: TextState, operands: ContentOperands, *, stroke: bool) -> None:
+    """cs and CS, noting a space that names a spot colorant, or a Pattern space whose
+    underlying space does (uses_spot); the colour operators themselves stay native."""
+    ContentInterpreter.set_color_space(self, operands, stroke=stroke)
+    if self.uses_spot:
+        return
+    graphics = self.graphics
+    space = graphics.stroke_space if stroke else graphics.fill_space
+    if names_spot(space.base if space is not None and space.kind == "Pattern" else space):
+        self.uses_spot = True
+
+
+def note_raw_spot(self: TextState, space: object) -> None:
+    """Note an image's or a shading's ColorSpace entry, a resolved PDF object, that names a
+    spot colorant (uses_spot)."""
+    marks = raw_overprint_marks(space, device=True)
+    if marks is not None and marks & SPOT:
+        self.uses_spot = True
+
+
 def capture_overprint(self: TextState, *, stroke: bool) -> int | None:
     """The process components a paint with the current stroking or nonstroking colour
-    marks while that overprint parameter is on (graphics.overprint.overprint_marks), or None
-    for all four, as when it is off."""
+    marks while that overprint parameter is on (graphics.overprint.overprint_marks), or
+    ALL_PROCESS for all four. With it off, None, or in a CMYK blending space, where its
+    spots have plates, knockout_marks of a space naming a spot colorant."""
     graphics = self.graphics
-    if not (graphics.stroke_overprint if stroke else graphics.fill_overprint):
+    on = graphics.stroke_overprint if stroke else graphics.fill_overprint
+    if not on and not self.capture_cmyk:
         return None
     space = graphics.stroke_space if stroke else graphics.fill_space
     pattern = graphics.stroke_pattern if stroke else graphics.fill_pattern
@@ -117,7 +145,7 @@ def capture_overprint(self: TextState, *, stroke: bool) -> int | None:
         # A shading pattern paints as its shading would with sh (11.6.7): it marks what
         # the shading's colour space, remapped where it paints, names.
         if not isinstance(pattern, model.ShadingPattern):
-            return None
+            return self.overprint_result(None, on=bool(on))
         marks = raw_overprint_marks(
             shading_space(self.capture_shading_dictionary(pattern.dictionary)),
             device=self.capture_device,
@@ -130,8 +158,18 @@ def capture_overprint(self: TextState, *, stroke: bool) -> int | None:
             current_color=True,
             device=self.capture_device,
         )
-    if marks is not None:
-        self.uses_overprint = True
+    return self.overprint_result(marks, on=bool(on))
+
+
+def overprint_result(self: TextState, marks: int | None, *, on: bool) -> int | None:
+    """A paint's marks, given those of its space, marks: with its overprint parameter on,
+    them, or ALL_PROCESS for all four; off, knockout_marks."""
+    if not on:
+        return knockout_marks(marks)
+    self.overprint_on = True
+    if marks is None:
+        return ALL_PROCESS
+    self.uses_overprint = True
     return marks
 
 
@@ -142,7 +180,7 @@ def overprint_color(
     Separation or DeviceN colour naming process colorants alone paints their tints directly
     (graphics.overprint.process_color), not its alternate's conversion; any other paint keeps
     captured."""
-    if marks is None or marks & SPOT or not self.capture_cmyk:
+    if not paints_tints(marks) or not self.capture_cmyk:
         return captured
     graphics = self.graphics
     space = graphics.stroke_space if stroke else graphics.fill_space
@@ -156,12 +194,14 @@ def overprint_color(
 def capture_space_overprint(self: TextState, space: object) -> int | None:
     """capture_overprint for an image or a shading painted in space, a resolved ColorSpace
     entry, which the nonstroking overprint parameter governs."""
-    if not self.graphics.fill_overprint:
+    if not self.uses_spot:
+        self.note_raw_spot(space)
+    on = self.graphics.fill_overprint
+    if not on and not self.capture_cmyk:
         return None
-    marks = raw_overprint_marks(space, device=self.capture_device)
-    if marks is not None:
-        self.uses_overprint = True
-    return marks
+    return self.overprint_result(
+        raw_overprint_marks(space, device=self.capture_device), on=bool(on)
+    )
 
 
 # The entries of a shading dictionary the renderer reads, resolved when it is captured.
@@ -243,8 +283,10 @@ def capture_pattern(self: TextState, pattern: object) -> PatternPaint | None:
     )
     cached = self.capture_patterns.get_key(pattern, cache_key, MISSING)
     if not isinstance(cached, MissingObject):
-        if isinstance(cached, TilingPattern) and cached.overprints:
-            self.uses_overprint = True
+        if isinstance(cached, TilingPattern):
+            self.uses_overprint |= cached.overprints
+            self.overprint_on |= cached.overprint_on
+            self.uses_spot |= cached.uses_spot
         return cached
     result: PatternPaint | None = None
     if isinstance(pattern, model.ShadingPattern):
@@ -257,6 +299,8 @@ def capture_pattern(self: TextState, pattern: object) -> PatternPaint | None:
             with suppress(ValueError):
                 rendering = override_color_rendering(values, rendering)
         matrix = pattern.matrix
+        if not self.uses_spot:
+            self.note_raw_spot(shading_space(self.capture_shading_dictionary(pattern.dictionary)))
         result = ShadingPattern(
             self.capture_shading_dictionary(pattern.dictionary),
             color_rendering=rendering,
@@ -273,8 +317,10 @@ def capture_pattern(self: TextState, pattern: object) -> PatternPaint | None:
             )
         finally:
             nested.release()
-        if result is not None and result.overprints:
+        if result is not None:
             # Overprinting in a cell is the page's too, for simulation to see.
-            self.uses_overprint = True
+            self.uses_overprint |= result.overprints
+            self.overprint_on |= result.overprint_on
+            self.uses_spot |= result.uses_spot
     pins = tuple(spaces for spaces in (defaults, self.ancestor_spaces) if spaces is not None)
     return self.capture_patterns.put_key(pattern, cache_key, result, pins)

@@ -217,6 +217,13 @@ def capture_page_program(
         appearances = capture_annotation_appearances(
             page, state, fields=fields, annotations=annotations
         )
-        return PageProgram(body=body, appearances=appearances, overprints=state.uses_overprint)
+        return PageProgram(
+            body=body,
+            appearances=appearances,
+            # A paint overprinting with every process colorant marked changes nothing but
+            # the spot plates it keeps, so it overprints where a spot is painted.
+            overprints=state.uses_overprint or (state.overprint_on and state.uses_spot),
+            overprint_on=state.overprint_on,
+        )
     finally:
         state.release()

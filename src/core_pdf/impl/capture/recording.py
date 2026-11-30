@@ -371,8 +371,12 @@ class TextState(RecoveringTextState):
     paint_ancestors: DefaultSpaces | None
     ancestor_frames: dict[int, DefaultSpaces | None]
     ancestors_without_cmyk: dict[int, tuple[DefaultSpaces, DefaultSpaces | None]]
-    # Whether a paint overprints some process component (capture_overprint).
+    # Whether a paint overprints some process component (capture_overprint), and whether
+    # one has its overprint parameter on, whatever it marks.
     uses_overprint: bool
+    overprint_on: bool
+    # Whether a colour space naming a spot colorant is painted in (graphics.overprint.names_spot).
+    uses_spot: bool
     text_layout: TextLayout | None
     stream_executor: CaptureStreamExecutor
     stream_executor_type = CaptureStreamExecutor
@@ -425,6 +429,8 @@ class TextState(RecoveringTextState):
         self.ancestor_frames = {}
         self.ancestors_without_cmyk = {}
         self.uses_overprint = False
+        self.overprint_on = False
+        self.uses_spot = False
 
         raster_font_provider = getattr(document, "raster_font_provider", None)
         resolver_context = getattr(document.resolver, "semantic_context", None)
@@ -834,6 +840,8 @@ class TextState(RecoveringTextState):
             ),
             matrix=None if matrix == IDENTITY_MATRIX else matrix,
             overprints=nested.uses_overprint,
+            overprint_on=nested.overprint_on,
+            uses_spot=nested.uses_spot,
         )
 
     @cites(
@@ -1007,6 +1015,8 @@ class TextState(RecoveringTextState):
     captured_image_source = image_painting.captured_image_source
     paint_image = image_painting.paint_image
     image_overprint = image_painting.image_overprint
+    set_color_space = paint_sources.set_color_space
+    note_raw_spot = paint_sources.note_raw_spot
     paint_inline_image = image_painting.paint_inline_image
     paint_shading = image_painting.paint_shading
 
@@ -1014,6 +1024,7 @@ class TextState(RecoveringTextState):
     initial_pattern = paint_sources.initial_pattern
     capture_color = paint_sources.capture_color
     capture_overprint = paint_sources.capture_overprint
+    overprint_result = paint_sources.overprint_result
     overprint_color = paint_sources.overprint_color
     capture_space_overprint = paint_sources.capture_space_overprint
     capture_shading_dictionary = paint_sources.capture_shading_dictionary
