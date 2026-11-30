@@ -29,6 +29,7 @@ traced memory are printed; time it on AC power.
 
 uv run --all-packages --with pymupdf python -I scripts/check_pdfx_overprint.py \
     [--fetch] [SUITE_DIR] [--dpi N] [--mupdf] [--gs] [--out DIR] [--time] [--repeat N]
+    [--only NAME]
 """
 
 from __future__ import annotations
