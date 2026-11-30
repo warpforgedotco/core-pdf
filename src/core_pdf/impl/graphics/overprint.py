@@ -131,19 +131,29 @@ def colorant_marks(kind: str, names: Sequence[str], *, device: bool = True) -> i
 
 def spot_plate(names: set[str]) -> int:
     """The number of the plate a paint naming the spot colorants names paints on: their
-    names themselves, sorted and joined by NUL (which no PDF name holds) after a 1 byte, read
-    as an integer -- the same for the same set in any order, a different one for any other
-    set, and never 0 -- which plate_spots reads back."""
-    return int.from_bytes(
-        b"\x01" + "\0".join(sorted(names)).encode("utf-8", "surrogatepass"), "big"
-    )
+    names themselves, sorted, each as its UTF-8 bytes after their count in four bytes, after
+    a 1 byte, read as an integer -- the same for the same set in any order, a different one
+    for any other set (a name may hold any byte, NUL included, as a recovered #00 does), and
+    never 0 -- which plate_spots reads back."""
+    data = bytearray(b"\x01")
+    for name in sorted(names):
+        encoded = name.encode("utf-8", "surrogatepass")
+        data += len(encoded).to_bytes(4, "big") + encoded
+    return int.from_bytes(data, "big")
 
 
 @functools.lru_cache(maxsize=256)
 def plate_spots(key: int) -> frozenset[str]:
     """The spot colorants plate key, a number spot_plate gave, stands for."""
-    data = key.to_bytes((key.bit_length() + 7) // 8, "big")[1:]
-    return frozenset(data.decode("utf-8", "surrogatepass").split("\0"))
+    data = key.to_bytes((key.bit_length() + 7) // 8, "big")
+    names = []
+    position = 1
+    while position < len(data):
+        size = int.from_bytes(data[position : position + 4], "big")
+        position += 4
+        names.append(data[position : position + size].decode("utf-8", "surrogatepass"))
+        position += size
+    return frozenset(names)
 
 
 @cites(

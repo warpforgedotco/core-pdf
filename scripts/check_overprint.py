@@ -906,6 +906,8 @@ def default_failures() -> list[str]:
     from core_pdf.impl.render.page import compose_page  # noqa: PLC0415
 
     failures = []
+    if RenderOptions().overprint != "auto":
+        failures.append(f"the default overprint mode is {RenderOptions().overprint!r}")
     for label, data, mode in (
         (
             "a PDF/X page",
@@ -914,8 +916,6 @@ def default_failures() -> list[str]:
         ),
         ("a page of a plain document", document(b"", PDFX_CONTENT), "groups"),
     ):
-        if RenderOptions().overprint != "auto":
-            failures.append(f"the default overprint mode is {RenderOptions().overprint!r}")
         with PdfDocument(data) as pdf:
             page = pdf.pages[0]
             other = "groups" if mode == "simulate" else "simulate"
@@ -936,6 +936,33 @@ def default_failures() -> list[str]:
                 if page_pixels(rendered) != wanted
             )
     return failures
+
+
+def hidden_layer_failures() -> list[str]:
+    """A program captured with a layer hidden, given to compose_page on an overprinting
+    PDF/X page, is simulated with that layer still hidden: it is captured again for the
+    CMYK page with its own hidden layers, so it renders as the page without the layer."""
+    from core_pdf.impl.render.page import compose_page  # noqa: PLC0415
+
+    catalog = output_intent(b"GTS_PDFX") + (
+        b"/OCProperties << /OCGs [10 0 R] /D << /ON [10 0 R] >> >> "
+    )
+    layered = document(
+        b"",
+        PDFX_CONTENT + b" /OC /L BDC 0 0 0 1 k 0 160 40 40 re f EMC",
+        [b"<< /Type /OCG /Name (Hidden) >>"],
+        resources_extra=b"/Properties << /L 10 0 R >> ",
+        catalog=catalog,
+    )
+    with PdfDocument(document(b"", PDFX_CONTENT, catalog=output_intent(b"GTS_PDFX"))) as pdf:
+        wanted = page_pixels(pdf.pages[0].render())
+    with PdfDocument(layered) as pdf:
+        page = pdf.pages[0]
+        program = page.get_page_program(hidden_layers=frozenset({"L"}))
+        got = page_pixels(compose_page(page, RenderOptions(), page_program=program))
+    if got != wanted:
+        return ["a supplied program's hidden layer shows when compose_page simulates it"]
+    return []
 
 
 def page_pixels(rendered: RenderedPage) -> bytes:
@@ -1490,10 +1517,19 @@ def renamed(data: bytes, spot: bytes, spot2: bytes) -> bytes:
 
 
 def crc_twin_cases() -> list[Case]:
-    """Spots whose names a hash would confuse keep plates of their own: one over the other
-    adds to it, as any spot over another does."""
+    """Spots whose names a hash or a join would confuse keep plates of their own: one over
+    the other adds to it, as any spot over another does. A name may hold NUL, as a
+    recovered #00 does, so Spot#00Spot2 is no DeviceN of Spot and Spot2."""
     spot2 = (0.3, 0.0, 0.0, 0.0)
+    joined = devicen_over_separation_cases()[0].data.replace(
+        b"/Separation /Spot ", b"/Separation /Spot#00Spot2 ", 1
+    )
     return [
+        Case(
+            "a DeviceN of two spots keeps a Separation whose name joins theirs with NUL",
+            joined,
+            regions(SPOT_FULL, SPOT_LIGHT, add(SPOT_FULL, SPOT_LIGHT, "")),
+        ),
         Case(
             "spots whose names share a CRC-32 keep plates of their own",
             renamed(
@@ -1508,7 +1544,7 @@ def crc_twin_cases() -> list[Case]:
                 *CRC_TWINS,
             ),
             regions(SPOT_FULL, spot2, add(SPOT_FULL, spot2, "")),
-        )
+        ),
     ]
 
 
@@ -1884,11 +1920,12 @@ def main(argv: list[str]) -> int:
     failures.extend(memory_failures())
     failures.extend(crc_twin_failures())
     failures.extend(default_failures())
+    failures.extend(hidden_layer_failures())
     for failure in failures:
         print(failure)
     if "--mupdf" in argv:
         mupdf_distances(cases)
-    print(f"{len(cases) + len(sames) + 5} overprint pages: {len(failures)} failures")
+    print(f"{len(cases) + len(sames) + 6} overprint pages: {len(failures)} failures")
     return 1 if failures else 0
 
 
