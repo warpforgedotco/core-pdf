@@ -11,7 +11,7 @@ from core_pdf.impl.base.geometry import rect_tuple
 from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.extract.contracts import ObservationBatch
 from core_pdf.impl.render.model import RenderOptions
-from core_pdf.impl.render.page import compose_page
+from core_pdf.impl.render.page import compose_page, overprint_simulated, simulation_program
 from core_pdf_ocr.impl.extract.contracts import (
     MAX_OCR_PIXELS,
     OCR_PREFLIGHT_PIXELS,
@@ -99,6 +99,7 @@ class OcrSession:
         "rendered_without_text",
         "rendered_with_text",
         "engine",
+        "program",
     )
 
     def __init__(
@@ -115,6 +116,7 @@ class OcrSession:
         self.context = context
         self.stroked_profile = stroked_profile
         self.engine = SharedEngine()
+        self.program = self.raster_program()
         render_modes = {ocr_pass.include_native_text for ocr_pass in plan.ocr_passes}
         self.rendered_without_text = self.compose(False) if False in render_modes else None
         self.rendered_with_text = self.compose(True) if True in render_modes else None
@@ -122,12 +124,26 @@ class OcrSession:
     def close(self) -> None:
         self.engine.close()
 
+    def raster_program(self) -> Any:
+        """The program the page's rasters paint: the captured one, or, where the default
+        overprint mode simulates the page, it captured once for the CMYK page with its own
+        hidden layers and options (simulation_program), for every raster to share."""
+        capture = self.capture
+        program = capture.program
+        if overprint_simulated(capture.page, RenderOptions(), program):
+            simulated = simulation_program(
+                capture.page, program, fields=capture.fields, annotations=capture.annotations
+            )
+            if simulated is not None:
+                return simulated
+        return program
+
     def compose(self, include_native_text: bool) -> Any:
         capture = self.capture
         return compose_page(
             capture.page,
             RenderOptions(include_text=include_native_text),
-            page_program=capture.program,
+            page_program=self.program,
             fields=capture.fields,
             annotations=capture.annotations,
         )

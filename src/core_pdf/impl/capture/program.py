@@ -97,6 +97,10 @@ class PageProgram:
     # Whether its paint was captured for a DeviceCMYK page group (capture_page_program's
     # cmyk_page), as overprint simulation composites the page in.
     cmyk_page: bool = False
+    # The hidden layers and options capture_page_program captured it with, for capturing it
+    # again for a DeviceCMYK page group (render.page.simulation_program); None for a program
+    # built otherwise, which cannot be.
+    capture_settings: tuple[frozenset[str], CaptureOptions] | None = None
     runs: tuple[TextRun, ...] = field(init=False)
     glyphs: tuple[GlyphObservation, ...] = field(init=False)
     drawings: tuple[CapturedDrawing, ...] = field(init=False)

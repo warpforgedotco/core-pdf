@@ -192,11 +192,11 @@ def capture_page_program(
 ) -> PageProgram:
     """The page's program. cmyk_page: capture its paint for a DeviceCMYK page group, as
     overprint simulation composites the page in, whatever group the page has."""
+    if hidden_layers is None:
+        hidden_layers = page.document.oc_hidden_layers()
     state = TextState(
         page.document,
-        hidden_layers=(
-            page.document.oc_hidden_layers() if hidden_layers is None else hidden_layers
-        ),
+        hidden_layers=hidden_layers,
         page_clip=page.effective_page_clip(),
         options=options,
     )
@@ -225,6 +225,7 @@ def capture_page_program(
             overprints=state.uses_overprint or (state.overprint_on and state.uses_spot),
             overprint_on=state.overprint_on,
             cmyk_page=cmyk_page,
+            capture_settings=(hidden_layers, options),
         )
     finally:
         state.release()
