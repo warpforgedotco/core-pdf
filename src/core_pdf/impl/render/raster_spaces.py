@@ -176,11 +176,14 @@ def prefetch_srgb_cmyk(self: RasterTarget, colors: Iterable[tuple[int, int, int]
     so that srgb_cmyk then takes each from space_colors: at most SRGB_CMYK_CACHE_LIMIT
     distinct colours."""
     cache = self.space_colors
-    missing = list(dict.fromkeys(color for color in colors if color not in cache))
+    distinct = list(dict.fromkeys(colors))
+    missing = [color for color in distinct if color not in cache]
     if not missing:
         return
     if len(cache) + len(missing) > SRGB_CMYK_CACHE_LIMIT:
+        # Emptying the cache drops the batch's colours it held too: find them again.
         cache.clear()
+        missing = distinct
     rows = srgb_colors_to_cmyk(numpy.array(missing, dtype=numpy.uint8), self.space_profile)
     for color, (cyan, magenta, yellow, black) in zip(missing, rows.tolist(), strict=True):
         cache[color] = (cyan, magenta, yellow, black)
