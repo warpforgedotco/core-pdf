@@ -55,7 +55,7 @@ from core_pdf.impl.graphics.device_profiles import (  # noqa: E402
     srgb_bytes_to_cmyk,
     srgb_colors_to_cmyk,
 )
-from core_pdf.impl.render import raster_shading, raster_spaces  # noqa: E402
+from core_pdf.impl.render import raster_spaces  # noqa: E402
 from core_pdf.impl.render.blend import convert_color_rgba  # noqa: E402
 from core_pdf.impl.render.target import RasterTarget  # noqa: E402
 from core_pdf.impl.spec.s_08_graphics.color_rendering import ColorRendering  # noqa: E402
@@ -253,22 +253,13 @@ def converting(convert: Convert, *, alone: bool) -> Generator[None]:
 @contextmanager
 def small_limits() -> Generator[None]:
     """The target's cache and the shading batches shrunk to SMALL_CACHE and SMALL_PREFETCH."""
-    limits = (
-        raster_spaces.SRGB_CMYK_CACHE_LIMIT,
-        raster_spaces.SHADING_PREFETCH,
-        raster_shading.SHADING_PREFETCH,
-    )
+    limits = raster_spaces.SRGB_CMYK_CACHE_LIMIT, raster_spaces.SHADING_PREFETCH
     raster_spaces.SRGB_CMYK_CACHE_LIMIT = SMALL_CACHE
     raster_spaces.SHADING_PREFETCH = SMALL_PREFETCH
-    raster_shading.SHADING_PREFETCH = SMALL_PREFETCH
     try:
         yield
     finally:
-        (
-            raster_spaces.SRGB_CMYK_CACHE_LIMIT,
-            raster_spaces.SHADING_PREFETCH,
-            raster_shading.SHADING_PREFETCH,
-        ) = limits
+        raster_spaces.SRGB_CMYK_CACHE_LIMIT, raster_spaces.SHADING_PREFETCH = limits
         SRGB_CMYK_MEMO.clear()
 
 

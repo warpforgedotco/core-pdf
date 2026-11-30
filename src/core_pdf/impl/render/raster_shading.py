@@ -28,6 +28,7 @@ from core_pdf.impl.graphics.shading import (
     PreparedShading,
     SpaceEvaluator,
 )
+from core_pdf.impl.render import raster_spaces as spaces
 from core_pdf.impl.render.blend import kernel_blend_code
 from core_pdf.impl.render.clipping import ClipState
 from core_pdf.impl.render.model import (
@@ -39,7 +40,6 @@ from core_pdf.impl.render.model import (
     SpaceMode,
 )
 from core_pdf.impl.render.paths import intersect_box
-from core_pdf.impl.render.raster_spaces import SHADING_PREFETCH
 from core_pdf.impl.render.raster_support import (
     cell_paints_nothing,
     shading_rgba,
@@ -292,9 +292,10 @@ def blend_shading_colors(
         order = []
     else:
         evaluated = 0
-    # In another blending space the colours are taken to it SHADING_PREFETCH at a time, so
-    # that the ones it converts from their sRGB are converted together; a colour that cannot
-    # be taken to it stops the shading as one its evaluation fails at does.
+    # In another blending space the colours are taken to it SHADING_PREFETCH at a time (read
+    # from raster_spaces, which converts them), so that the ones it converts from their sRGB
+    # are converted together; a colour that cannot be taken to it stops the shading as one
+    # its evaluation fails at does.
     pending: list[tuple[Any, tuple[int, int, int, int]]] = []
     taken = 0
     for step, unique_index in enumerate(order):
@@ -315,7 +316,7 @@ def blend_shading_colors(
             color_error = error
             reached = position
             break
-        if len(pending) >= SHADING_PREFETCH:
+        if len(pending) >= spaces.SHADING_PREFETCH:
             space_error = take_to_space(self, color_model, pending, colors, order, taken)
             taken += len(pending)
             pending = []
