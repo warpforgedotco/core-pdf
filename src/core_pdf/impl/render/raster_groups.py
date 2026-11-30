@@ -356,15 +356,22 @@ def idle_scratch(self: RasterTarget) -> ElementaryScratch | None:
     reached. Planes are idle when no group on the stack paints on them and they hold no
     knockout group's backdrop (synced_parent): such planes are only a copy of some
     backdrop inside a box, which a group starting on them copies again (push_scratch_group),
-    as it does on planes another group at the same depth left. None when no planes are
-    idle, or when the target does not share them (share_idle_scratch)."""
+    as it does on planes another group at the same depth left. A group takes all three
+    planes or none (push_scratch_group), but each is checked: this runs only when a depth
+    has no planes. None when no planes are idle, or when the target does not share them
+    (share_idle_scratch)."""
     if not self.share_idle_scratch:
         return None
     for depth, scratch in list(self.elementary_scratch.items()):
         if scratch.synced_parent is not None:
             continue
         buffer = scratch.buffer
-        if any(group.pixels is buffer for group in self.buffer_stack):
+        alpha = scratch.source_alpha
+        shape = scratch.source_shape
+        if any(
+            group.pixels is buffer or group.source_alpha is alpha or group.source_shape is shape
+            for group in self.buffer_stack
+        ):
             continue
         del self.elementary_scratch[depth]
         scratch.synced_box = None
