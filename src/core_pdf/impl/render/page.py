@@ -252,16 +252,11 @@ def overprint_simulated(page: Any, options: RenderOptions, program: PageProgram)
     return simulates_overprint(page.resolve_transparency_group_space())
 
 
-def simulation_program(
-    page: Any,
-    program: PageProgram,
-    *,
-    fields: Iterable[Any] | None = None,
-    annotations: Iterable[Any] | None = None,
-) -> PageProgram | None:
+def simulation_program(page: Any, program: PageProgram) -> PageProgram | None:
     """program captured for a DeviceCMYK page group, as overprint simulation composites the
-    page in: program itself if it was, or the page captured again with the hidden layers
-    and options program was captured with (PageProgram.capture_settings), never others;
+    page in: program itself if it was, or the page captured again with what program was
+    captured with -- its hidden layers, options, fields and annotations
+    (PageProgram.capture_settings) -- never others;
     None for a program built otherwise, which then renders without simulation. Capturing
     for the CMYK page is needed, not a choice: there a paint keeps its CMYK, a Separation or
     DeviceN naming process colorants paints its tints, and a spot that does not overprint
@@ -272,14 +267,12 @@ def simulation_program(
     settings = program.capture_settings
     if settings is None:
         return None
-    hidden_layers, options = settings
-    inputs: dict[str, Any] = {}
-    if fields is not None:
-        inputs["fields"] = fields
-    if annotations is not None:
-        inputs["annotations"] = annotations
     return page.get_page_program(
-        hidden_layers=hidden_layers, options=options, cmyk_page=True, **inputs
+        hidden_layers=settings.hidden_layers,
+        options=settings.options,
+        fields=settings.fields,
+        annotations=settings.annotations,
+        cmyk_page=True,
     )
 
 
@@ -318,7 +311,7 @@ def compose_page(
     group_space = page.resolve_transparency_group_space()
     cmyk_page = simulate_overprint and simulates_overprint(group_space)
     if cmyk_page:
-        simulated = simulation_program(page, page_program, fields=fields, annotations=annotations)
+        simulated = simulation_program(page, page_program)
         if simulated is None:
             cmyk_page = False
         else:

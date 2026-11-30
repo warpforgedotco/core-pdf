@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field  # noqa: TID251
 from functools import partial
 from itertools import chain
-from typing import Literal, TypeAlias
+from typing import Any, Literal, NamedTuple, TypeAlias
 
 from core_pdf.impl.base.glyphs import GlyphObservation
 from core_pdf.impl.base.runs import TextRun
@@ -85,6 +85,17 @@ class AppearanceProgram(GeneratedRecord):
     program: CapturedProgram
 
 
+class CaptureSettings(NamedTuple):
+    """What capture_page_program captured a page with, to capture it again alike: its
+    hidden layers and options, and the fields and annotations whose appearances it took
+    (None: the page's own)."""
+
+    hidden_layers: frozenset[str]
+    options: CaptureOptions
+    fields: tuple[Any, ...] | None
+    annotations: tuple[Any, ...] | None
+
+
 @dataclass(frozen=True, slots=True)
 class PageProgram:
     body: CapturedProgram = field(default_factory=CapturedProgram)
@@ -97,10 +108,10 @@ class PageProgram:
     # Whether its paint was captured for a DeviceCMYK page group (capture_page_program's
     # cmyk_page), as overprint simulation composites the page in.
     cmyk_page: bool = False
-    # The hidden layers and options capture_page_program captured it with, for capturing it
-    # again for a DeviceCMYK page group (render.page.simulation_program); None for a program
-    # built otherwise, which cannot be.
-    capture_settings: tuple[frozenset[str], CaptureOptions] | None = None
+    # What capture_page_program captured it with, for capturing it again for a DeviceCMYK
+    # page group (render.page.simulation_program); None for a program built otherwise,
+    # which cannot be.
+    capture_settings: CaptureSettings | None = None
     runs: tuple[TextRun, ...] = field(init=False)
     glyphs: tuple[GlyphObservation, ...] = field(init=False)
     drawings: tuple[CapturedDrawing, ...] = field(init=False)

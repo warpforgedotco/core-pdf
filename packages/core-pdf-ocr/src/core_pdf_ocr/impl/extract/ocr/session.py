@@ -127,13 +127,11 @@ class OcrSession:
     def raster_program(self) -> Any:
         """The program the page's rasters paint: the captured one, or, where the default
         overprint mode simulates the page, it captured once for the CMYK page with its own
-        hidden layers and options (simulation_program), for every raster to share."""
+        capture settings (simulation_program), for every raster to share."""
         capture = self.capture
         program = capture.program
         if overprint_simulated(capture.page, RenderOptions(), program):
-            simulated = simulation_program(
-                capture.page, program, fields=capture.fields, annotations=capture.annotations
-            )
+            simulated = simulation_program(capture.page, program)
             if simulated is not None:
                 return simulated
         return program

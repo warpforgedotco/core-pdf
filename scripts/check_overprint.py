@@ -965,6 +965,33 @@ def hidden_layer_failures() -> list[str]:
     return []
 
 
+def annotation_failures() -> list[str]:
+    """A program captured without annotations, given to compose_page on an overprinting
+    PDF/X page without them either, is simulated without them: it is captured again for the
+    CMYK page with its own selection of fields and annotations, so it renders as the page
+    without its annotation."""
+    from core_pdf.impl.render.page import compose_page  # noqa: PLC0415
+
+    annotated = document(
+        b"/Annots [11 0 R] ",
+        PDFX_CONTENT,
+        [
+            stream(b"/Type /XObject /Subtype /Form /BBox [0 0 40 40]", b"0 0 0 1 k 0 0 40 40 re f"),
+            b"<< /Type /Annot /Subtype /Square /Rect [0 160 40 200] /AP << /N 10 0 R >> >>",
+        ],
+        catalog=output_intent(b"GTS_PDFX"),
+    )
+    with PdfDocument(document(b"", PDFX_CONTENT, catalog=output_intent(b"GTS_PDFX"))) as pdf:
+        wanted = page_pixels(pdf.pages[0].render())
+    with PdfDocument(annotated) as pdf:
+        page = pdf.pages[0]
+        program = page.get_page_program(annotations=())
+        got = page_pixels(compose_page(page, RenderOptions(), page_program=program))
+    if got != wanted:
+        return ["a program captured without annotations gains them when compose_page simulates it"]
+    return []
+
+
 def page_pixels(rendered: RenderedPage) -> bytes:
     return bytes(rendered.rasterize().pixels)
 
@@ -1921,11 +1948,12 @@ def main(argv: list[str]) -> int:
     failures.extend(crc_twin_failures())
     failures.extend(default_failures())
     failures.extend(hidden_layer_failures())
+    failures.extend(annotation_failures())
     for failure in failures:
         print(failure)
     if "--mupdf" in argv:
         mupdf_distances(cases)
-    print(f"{len(cases) + len(sames) + 6} overprint pages: {len(failures)} failures")
+    print(f"{len(cases) + len(sames) + 7} overprint pages: {len(failures)} failures")
     return 1 if failures else 0
 
 
