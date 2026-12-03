@@ -5,7 +5,7 @@ These terms allow a recipient to evaluate the Software for a limited time before
 
 1. Parties
 
-"Licensor" means Kevin Turcios.
+"Licensor" means Warp Forge Inc.
 
 "Evaluator" means the person or entity identified in the applicable signed evaluation order form.
 
@@ -74,4 +74,4 @@ These terms do not grant rights to Licensor or PSF trademarks, service marks, tr
 
 The governing law and venue are stated in the evaluation order form.
 
-License contact: turcioskevinr@gmail.com
+License contact: licensing@warpforge.co
