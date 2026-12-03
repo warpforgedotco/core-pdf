@@ -6,9 +6,9 @@ This order form incorporates `LICENSE-COMMERCIAL.txt`.
 
 - Software: `core-pdf`
 - Core License version: `0.1.0`
-- Repository: `https://github.com/core-experiments/core-pdf`
-- Licensor: `Kevin Turcios`
-- Licensor contact: `turcioskevinr@gmail.com`
+- Repository: `https://github.com/warpforgedotco/core-pdf`
+- Licensor: `Warp Forge Inc`
+- Licensor contact: `licensing@warpforge.co`
 
 ## Licensee
 

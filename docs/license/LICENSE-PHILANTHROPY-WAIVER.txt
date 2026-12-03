@@ -7,7 +7,7 @@ The Python Software Foundation is not a party to this waiver, does not grant thi
 
 1. Parties
 
-"Licensor" means Kevin Turcios.
+"Licensor" means Warp Forge Inc.
 
 "Recipient" means the person or entity identified in a signed waiver certificate.
 
@@ -84,4 +84,4 @@ These terms do not grant rights to Licensor or PSF trademarks, service marks, tr
 
 The governing law and venue are stated in the signed waiver certificate.
 
-License contact: turcioskevinr@gmail.com
+License contact: licensing@warpforge.co
