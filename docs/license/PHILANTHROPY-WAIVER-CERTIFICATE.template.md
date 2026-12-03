@@ -6,7 +6,7 @@ This certificate incorporates `LICENSE-PHILANTHROPY-WAIVER.txt`.
 
 - Software: `core-pdf`
 - Core License version: `0.1.0`
-- Repository: `https://github.com/core-experiments/core-pdf`
+- Repository: `https://github.com/warpforgedotco/core-pdf`
 - Licensor: `Warp Forge Inc`
 - Licensor contact: `licensing@warpforge.co`
 
