@@ -218,11 +218,33 @@ def fallback_languages(value: list[str] | None) -> list[str] | None:
     return validated or None
 
 
+REPEATED_SPACES = re.compile(" {2,}")
+
+
+def langdetect_probabilities(text: str) -> list[Any]:
+    """langdetect.detect_langs(text), with its Detector.append done in linear time.
+
+    append adds the text one character at a time with ``self.text += ch``, an attribute
+    CPython cannot extend in place, so it copies the growing text for every character: up to
+    max_text_length (10,000) characters, quadratic in them, and most of a document-level
+    detection. It keeps every character of the first max_text_length but a space after a
+    space, which is what collapsing each run of spaces in that prefix leaves.
+    """
+    detector_factory = LANGDETECT.detector_factory
+    detector_factory.init_factory()
+    detector = detector_factory._factory.create()
+    text = detector.URL_RE.sub(" ", text)
+    text = detector.MAIL_RE.sub(" ", text)
+    text = LANGDETECT.utils.ngram.NGram.normalize_vi(text)
+    detector.text += REPEATED_SPACES.sub(" ", text[: detector.max_text_length])
+    return detector.get_probabilities()
+
+
 def detected_languages(text: str) -> list[str] | None:
     # langdetect is random unless seeded, and resets nothing between calls.
     LANGDETECT.DetectorFactory.seed = 0
     try:
-        detected = LANGDETECT.detect_langs(text)
+        detected = langdetect_probabilities(text)
     except LANGDETECT.lang_detect_exception.LangDetectException:
         return None
     languages: list[str] = []
