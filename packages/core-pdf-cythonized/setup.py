@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 import os
+import subprocess
 from pathlib import Path
 
 from setuptools import setup
@@ -13,6 +14,13 @@ CONTRACTION_FLAGS = {
 }
 
 OPTIMIZATION_FLAGS = {"unix": ["-O3"], "mingw32": ["-O3"], "msvc": ["/O2"]}
+
+# Profile-guided optimisation, opt-in: scripts/build_pgo_kernels.py sets this to
+# "generate:<directory>" for an instrumented build, then to "use:<profile>" with what the
+# training run recorded (clang: a merged .profdata file; GCC: the directory of .gcda files).
+# Profiles steer inlining, block layout and branch weights only; with -ffp-contract=off and no
+# fast-math the arithmetic the golden vectors describe is unchanged.
+PGO_VARIABLE = "CORE_PDF_CYTHONIZED_PGO"
 
 # Pure Python mode sources: every module but a package's __init__ is a kernel.
 # Remaining .pyx files (if any) compile alongside them.
@@ -44,9 +52,47 @@ class BuildExtWithStrictFloats(build_ext):
                 "with semantics the golden vectors do not describe"
             )
         flags = [*OPTIMIZATION_FLAGS[compiler_type], *flags]
+        pgo_compile, pgo_link = self.pgo_flags()
         for extension in self.extensions:
-            extension.extra_compile_args = [*extension.extra_compile_args, *flags]
+            extension.extra_compile_args = [*extension.extra_compile_args, *flags, *pgo_compile]
+            extension.extra_link_args = [*extension.extra_link_args, *pgo_link]
         super().build_extensions()
+
+    def pgo_flags(self) -> tuple[list[str], list[str]]:
+        setting = os.environ.get(PGO_VARIABLE, "")
+        if not setting:
+            return [], []
+        mode, _, location = setting.partition(":")
+        if mode not in {"generate", "use"} or not os.path.isabs(location):
+            raise RuntimeError(
+                f"{PGO_VARIABLE} must be generate:<absolute directory> or use:<absolute path>, "
+                f"not {setting!r}"
+            )
+        if self.compiler.compiler_type != "unix":
+            raise RuntimeError(f"{PGO_VARIABLE} supports clang and GCC only")
+        version = subprocess.run(
+            [self.compiler.compiler_so[0], "--version"], capture_output=True, text=True, check=True
+        ).stdout
+        if "clang" in version:
+            if mode == "generate":
+                return [f"-fprofile-generate={location}"], [f"-fprofile-generate={location}"]
+            # A kernel the training never ran keeps its unprofiled code.
+            return [
+                f"-fprofile-use={location}",
+                "-Wno-profile-instr-unprofiled",
+                "-Wno-profile-instr-out-of-date",
+            ], []
+        # GCC names each .gcda after its object's path: strip the build directory, which an
+        # isolated build makes different every time, so the second build finds the first's.
+        prefix = f"-fprofile-prefix-path={os.path.abspath(self.build_temp)}"
+        if mode == "generate":
+            return [f"-fprofile-generate={location}", prefix], [f"-fprofile-generate={location}"]
+        return [
+            f"-fprofile-use={location}",
+            prefix,
+            "-fprofile-partial-training",
+            "-Wno-missing-profile",
+        ], []
 
 
 def extensions() -> list:
