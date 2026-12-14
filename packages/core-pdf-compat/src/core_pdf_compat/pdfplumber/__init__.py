@@ -8,6 +8,7 @@ import warnings
 import zlib
 from collections.abc import Callable, Iterable, Mapping
 from copy import copy
+from functools import cached_property
 from io import BytesIO
 from itertools import accumulate, groupby, pairwise
 from operator import itemgetter
@@ -1203,8 +1204,22 @@ class PageImage:
         self.resolution = raster.dpi or 72.0
         self.width = raster.width
         self.height = raster.height
-        self.original = _ImageOriginal(*(original_size or (self.width, self.height)))
+        self._original_size = original_size or (self.width, self.height)
         self._drawings: list[tuple[str, Any]] = []
+
+    @cached_property
+    def original(self) -> Any:
+        """The page as rendered, before any drawing: an RGB PIL image, as pdfplumber's is.
+
+        Without Pillow, only the size is kept.
+        """
+        try:
+            from PIL import Image
+        except ImportError:
+            return _ImageOriginal(*self._original_size)
+        mode = "RGBA" if self.raster.channels == 4 else "RGB"
+        image = Image.frombytes(mode, (self.width, self.height), bytes(self.raster.data))
+        return image.convert("RGB")
 
     def reset(self) -> PageImage:
         self._drawings.clear()
@@ -1254,11 +1269,25 @@ class PageImage:
             self.draw_circle(circle, **kwargs)
         return self
 
-    def outline_words(self, words: Iterable[Any] | None = None, **kwargs: Any) -> PageImage:
-        return self.draw_rects(words or self.page.extract_words(), **kwargs)
+    # pdfplumber fills these boxes in translucent colours; this image has no alpha, so a fill
+    # would hide the text, and outline_words draws none unless asked.
+    def outline_words(
+        self,
+        stroke: Any = (255, 0, 0, 200),
+        fill: Any = None,
+        stroke_width: int = 1,
+        x_tolerance: float = 3,
+        y_tolerance: float = 3,
+        **kwargs: Any,
+    ) -> PageImage:
+        # pdfplumber 0.11.11 passes the remaining keywords to extract_words.
+        words = self.page.extract_words(x_tolerance=x_tolerance, y_tolerance=y_tolerance, **kwargs)
+        return self.draw_rects(words, stroke=stroke, fill=fill, stroke_width=stroke_width)
 
-    def outline_chars(self, chars: Iterable[Any] | None = None, **kwargs: Any) -> PageImage:
-        return self.draw_rects(chars or self.page.chars, **kwargs)
+    def outline_chars(
+        self, stroke: Any = (255, 0, 0, 255), fill: Any = None, stroke_width: int = 1
+    ) -> PageImage:
+        return self.draw_rects(self.page.chars, stroke=stroke, fill=fill, stroke_width=stroke_width)
 
     def debug_tablefinder(self, table_settings: Mapping[str, Any] | None = None) -> PageImage:
         finder = self.page.debug_tablefinder(table_settings)

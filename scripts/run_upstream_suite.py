@@ -43,7 +43,7 @@ SUITES = {
         "pdfplumber",
         ("tests",),
         "pdfplumber=pdfplumber,pdfminer=pdfminer",
-        ("pdfplumber==0.11.10",),
+        ("pdfplumber==0.11.11",),
         ("pandas",),
     ),
     "pypdf": Suite(
@@ -88,9 +88,9 @@ SUITES = {
         "llama_index",
         (f"{LLAMA_READERS}/tests",),
         "llama_index.readers.file=llamaindex",
-        # pypdf pinned, so its text changes don't show up here. llama-index-readers-file 0.7.0
+        # pypdf pinned, so its text changes don't show up here. llama-index-readers-file 0.8.0
         # requires pypdf<7, so this is 6.21.4, not the pypdf suite's 7.0.0.
-        ("llama-index-readers-file==0.7.0", "pypdf[full]==6.21.4"),
+        ("llama-index-readers-file==0.8.0", "pypdf[full]==6.21.4"),
         ("llama-index-core==0.14.25", "pytest-mock"),
     ),
 }
@@ -100,13 +100,15 @@ SUITES = {
 # --checkouts fails when a recorded checkout is not at its commit.
 RELEASES = {
     "pdfminer.six": ("20260107", "9e1243c4ad000bf9bbe60e81fc8dde2fccc0ed3b"),
-    "pdfplumber": ("v0.11.10", "7d4f2f582f2d99f9e60ba522fdf7afd2f6d54c62"),
+    "pdfplumber": ("v0.11.11", "9478f2d99d63bf118ff953ee0691a105307e1db7"),
     "pypdf": ("7.0.0", "8eeb0509d712e324e68e2bd38aff69e3b672e0cd"),
     "x-ray": ("v0.4.0", "4dd5b0bcc5cdd774b9e82fc47b1d7208e92e4779"),
     "unstructured": ("0.27.37", "293d235cfcd5f5e89c3cc5ff85562005e182ae33"),
-    # llama_index tags only its core releases. v0.14.25 is llama-index-core 0.14.25, and its
-    # llama-index-readers-file directory is the 0.7.0 release's (98c52d8, the version bump).
-    "llama_index": ("v0.14.25", "f12d46acab73f5b2243ef49c2f00101617b38ce4"),
+    # llama_index tags only its core releases, and no core tag yet holds llama-index-readers-file
+    # 0.8.0 (v0.14.26's directory is still 0.7.0's), so this is the commit that bumped it to
+    # 0.8.0: its readers-file directory matches the 0.8.0 sdist file for file. Move to a core
+    # tag once one carries 0.8.0 or later.
+    "llama_index": ("890d87d3", "890d87d30b0498687a3005b3307e3398d83fbca9"),
 }
 
 

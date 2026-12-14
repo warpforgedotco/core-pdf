@@ -408,7 +408,7 @@ jobs:
         if: matrix.shard == 'pdfminer and pdfplumber'
         run: |
           uv run --locked --all-packages --group test --with "pdfminer.six==20260107" python scripts/check_pdfminer_output.py
-          uv run --locked --all-packages --group test --with "pdfplumber==0.11.10" python scripts/check_pdfplumber_output.py
+          uv run --locked --all-packages --group test --with "pdfplumber==0.11.11" python scripts/check_pdfplumber_output.py
           # Here because this shard has every upstream checkout, and the benchmarks' files
           # are in four of them.
           uv run --locked --all-packages --group test python scripts/check_benchmark_pages.py
@@ -429,9 +429,9 @@ jobs:
 
       - name: llama_index against the real library
         if: matrix.shard == 'llama_index'
-        # llama-index-readers-file 0.7.0 resolves pandas 2.3.3, which has no CPython 3.15 wheels,
+        # llama-index-readers-file 0.8.0 resolves pandas 2.3.3, which has no CPython 3.15 wheels,
         # so uv builds it from source, about 4 min a run, until it has.
-        run: uv run --locked --all-packages --group test --with "llama-index-readers-file==0.7.0" --with "llama-index-core==0.14.25" --with "pypdf[full]==6.21.4" python scripts/check_llamaindex_output.py
+        run: uv run --locked --all-packages --group test --with "llama-index-readers-file==0.8.0" --with "llama-index-core==0.14.25" --with "pypdf[full]==6.21.4" python scripts/check_llamaindex_output.py
 
       - name: x-ray against the real library
         if: matrix.shard == 'x-ray'
