@@ -59,7 +59,7 @@ SUITES = {
         "unstructured",
         ("test_unstructured/partition/pdf_image",),
         "unstructured.partition.pdf=unstructured,unstructured.errors=unstructured.errors",
-        ("unstructured[pdf]==0.27.37",),
+        ("unstructured[pdf]==0.27.39",),
         (
             "pytest-mock",
             "spacy>=3.8.15,<3.9.0",
@@ -72,7 +72,7 @@ SUITES = {
         # (out_of_scope.toml).
         reference_python="3.14",
         facade_requires=(
-            "unstructured==0.27.37",
+            "unstructured==0.27.39",
             "pdf2image>=1.17.0,<2",
             "pdfminer.six>=20251230,<20270000",
             "pikepdf>=10.3.0,<11",
@@ -103,7 +103,7 @@ RELEASES = {
     "pdfplumber": ("v0.11.11", "9478f2d99d63bf118ff953ee0691a105307e1db7"),
     "pypdf": ("7.0.0", "8eeb0509d712e324e68e2bd38aff69e3b672e0cd"),
     "x-ray": ("v0.4.0", "4dd5b0bcc5cdd774b9e82fc47b1d7208e92e4779"),
-    "unstructured": ("0.27.37", "293d235cfcd5f5e89c3cc5ff85562005e182ae33"),
+    "unstructured": ("0.27.39", "4e5811067eb9e204363b9516f2d85719e8423b27"),
     # llama_index tags only its core releases, and no core tag yet holds llama-index-readers-file
     # 0.8.0 (v0.14.26's directory is still 0.7.0's), so this is the commit that bumped it to
     # 0.8.0: its readers-file directory matches the 0.8.0 sdist file for file. Move to a core

@@ -141,6 +141,10 @@ files = [
     "test_unstructured/partition/pdf_image/test_inference_utils.py",
     "test_unstructured/partition/pdf_image/test_merge_elements.py",
     "test_unstructured/partition/pdf_image/test_ocr.py",
+    # unstructured 0.27.39: Tesseract's zoom and rescaling pass, OCR like test_ocr.py. Its
+    # rescaling test fails on the real library too: under pandas 3 DataFrame.values is
+    # read-only, and parse_data adds to it in place.
+    "test_unstructured/partition/pdf_image/test_ocr_zoom_colors.py",
     "test_unstructured/partition/pdf_image/test_pdf_image_utils.py",
     "test_unstructured/partition/pdf_image/test_pdfminer_processing.py",
     "test_unstructured/partition/pdf_image/test_pdfminer_utils.py",
