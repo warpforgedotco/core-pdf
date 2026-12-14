@@ -42,7 +42,7 @@ from core_pdf.impl.spec.s_07_content.model import NON_PAINTING_RENDER_MODES
 from core_pdf.impl.spec.s_08_graphics.color import color_space_paints
 from core_pdf.impl.spec.s_08_graphics.matrix import IDENTITY_MATRIX
 from core_pdf.impl.spec.s_09_fonts.service import DecodedFontGlyph, FontService
-lazy from core_pdf_cythonized._text_array import is_visible_text
+lazy from core_pdf_cythonized._text_array import run_origins, run_visibility
 lazy from core_pdf_cythonized._text_array import show_text as compiled_show_text
 
 if TYPE_CHECKING:
@@ -340,7 +340,7 @@ def show_glyph_run(
         A, B, C, D = ta, tb, tc, td
         combined = origins
     else:
-        ca, cb, cc, cd, ce, cf = ctm
+        ca, cb, cc, cd = ctm[:4]
         A = ta * ca + tb * cc
         B = ta * cb + tb * cd
         C = tc * ca + td * cc
@@ -348,30 +348,18 @@ def show_glyph_run(
         # multiply returns the ctm itself for a glyph at the identity text matrix, whose
         # linear part can differ from the product's in the sign of a zero.
         ctm_linear_differs = identity_linear and not same_floats((A, B, C, D), (ca, cb, cc, cd))
-        combined = [0.0] * len(origins)
-        for index in range(0, len(origins), 2):
-            e = origins[index]
-            f = origins[index + 1]
-            if identity_linear and e == 0.0 and f == 0.0:
-                if ctm_linear_differs:
-                    return None
-                combined[index] = ce
-                combined[index + 1] = cf
-            else:
-                combined[index] = e * ca + f * cc + ce
-                combined[index + 1] = e * cb + f * cd + cf
+        placed = run_origins(origins, ctm, identity_linear, ctm_linear_differs)
+        if placed is None:
+            return None
+        combined = placed
     layout = self.current_text_layout(font_decoder, glyph_paint, A, B, C, D, first_identity)
     if layout.actual_text_span is not None:
         return None
-    paints_text = layout.paints_text
-    visibility = bytearray(len(glyphs))
-    for index, (glyph, text) in enumerate(zip(glyphs, texts, strict=True)):
-        # The capture takes a glyph's text from the joined texts only when its unicode
-        # is empty, so each text must be its unicode, or one character without one.
-        if (text != glyph.unicode) if glyph.unicode else (len(text) != 1):
-            return None
-        if paints_text and is_visible_text(text):
-            visibility[index] = 1
+    # The capture takes a glyph's text from the joined texts only when its unicode is
+    # empty, so each text must be its unicode, or one character without one.
+    visibility = run_visibility(glyphs, texts, layout.paints_text)
+    if visibility is None:
+        return None
     if layout.pushes_clip_scope:
         self.emit_clip_scope_push()
     style = layout.style
@@ -385,7 +373,7 @@ def show_glyph_run(
         font_decoder,
         (A, B, C, D),
         combined,
-        bytes(visibility),
+        visibility,
         layout.font_size,
         layout.font_scale,
         layout.ascent,

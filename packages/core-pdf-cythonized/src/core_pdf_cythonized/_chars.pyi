@@ -27,6 +27,31 @@ def ligature_overrides(
     override_at: Callable[[tuple[Any, ...], int, tuple[str, str], dict[int, Any], set[int]], None],
 ) -> tuple[dict[int, Any], set[int]]: ...
 def no_char() -> object: ...
+def run_matrices(
+    matrices: dict[int, Any], start: int, cursors: list[float], line_ctm: tuple[float, ...]
+) -> None: ...
+def run_marks(
+    marks: list[Any],
+    mark_type: type,
+    start: int,
+    linear: tuple[float, float, float, float],
+    placed: list[float],
+    before: tuple[Any, ...],
+    after: tuple[Any, ...],
+) -> None: ...
+def place_glyphs(
+    array: Sequence[Any],
+    decode_glyphs: Callable[[bytes], Sequence[Any]],
+    string_type: type,
+    empty_text: str,
+    decoder: Any,
+    places: tuple[float, ...],
+    widths: dict[tuple[Any, ...], float],
+    decoder_widths: dict[int, tuple[Any, float]],
+    width_of: Callable[[tuple[Any, ...]], float],
+    show_run: Callable[[list[Any], list[str], list[float], list[float]], None],
+    show_alone: Callable[[Any, str, float, float, float], float | None],
+) -> float: ...
 def pdfminer_chars(
     glyphs: Sequence[Any],
     glyph_matrices: dict[int, Any],

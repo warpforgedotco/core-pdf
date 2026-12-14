@@ -35,10 +35,22 @@ lazy from core_pdf_cythonized._chars import (
     ligature_overrides,
     no_char,
     pdfminer_chars,
+    place_glyphs,
     plumber_char_dicts,
+    run_marks,
+    run_matrices,
 )
 
-__all__ = ["ligature_overrides", "no_char", "pdfminer_chars", "plumber_char_dicts", "untrack_tuple"]
+__all__ = [
+    "ligature_overrides",
+    "no_char",
+    "pdfminer_chars",
+    "place_glyphs",
+    "plumber_char_dicts",
+    "run_marks",
+    "run_matrices",
+    "untrack_tuple",
+]
 
 TextBasis = tuple[float, float, float, float, float, float]
 

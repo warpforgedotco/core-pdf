@@ -11,6 +11,8 @@ from cython.cimports.core_pdf_cythonized._glyphs import (
 from cython.cimports.core_pdf_cythonized._pymath import py_max, py_min
 from cython.cimports.cpython.object import PyObject
 
+from core_pdf_cythonized._glyphs import untrack_tuple
+
 DECLINE = cython.declare(object, object())
 ANNOTATION = cython.declare(tuple, ("source", "annotation_appearance"))
 
@@ -482,6 +484,176 @@ def ligature_overrides(glyphs, plan_of, override_at):
                 continue
         override_at(items, index, plan, overrides, skipped)
     return overrides, skipped
+
+
+def place_glyphs(
+    array,
+    decode_glyphs,
+    string_type,
+    empty_text: str,
+    decoder,
+    places: tuple,
+    widths: dict,
+    decoder_widths: dict,
+    width_of,
+    show_run,
+    show_alone,
+):
+    """core_pdf_compat.pdfminer's append_glyphs: where pdfminer's render_string places the
+    glyphs of a horizontal TJ array, and the cursor after them.
+
+    places is (cursor, adjustment_scale, char_space, word_space, font_size, scale,
+    a, b, e, f, offset_x, offset_y): a number of the array moves the cursor back by itself
+    times adjustment_scale; a glyph sits at the cursor on the line matrix (a, b, e, f)
+    plus the offset, and moves the cursor by its width times font_size times scale, and
+    by word_space after a width code of 32; char_space goes before every glyph but the
+    array's first thing.
+
+    A glyph's width is decoder_widths' entry for its id, (glyph, width), or widths' for
+    (decoder, char_code, cid, code_bytes, unicode_source, text, alternates), or
+    width_of(that key), which stores it there. Placed glyphs go to
+    show_run(glyphs, texts, origins, cursors) together; a glyph whose text splits goes,
+    after those before it, to show_alone(glyph, text, e, f, cursor), which returns its
+    width or None for a glyph that moves nothing. Every product and sum is the double
+    Python's float arithmetic gives, in the same order.
+    """
+    cursor: cython.double = as_double(item(places, 0))
+    adjustment_scale: cython.double = as_double(item(places, 1))
+    char_space: cython.double = as_double(item(places, 2))
+    word_space: cython.double = as_double(item(places, 3))
+    font_size: cython.double = as_double(item(places, 4))
+    scale: cython.double = as_double(item(places, 5))
+    la: cython.double = as_double(item(places, 6))
+    lb: cython.double = as_double(item(places, 7))
+    le: cython.double = as_double(item(places, 8))
+    lf: cython.double = as_double(item(places, 9))
+    offset_x: cython.double = as_double(item(places, 10))
+    offset_y: cython.double = as_double(item(places, 11))
+    e: cython.double
+    f: cython.double
+    needs_spacing: cython.bint = False
+    direct: cython.bint = False
+    cls: type = None
+    o_unicode: cython.Py_ssize_t = -1
+    o_split: cython.Py_ssize_t = -1
+    o_width_code: cython.Py_ssize_t = -1
+    run: list = []
+    texts: list = []
+    origins: list = []
+    cursors: list = []
+    for value in array:
+        if isinstance(value, (int, float)):
+            cursor -= as_double(value) * adjustment_scale
+            needs_spacing = True
+            continue
+        if not isinstance(value, string_type):
+            continue
+        for decoded in decode_glyphs(value.data):
+            if type(decoded) is not cls:
+                cls = type(decoded)
+                o_unicode = slot_offset(cls, "unicode")
+                o_split = slot_offset(cls, "split_unicode")
+                o_width_code = slot_offset(cls, "width_code")
+                direct = o_unicode >= 0 and o_split >= 0 and o_width_code >= 0
+            if direct:
+                text = slot(decoded, o_unicode, "unicode") or empty_text
+                splits = slot(decoded, o_split, "split_unicode")
+            else:
+                text = decoded.unicode or empty_text
+                splits = decoded.split_unicode
+            if needs_spacing:
+                cursor += char_space
+            e = cursor * la + le + offset_x
+            f = cursor * lb + lf + offset_y
+            if splits and len(text) > 1:
+                show_run(run, texts, origins, cursors)
+                run = []
+                texts = []
+                origins = []
+                cursors = []
+                width = show_alone(decoded, text, e, f, cursor)
+                if width is not None:
+                    cursor += as_double(width) * font_size * scale
+            else:
+                run.append(decoded)
+                texts.append(text)
+                origins.append(e)
+                origins.append(f)
+                cursors.append(cursor)
+                known = decoder_widths.get(id(decoded))
+                if (
+                    type(known) is tuple
+                    and len(cython.cast(tuple, known)) == 2
+                    and cython.cast(tuple, known)[0] is decoded
+                ):
+                    width = cython.cast(tuple, known)[1]
+                else:
+                    key = (
+                        decoder,
+                        decoded.char_code,
+                        decoded.cid,
+                        decoded.code_bytes,
+                        decoded.unicode_source,
+                        text,
+                        decoded.alternates,
+                    )
+                    width = widths.get(key)
+                    if width is None:
+                        width = width_of(key)
+                    decoder_widths[id(decoded)] = (decoded, width)
+                cursor += as_double(width) * font_size * scale
+            width_code = slot(decoded, o_width_code, "width_code") if direct else decoded.width_code
+            if width_code == 32:
+                cursor += word_space
+            needs_spacing = True
+    show_run(run, texts, origins, cursors)
+    return cursor
+
+
+def run_matrices(matrices: dict, start: cython.Py_ssize_t, cursors: list, line_ctm: tuple):
+    """core_pdf_compat.pdfminer's show_run: pdfminer's char matrix of each glyph of a run,
+    the line matrix times the ctm translated along x by the glyph's cursor, under the
+    glyph's index from start on."""
+    a = line_ctm[0]
+    b = line_ctm[1]
+    c = line_ctm[2]
+    d = line_ctm[3]
+    ma: cython.double = as_double(a)
+    mb: cython.double = as_double(b)
+    # Python's 0 * c and 0 * d: a zero, or a nan for an infinite c or d.
+    zc: cython.double = 0.0 * as_double(c)
+    zd: cython.double = 0.0 * as_double(d)
+    me: cython.double = as_double(line_ctm[4])
+    mf: cython.double = as_double(line_ctm[5])
+    x: cython.double
+    index: cython.Py_ssize_t
+    for index in range(len(cursors)):
+        x = as_double(cursors[index])
+        matrices[start + index] = (a, b, c, d, x * ma + zc + me, x * mb + zd + mf)
+
+
+def run_marks(
+    marks: list,
+    mark_type: type,
+    start: cython.Py_ssize_t,
+    linear: tuple,
+    placed: list,
+    before: tuple,
+    after: tuple,
+):
+    """core_pdf_compat.pdfplumber's marks of a run's glyphs: for each origin (e, f) of
+    placed, a mark_type of the glyph's index from start on, before's fields, the char
+    matrix linear + (e, f) and after's fields, appended untracked as untrack_tuple
+    leaves it."""
+    a = linear[0]
+    b = linear[1]
+    c = linear[2]
+    d = linear[3]
+    new_mark = tuple.__new__
+    index: cython.Py_ssize_t
+    for index in range(len(placed) // 2):
+        matrix = (a, b, c, d, placed[2 * index], placed[2 * index + 1])
+        marks.append(untrack_tuple(new_mark(mark_type, (start + index, *before, matrix, *after))))
 
 
 # A glyph pdfminer_chars leaves to the Python loop, and one that makes no char.

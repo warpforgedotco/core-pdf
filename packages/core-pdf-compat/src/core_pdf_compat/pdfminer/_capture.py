@@ -10,7 +10,7 @@ from core_pdf.impl.base.collector import pauses_collector
 from core_pdf.impl.base.exceptions import PdfError, PdfParseError
 from core_pdf.impl.base.types import PdfReference, PdfString, Rectangle
 from core_pdf.impl.base.values import recover_pdf_name
-from core_pdf.impl.capture.glyphs import GlyphPaint
+from core_pdf.impl.capture.glyphs import GlyphPaint, place_glyphs, run_matrices
 from core_pdf.impl.capture.program import CapturedProgram, CaptureOptions
 from core_pdf.impl.capture.recording import TextState
 from core_pdf.impl.capture.recovery import CaptureRecovery
@@ -476,11 +476,7 @@ class PdfminerTextState(TextState):
         graphics = self.graphics
         scale = graphics.horizontal_scale * 0.01
         font_size = graphics.font_size
-        adjustment_scale = 0.001 * font_size * scale
-        char_space = graphics.char_space * scale
-        word_space = 0.0 if decoder.is_cid_font else graphics.word_space * scale
         line = self.line_matrix
-        la, lb, le, lf = line.a, line.b, line.e, line.f
         offset_x, offset_y = self.vertical_offset
         # pdfminer's char matrix: the line matrix times the ctm, translated by the cursor.
         line_ctm = (
@@ -492,84 +488,55 @@ class PdfminerTextState(TextState):
         known_decoder_widths = self.decoder_glyph_widths.get(id(decoder))
         if known_decoder_widths is None or known_decoder_widths[0] is not decoder:
             known_decoder_widths = self.decoder_glyph_widths[id(decoder)] = (decoder, {})
-        decoder_widths = known_decoder_widths[1]
-        decoder_widths_get = decoder_widths.get
-        cursor = self.cursor
-        needs_spacing = False
-        run: list[Any] = []
-        texts: list[str] = []
-        origins: list[float] = []
-        cursors: list[float] = []
-        run_append = run.append
-        texts_append = texts.append
-        origins_append = origins.append
-        cursors_append = cursors.append
-        for value in array:
-            if isinstance(value, (int, float)):
-                cursor -= value * adjustment_scale
-                needs_spacing = True
-                continue
-            if not isinstance(value, PdfString):
-                continue
-            for decoded in decoder.decode_glyphs(value.data):
-                text = decoded.unicode or EMPTY_GLYPH_TEXT
-                if needs_spacing:
-                    cursor += char_space
-                e = cursor * la + le + offset_x
-                f = cursor * lb + lf + offset_y
-                if decoded.split_unicode and len(text) > 1:
-                    self.show_run(run, texts, origins, cursors, decoder, line_ctm)
-                    run, texts, origins, cursors = [], [], [], []
-                    run_append = run.append
-                    texts_append = texts.append
-                    origins_append = origins.append
-                    cursors_append = cursors.append
-                    start = self.show_alone(decoded, text, e, f, cursor, decoder, line_ctm)
-                    if start is not None:
-                        glyph = self.glyphs[start]
-                        key = (
-                            glyph.font_decoder,
-                            glyph.char_code,
-                            glyph.cid,
-                            glyph.code_bytes,
-                            glyph.unicode_source,
-                            glyph.text,
-                            glyph.alternates,
-                        )
-                        width = widths.get(key)
-                        if width is None:
-                            width = self.pdfminer_width(key)
-                        cursor += width * font_size * scale
-                else:
-                    run_append(decoded)
-                    texts_append(text)
-                    origins_append(e)
-                    origins_append(f)
-                    cursors_append(cursor)
-                    decoded_id = id(decoded)
-                    known_width = decoder_widths_get(decoded_id)
-                    if known_width is not None and known_width[0] is decoded:
-                        width = known_width[1]
-                    else:
-                        key = (
-                            decoder,
-                            decoded.char_code,
-                            decoded.cid,
-                            decoded.code_bytes,
-                            decoded.unicode_source,
-                            text,
-                            decoded.alternates,
-                        )
-                        width = widths.get(key)
-                        if width is None:
-                            width = self.pdfminer_width(key)
-                        decoder_widths[decoded_id] = (decoded, width)
-                    cursor += width * font_size * scale
-                if decoded.width_code == 32:
-                    cursor += word_space
-                needs_spacing = True
-        self.show_run(run, texts, origins, cursors, decoder, line_ctm)
-        self.cursor = cursor
+
+        def show_run(
+            run: list[Any], texts: list[str], origins: list[float], cursors: list[float]
+        ) -> None:
+            self.show_run(run, texts, origins, cursors, decoder, line_ctm)
+
+        def show_alone(decoded: Any, text: str, e: float, f: float, x: float) -> float | None:
+            start = self.show_alone(decoded, text, e, f, x, decoder, line_ctm)
+            if start is None:
+                return None
+            glyph = self.glyphs[start]
+            key = (
+                glyph.font_decoder,
+                glyph.char_code,
+                glyph.cid,
+                glyph.code_bytes,
+                glyph.unicode_source,
+                glyph.text,
+                glyph.alternates,
+            )
+            width = widths.get(key)
+            return self.pdfminer_width(key) if width is None else width
+
+        self.cursor = place_glyphs(
+            array,
+            decoder.decode_glyphs,
+            PdfString,
+            EMPTY_GLYPH_TEXT,
+            decoder,
+            (
+                self.cursor,
+                0.001 * font_size * scale,
+                graphics.char_space * scale,
+                0.0 if decoder.is_cid_font else graphics.word_space * scale,
+                font_size,
+                scale,
+                line.a,
+                line.b,
+                line.e,
+                line.f,
+                offset_x,
+                offset_y,
+            ),
+            widths,
+            known_decoder_widths[1],
+            self.pdfminer_width,
+            show_run,
+            show_alone,
+        )
 
     def show_run(
         self,
@@ -606,10 +573,7 @@ class PdfminerTextState(TextState):
             # One event for the run, which the layout walk reads glyph by glyph.
             self.layout_events.append(("glyphs", start, len(captured)))
         if line_ctm is not None:
-            a, b, c, d, e, f = line_ctm
-            matrices = self.glyph_matrices
-            for index, x in enumerate(cursors, start):
-                matrices[index] = (a, b, c, d, x * a + 0 * c + e, x * b + 0 * d + f)
+            run_matrices(self.glyph_matrices, start, cursors, line_ctm)
 
     def show_alone(
         self,

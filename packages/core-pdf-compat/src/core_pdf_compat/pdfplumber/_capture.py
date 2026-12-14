@@ -20,7 +20,7 @@ from core_pdf import PdfPage
 from core_pdf.impl.base.collector import pauses_collector
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.types import PdfName, PdfReference, PdfString
-from core_pdf.impl.capture.glyphs import GlyphPaint, untrack_tuple
+from core_pdf.impl.capture.glyphs import GlyphPaint, run_marks, untrack_tuple
 from core_pdf.impl.capture.program import CapturedProgram
 from core_pdf.impl.fonts.metrics import FONT_DATA
 from core_pdf.impl.spec.s_07_content.inline_images import (
@@ -613,14 +613,29 @@ class PlumberTextState(PdfminerTextState):
         shown = super().show_glyph_run(glyphs, texts, origins, decoder, glyph_paint=glyph_paint)
         if shown is None:
             return None
-        (a, b, c, d), placed = shown
         # As show_text marks each glyph: its char matrix is the text matrix at the glyph
         # times the CTM.
-        self.append_marks(
-            start,
-            [(a, b, c, d, placed[index], placed[index + 1]) for index in range(0, len(placed), 2)],
-        )
+        before, after = self.mark_fields()
+        run_marks(self.plumber_marks, PlumberMark, start, shown[0], shown[1], before, after)
         return shown
+
+    def mark_fields(self) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+        """A mark's fields before and after its matrix, from the current state."""
+        graphics = self.graphics
+        miner = self.miner
+        scolor = miner.scolor
+        ncolor = miner.ncolor
+        horizontal_scale = graphics.horizontal_scale
+        return (
+            (
+                self.current_mcid,
+                self.current_tag,
+                miner.ncs[0],
+                untrack_tuple(scolor if isinstance(scolor, tuple) else (scolor,)),
+                untrack_tuple(ncolor if isinstance(ncolor, tuple) else (ncolor,)),
+            ),
+            (graphics.rise, horizontal_scale * 0.01, graphics.char_space * horizontal_scale * 0.01),
+        )
 
     def append_marks(
         self, start: int, matrices: Iterable[tuple[float, float, float, float, float, float]]
@@ -630,41 +645,11 @@ class PlumberTextState(PdfminerTextState):
         A page keeps its marks while its chars are wanted, and marks hold only numbers,
         strings and tuples of them, so the collector need not walk them.
         """
-        graphics = self.graphics
-        miner = self.miner
-        scolor = miner.scolor
-        ncolor = miner.ncolor
-        stroking = untrack_tuple(scolor if isinstance(scolor, tuple) else (scolor,))
-        non_stroking = untrack_tuple(ncolor if isinstance(ncolor, tuple) else (ncolor,))
-        mcid = self.current_mcid
-        tag = self.current_tag
-        color_space = miner.ncs[0]
-        rise = graphics.rise
-        horizontal_scale = graphics.horizontal_scale
-        scaling = horizontal_scale * 0.01
-        char_space = graphics.char_space * horizontal_scale * 0.01
+        before, after = self.mark_fields()
         append = self.plumber_marks.append
         new_mark = tuple.__new__
         for index, matrix in enumerate(matrices, start):
-            append(
-                untrack_tuple(
-                    new_mark(
-                        PlumberMark,
-                        (
-                            index,
-                            mcid,
-                            tag,
-                            color_space,
-                            stroking,
-                            non_stroking,
-                            matrix,
-                            rise,
-                            scaling,
-                            char_space,
-                        ),
-                    )
-                )
-            )
+            append(untrack_tuple(new_mark(PlumberMark, (index, *before, matrix, *after))))
 
     def paint_path(self, state: object, source: PdfPath, kind: str, fill_rule: str) -> None:
         # The paths pdfplumber reports are the ones miner_paint records.
