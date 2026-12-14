@@ -59,6 +59,55 @@ def is_visible_text(text: str) -> bool:
     return visible_text(text) == 1
 
 
+def run_visibility(glyphs: tuple, texts: list, paints_text: cython.bint):
+    """show_glyph_run's check of a run's texts: a byte for each glyph, 1 where its text is
+    painted and visible, or None when a text is not what the capture would take for its
+    glyph: the glyph's unicode, or one character when that is empty."""
+    count: cython.Py_ssize_t = len(glyphs)
+    if len(texts) != count:
+        raise ValueError("a run needs one text for each glyph")
+    visibility: bytearray = bytearray(count)
+    index: cython.Py_ssize_t
+    for index in range(count):
+        text = texts[index]
+        unicode = glyphs[index].unicode
+        if (text != unicode) if unicode else (len(text) != 1):
+            return None
+        if paints_text and visible_text(text) == 1:
+            visibility[index] = 1
+    return bytes(visibility)
+
+
+def run_origins(origins: list, ctm, identity_linear: cython.bint, declines: cython.bint):
+    """show_glyph_run's origins under the ctm: each (e, f) of origins as Matrix.multiply
+    places it, which is the ctm's own translation for an origin of zero under an identity
+    text matrix; None when such an origin is met and declines is set."""
+    ca: cython.double = as_double(ctm[0])
+    cb: cython.double = as_double(ctm[1])
+    cc: cython.double = as_double(ctm[2])
+    cd: cython.double = as_double(ctm[3])
+    ce: cython.double = as_double(ctm[4])
+    cf: cython.double = as_double(ctm[5])
+    e: cython.double
+    f: cython.double
+    count: cython.Py_ssize_t = len(origins)
+    combined: list = [0.0] * count
+    index: cython.Py_ssize_t = 0
+    while index + 1 < count:
+        e = as_double(origins[index])
+        f = as_double(origins[index + 1])
+        if identity_linear and e == 0.0 and f == 0.0:
+            if declines:
+                return None
+            combined[index] = ctm[4]
+            combined[index + 1] = ctm[5]
+        else:
+            combined[index] = e * ca + f * cc + ce
+            combined[index + 1] = e * cb + f * cd + cf
+        index += 2
+    return combined
+
+
 @cython.cfunc
 @cython.exceptval(-1.0, check=True)
 def horizontal_advance(
