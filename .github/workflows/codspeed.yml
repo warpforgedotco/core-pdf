@@ -71,6 +71,11 @@ jobs:
         uses: CodSpeedHQ/action@92f529b65998c99845563df24d208b2a60e6dad3 # v5.6.0
         with:
           mode: ${{ matrix.mode }}
+        env:
+          # The memory instrument follows the C allocator's calls. CPython serves objects of
+          # up to 512 bytes from arenas of its own, which those calls never see, so the memory
+          # shard sends every allocation to malloc. Empty, the variable changes nothing.
+          PYTHONMALLOC: ${{ matrix.mode == 'memory' && 'malloc' || '' }}
           run: uv run --locked --no-sync pytest tests/benchmarks --codspeed -p no:cacheprovider -k "${{ matrix.select }}"
 
       - name: Prune uv cache
