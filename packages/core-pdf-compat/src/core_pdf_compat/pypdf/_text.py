@@ -157,6 +157,11 @@ class PypdfContentFallback(ContentFallback):
 # pypdf reads a number in chunks of 16, then 32, then 64 bytes, and stops at 64.
 NUMBER_LENGTH_LIMIT = 64
 LONG_NUMBER = re.compile(rb"[+,\-.0-9]{48,}")
+# LONG_NUMBER's characters as "0" and every other byte as a space, so that a run of 48 of
+# them is a substring search: the pattern itself rereads each shorter run from every
+# character in it.
+NUMBER_CHARACTERS = bytes(48 if byte in b"+,-.0123456789" else 32 for byte in range(256))
+LONG_NUMBER_RUN = b"0" * 48
 
 
 def check_number_lengths(data: bytes) -> None:
@@ -166,7 +171,7 @@ def check_number_lengths(data: bytes) -> None:
     crosses the limit unless the data ends first. Only data with so long a run of number
     characters is read token by token, to see that the run starts a token.
     """
-    if LONG_NUMBER.search(data) is None:
+    if LONG_NUMBER_RUN not in data.translate(NUMBER_CHARACTERS):
         return
     lexer = PdfLexer(data)
     try:

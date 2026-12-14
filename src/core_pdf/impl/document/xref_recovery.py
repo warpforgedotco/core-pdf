@@ -35,7 +35,7 @@ from core_pdf.impl.recovery.lexer import PdfLexer, reader_rules_for
 from core_pdf.impl.recovery.resolver import ObjectResolver
 from core_pdf.impl.recovery.xref import StrictXRefScanner, XRefScanner, iter_indirect_object_headers
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
-from core_pdf.impl.spec.s_07_syntax.types import PdfDict, ResolvedObjectCache
+from core_pdf.impl.spec.s_07_syntax.types import PdfDict, PdfObject, ResolvedObjectCache
 from core_pdf.impl.spec.s_07_syntax.xref import (
     PdfXRefEntry,
     XRefRevision,
@@ -312,6 +312,16 @@ def infer_catalog_root(self: PdfDocument[Any]) -> PdfReference | None:
     }
     unclaimed = dict(self.brute_forced_objects())
 
+    def resolve_compressed(ref: PdfReference, stream_number: int | None) -> PdfObject | None:
+        # An object stream that failed to load fails again for each object in it, as every
+        # one of an encrypted document's does before its security handler is ready.
+        failure = (
+            None if stream_number is None else resolver.failed_object_streams.get(stream_number)
+        )
+        if failure is not None and failure[0] is resolver.decipher:
+            return None
+        return resolver.resolve_or_none(ref)
+
     def parse_at(offset: int) -> Any:
         parsed = unclaimed.pop(offset, MISSING)
         if parsed is not MISSING:
@@ -334,7 +344,7 @@ def infer_catalog_root(self: PdfDocument[Any]) -> PdfReference | None:
         if entry is None:
             return None
         if entry.object_stream is not None:
-            resolved = resolver.resolve_or_none(value)
+            resolved = resolve_compressed(value, entry.object_stream)
             object_cache[key] = resolved
             return resolved
         try:
@@ -412,6 +422,7 @@ def infer_catalog_root(self: PdfDocument[Any]) -> PdfReference | None:
                     k & 0xFFFF,
                     entry.offset if entry.object_stream is None else 0,
                     entry.object_stream is not None,
+                    entry.object_stream,
                 )
                 for k, entry in self.xref.items()
                 if entry.in_use and (entry.object_stream is not None or entry.offset >= 0)
@@ -419,9 +430,9 @@ def infer_catalog_root(self: PdfDocument[Any]) -> PdfReference | None:
             key=lambda item: (item[3], item[2], item[0]),
         )
         scored: list[tuple[int, int, int, int]] = []
-        for obj_num, gen_num, offset, compressed in candidates:
+        for obj_num, gen_num, offset, compressed, stream_number in candidates:
             if compressed:
-                obj = resolver.resolve_or_none(PdfReference(obj_num, gen_num))
+                obj = resolve_compressed(PdfReference(obj_num, gen_num), stream_number)
             else:
                 try:
                     obj = parse_at(offset)
