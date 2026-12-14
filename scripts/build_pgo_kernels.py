@@ -191,6 +191,30 @@ def sync(setting: str | None) -> None:
     subprocess.run(SYNC, cwd=ROOT, env=environment, check=True)
 
 
+def train_in_subprocess(count: int) -> None:
+    """Run the training in its own process group, under a deadline for the whole run.
+
+    The per-file alarm cannot interrupt a kernel running native code, so this deadline catches
+    one that never returns. The group is killed, not only uv, which would leave its Python
+    running.
+    """
+    deadline = 2 * count * SECONDS_PER_FILE
+    command = ["uv", "run", "--no-sync", "python", __file__, "--train", "--files", str(count)]
+    process = subprocess.Popen(command, cwd=ROOT, start_new_session=True)
+    try:
+        code = process.wait(timeout=deadline)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise SystemExit(f"the training ran past {deadline}s: a kernel may be stuck") from None
+    except BaseException:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise
+    if code:
+        raise subprocess.CalledProcessError(code, command)
+
+
 def build(count: int) -> int:
     raw = PROFILE_ROOT / "raw"
     shutil.rmtree(PROFILE_ROOT, ignore_errors=True)
@@ -200,11 +224,7 @@ def build(count: int) -> int:
         print("==> building instrumented kernels")
         sync(f"generate:{raw}")
         print("==> training")
-        subprocess.run(
-            ["uv", "run", "--no-sync", "python", __file__, "--train", "--files", str(count)],
-            cwd=ROOT,
-            check=True,
-        )
+        train_in_subprocess(count)
         if clang:
             profiles = sorted(raw.glob("*.profraw"))
             if not profiles:
