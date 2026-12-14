@@ -22,6 +22,9 @@ OPTIMIZATION_FLAGS = {"unix": ["-O3"], "mingw32": ["-O3"], "msvc": ["/O2"]}
 # fast-math the arithmetic the golden vectors describe is unchanged.
 PGO_VARIABLE = "CORE_PDF_CYTHONIZED_PGO"
 
+# Launchers a CC of "ccache clang" puts before the compiler: the PGO flags follow the compiler.
+COMPILER_WRAPPERS = {"ccache", "sccache", "distcc", "icecc"}
+
 # Pure Python mode sources: every module but a package's __init__ is a kernel.
 # Remaining .pyx files (if any) compile alongside them.
 SOURCES = sorted(
@@ -70,8 +73,13 @@ class BuildExtWithStrictFloats(build_ext):
             )
         if self.compiler.compiler_type != "unix":
             raise RuntimeError(f"{PGO_VARIABLE} supports clang and GCC only")
+        compiler = next(
+            token
+            for token in self.compiler.compiler_so
+            if os.path.basename(token) not in COMPILER_WRAPPERS
+        )
         version = subprocess.run(
-            [self.compiler.compiler_so[0], "--version"], capture_output=True, text=True, check=True
+            [compiler, "--version"], capture_output=True, text=True, check=True
         ).stdout
         if "clang" in version:
             if mode == "generate":
@@ -90,8 +98,9 @@ class BuildExtWithStrictFloats(build_ext):
         return [
             f"-fprofile-use={location}",
             prefix,
+            # A kernel the training never ran keeps its unprofiled code; -Wmissing-profile
+            # stays on, so a profile the build fails to find shows in a verbose build's log.
             "-fprofile-partial-training",
-            "-Wno-missing-profile",
         ], []
 
 

@@ -24,6 +24,7 @@ import importlib.util
 import io
 import logging
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -39,7 +40,24 @@ PROFILE_ROOT = ROOT / ".upstream-results" / "pgo"
 VARIABLE = "CORE_PDF_CYTHONIZED_PGO"
 PAGES = 3
 SECONDS_PER_FILE = 20
-SYNC = ["uv", "sync", "--all-packages", "--inexact", "--reinstall-package", "core-pdf-cythonized"]
+# The benchmark group brings pytest, which tests/benchmarks/test_benchmarks.py imports: the
+# training reads that module's FILES to leave the benchmarks' PDFs out.
+SYNC = [
+    "uv",
+    "sync",
+    "--all-packages",
+    "--group",
+    "benchmark",
+    "--inexact",
+    "--reinstall-package",
+    "core-pdf-cythonized",
+]
+# Launchers a CC of "ccache clang" puts before the compiler, as setup.py skips them.
+COMPILER_WRAPPERS = {"ccache", "sccache", "distcc", "icecc"}
+
+
+class Expired(BaseException):
+    """A file's time is up: a BaseException, so the facades' `except Exception` cannot catch it."""
 
 
 def benchmark_files() -> set[Path]:
@@ -104,7 +122,7 @@ def exercise(path: str) -> None:
 
 def train(count: int) -> int:
     def expire(*_: object) -> None:
-        raise TimeoutError
+        raise Expired
 
     signal.signal(signal.SIGALRM, expire)
     # The corpus's broken files make the facades log what their libraries would; none of it
@@ -117,7 +135,8 @@ def train(count: int) -> int:
         signal.alarm(SECONDS_PER_FILE)
         try:
             exercise(path)
-        except TimeoutError:
+        except Expired:
+            # A signal interrupts Python code only: a kernel holding the thread finishes first.
             print(f"  timed out: {os.path.relpath(path, ROOT)}")
         finally:
             signal.alarm(0)
@@ -128,9 +147,30 @@ def train(count: int) -> int:
 
 
 def compiler_is_clang() -> bool:
-    compiler = (sysconfig.get_config_var("CC") or "cc").split()[0]
+    """Whether the kernels build with clang: CC as setuptools reads it, the environment's first."""
+    command = os.environ.get("CC") or sysconfig.get_config_var("CC") or "cc"
+    compiler = next(
+        (
+            token
+            for token in shlex.split(command)
+            if os.path.basename(token) not in COMPILER_WRAPPERS
+        ),
+        "cc",
+    )
     output = subprocess.run([compiler, "--version"], capture_output=True, text=True, check=True)
     return "clang" in output.stdout
+
+
+def kernels_without_gcda(raw: Path) -> list[str]:
+    """Kernels with no .gcda: GCC names each after its object's path, which ends in the stem."""
+    stems = {path.name.removesuffix(".gcda").rpartition("#")[2] for path in raw.rglob("*.gcda")}
+    sources = ROOT / "packages" / "core-pdf-cythonized" / "src"
+    return sorted(
+        str(path.relative_to(sources))
+        for pattern in ("*.py", "*.pyx")
+        for path in sources.rglob(pattern)
+        if path.name != "__init__.py" and path.stem not in stems
+    )
 
 
 def llvm_profdata() -> str:
@@ -178,6 +218,8 @@ def build(count: int) -> int:
             profile = raw
             if not any(raw.rglob("*.gcda")):
                 raise SystemExit("the training wrote no .gcda files")
+            if missing := kernels_without_gcda(raw):
+                print(f"==> no profile for {len(missing)} kernels: {', '.join(missing)}")
         print("==> building kernels with the profile")
         sync(f"use:{profile}")
     except BaseException:
