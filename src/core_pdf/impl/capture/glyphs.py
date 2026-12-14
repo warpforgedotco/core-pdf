@@ -31,9 +31,14 @@ lazy from core_pdf_cythonized import (
     horizontal_glyph_geometry,
     untrack_tuple,
 )
-lazy from core_pdf_cythonized._chars import no_char, pdfminer_chars, plumber_char_dicts
+lazy from core_pdf_cythonized._chars import (
+    ligature_overrides,
+    no_char,
+    pdfminer_chars,
+    plumber_char_dicts,
+)
 
-__all__ = ["no_char", "pdfminer_chars", "plumber_char_dicts", "untrack_tuple"]
+__all__ = ["ligature_overrides", "no_char", "pdfminer_chars", "plumber_char_dicts", "untrack_tuple"]
 
 TextBasis = tuple[float, float, float, float, float, float]
 

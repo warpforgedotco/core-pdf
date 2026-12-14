@@ -22,7 +22,12 @@ lazy from core_pdf_cythonized._bezier import cubic_sample_times
 lazy from core_pdf_cythonized._blend import blend_normal_alpha_array_numpy
 lazy from core_pdf_cythonized._blend_visible import blend_visible_rgba
 lazy from core_pdf_cythonized._char_gaps import CharGapRules
-lazy from core_pdf_cythonized._chars import no_char, pdfminer_chars, plumber_char_dicts
+lazy from core_pdf_cythonized._chars import (
+    ligature_overrides,
+    no_char,
+    pdfminer_chars,
+    plumber_char_dicts,
+)
 lazy from core_pdf_cythonized._composite import (
     composite_elementary_normal,
     composite_masked_normal,
@@ -100,6 +105,7 @@ lazy from core_pdf_cythonized._type2 import type2_glyph_geometry
 lazy from core_pdf_cythonized._xref_headers import object_headers_match
 
 __all__ = (
+    "ligature_overrides",
     "no_char",
     "pdfminer_chars",
     "plumber_char_dicts",
