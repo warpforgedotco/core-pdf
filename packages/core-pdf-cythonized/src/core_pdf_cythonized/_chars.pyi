@@ -21,6 +21,11 @@ def plumber_char_dicts(
     doctop_value: float,
     nfc: bool,
 ) -> list[dict[str, Any]]: ...
+def ligature_overrides(
+    glyphs: Sequence[Any],
+    plan_of: Callable[[Any], tuple[str, str] | None],
+    override_at: Callable[[tuple[Any, ...], int, tuple[str, str], dict[int, Any], set[int]], None],
+) -> tuple[dict[int, Any], set[int]]: ...
 def no_char() -> object: ...
 def pdfminer_chars(
     glyphs: Sequence[Any],

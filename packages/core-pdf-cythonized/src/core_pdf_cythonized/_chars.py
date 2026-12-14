@@ -1,7 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
+import types
+
 import cython
+from cython.cimports.core_pdf_cythonized._glyphs import (
+    Py_T_OBJECT_EX,
+    PyMemberDef,
+    PyMemberDescrObject,
+)
 from cython.cimports.core_pdf_cythonized._pymath import py_max, py_min
+from cython.cimports.cpython.object import PyObject
 
 DECLINE = cython.declare(object, object())
 ANNOTATION = cython.declare(tuple, ("source", "annotation_appearance"))
@@ -318,6 +326,162 @@ def plumber_char_dicts(
             }
         )
     return objects
+
+
+MEMBER_DESCRIPTOR = cython.declare(object, types.MemberDescriptorType)
+
+
+@cython.cfunc
+def slot_offset(cls: type, name: str) -> cython.Py_ssize_t:
+    # Where instances of cls keep the named __slots__ member, or -1 if it is not one.
+    descriptor = getattr(cls, name, None)
+    if type(descriptor) is not MEMBER_DESCRIPTOR:
+        return -1
+    member: cython.pointer[PyMemberDef] = cython.cast(
+        cython.pointer[PyMemberDescrObject], descriptor
+    ).d_member
+    return member.offset if member.type == Py_T_OBJECT_EX else -1
+
+
+@cython.cfunc
+@cython.inline
+def slot(obj: object, offset: cython.Py_ssize_t, name: str) -> object:
+    # obj's member at offset, as getattr(obj, name) reads it.
+    value: cython.pointer[PyObject] = cython.cast(
+        cython.pointer[cython.pointer[PyObject]],
+        cython.cast(cython.p_char, cython.cast(cython.pointer[PyObject], obj)) + offset,
+    )[0]
+    if value is cython.NULL:
+        raise AttributeError(name)
+    return cython.cast(object, value)
+
+
+def ligature_overrides(glyphs, plan_of, override_at):
+    """core_pdf_compat.pdfminer's pdfminer_ligature_overrides: the override of each glyph
+    pdfminer gives another text or box, by the glyph's id, and the ids of the glyphs those
+    take in.
+
+    plan_of(glyph) says what a glyph can start, and is asked once for each decoder and
+    codes: a page repeats them, and the glyphs keep their decoders alive for the call, so
+    a decoder's identity is a safe key. A glyph with no plan has no override. A glyph its
+    /ToUnicode maps, which no neighbour shares a cluster with, takes the mapped text with
+    its own box and baseline. Any other is left to
+    override_at(glyphs, index, plan, overrides, skipped), which reads its neighbours.
+
+    The glyphs' fields are read from their slots where the first glyph's class keeps them
+    there, and as attributes otherwise.
+    """
+    overrides: dict = {}
+    skipped: set = set()
+    # Per decoder id: per code bytes, the (cid, char code, plan) first seen with them; a
+    # glyph with the same bytes and another cid or char code is planned under all three.
+    decoders: dict = {}
+    by_code: dict = None
+    exceptions: dict = {}
+    items: tuple = glyphs if type(glyphs) is tuple else tuple(glyphs)
+    count: cython.Py_ssize_t = len(items)
+    index: cython.Py_ssize_t
+    cls: type = type(items[0]) if count else None
+    o_style: cython.Py_ssize_t = -1
+    o_code_bytes: cython.Py_ssize_t = -1
+    o_cid: cython.Py_ssize_t = -1
+    o_char_code: cython.Py_ssize_t = -1
+    o_cluster_key: cython.Py_ssize_t = -1
+    o_advance_bbox: cython.Py_ssize_t = -1
+    o_baseline: cython.Py_ssize_t = -1
+    o_decoder: cython.Py_ssize_t = -1
+    if count:
+        o_style = slot_offset(cls, "style")
+        o_code_bytes = slot_offset(cls, "code_bytes")
+        o_cid = slot_offset(cls, "cid")
+        o_char_code = slot_offset(cls, "char_code")
+        o_cluster_key = slot_offset(cls, "cluster_key")
+        o_advance_bbox = slot_offset(cls, "advance_bbox")
+        o_baseline = slot_offset(cls, "baseline")
+    slots: cython.bint = (
+        o_style >= 0
+        and o_code_bytes >= 0
+        and o_cid >= 0
+        and o_char_code >= 0
+        and o_cluster_key >= 0
+        and o_advance_bbox >= 0
+        and o_baseline >= 0
+    )
+    direct: cython.bint
+    style_cls: type = None
+    last_style: object = None
+    decoder: object = None
+    last_decoder: object = None
+    for index in range(count):
+        glyph = items[index]
+        direct = slots and type(glyph) is cls
+        if direct:
+            style = slot(glyph, o_style, "style")
+            if style is not last_style:
+                if type(style) is not style_cls:
+                    style_cls = type(style)
+                    o_decoder = slot_offset(style_cls, "font_decoder")
+                decoder = (
+                    slot(style, o_decoder, "font_decoder") if o_decoder >= 0 else style.font_decoder
+                )
+                last_style = style
+            code_bytes = slot(glyph, o_code_bytes, "code_bytes")
+            cid = slot(glyph, o_cid, "cid")
+            char_code = slot(glyph, o_char_code, "char_code")
+        else:
+            decoder = glyph.style.font_decoder
+            last_style = None
+            code_bytes = glyph.code_bytes
+            cid = glyph.cid
+            char_code = glyph.char_code
+        if by_code is None or decoder is not last_decoder:
+            # The entry keeps the decoder beside its plans, as cached_by_identity does.
+            known = decoders.get(id(decoder))
+            if known is None or item(known, 0) is not decoder:
+                known = (decoder, {})
+                decoders[id(decoder)] = known
+            by_code = item(known, 1)
+            last_decoder = decoder
+        entry = by_code.get(code_bytes)
+        if entry is None:
+            plan = plan_of(glyph)
+            by_code[code_bytes] = (cid, char_code, plan)
+        elif item(entry, 0) == cid and item(entry, 1) == char_code:
+            plan = item(entry, 2)
+        else:
+            key = (id(decoder), code_bytes, cid, char_code)
+            entry = exceptions.get(key)
+            if entry is None:
+                plan = plan_of(glyph)
+                exceptions[key] = (plan,)
+            else:
+                plan = item(entry, 0)
+        if plan is None:
+            continue
+        if item(plan, 0) == "mapped":
+            cluster_id = slot(glyph, o_cluster_key, "cluster_key") if direct else glyph.cluster_key
+            if cluster_id is not None and index + 1 < count:
+                following = items[index + 1]
+                following_cluster = (
+                    slot(following, o_cluster_key, "cluster_key")
+                    if slots and type(following) is cls
+                    else following.cluster_key
+                )
+                clustered = following_cluster == cluster_id
+            else:
+                clustered = False
+            if not clustered:
+                if direct:
+                    overrides[id(glyph)] = (
+                        item(plan, 1),
+                        slot(glyph, o_advance_bbox, "advance_bbox"),
+                        slot(glyph, o_baseline, "baseline"),
+                    )
+                else:
+                    overrides[id(glyph)] = (item(plan, 1), glyph.advance_bbox, glyph.baseline)
+                continue
+        override_at(items, index, plan, overrides, skipped)
+    return overrides, skipped
 
 
 # A glyph pdfminer_chars leaves to the Python loop, and one that makes no char.

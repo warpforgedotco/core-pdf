@@ -11,6 +11,7 @@ from core_pdf.impl.base.exceptions import PdfError
 from core_pdf.impl.base.geometry import bbox_union
 from core_pdf.impl.base.types import PdfName, PdfString, RecordType, ReplaceFields, ReprFields
 from core_pdf.impl.base.values import recover_pdf_name
+from core_pdf.impl.capture.glyphs import ligature_overrides
 from core_pdf.impl.fonts.cmap import resolve_cmap_decoder
 from core_pdf.impl.fonts.decoder import FontDecoder
 from core_pdf.impl.fonts.metrics import FONT_DATA, LIGATURE_TEXT_TO_CHAR
@@ -347,107 +348,107 @@ def embedded_cmap_is_unusable(decoder: Any) -> bool:
     return not predefined_cmap_resolves(name)
 
 
+type LigatureOverride = tuple[
+    str, tuple[float, float, float, float], tuple[float, float, float, float] | None
+]
+
+
 def pdfminer_ligature_overrides(
     glyphs: tuple[Any, ...],
-) -> tuple[
-    dict[
-        int, tuple[str, tuple[float, float, float, float], tuple[float, float, float, float] | None]
-    ],
-    set[int],
-]:
-    overrides: dict[
-        int, tuple[str, tuple[float, float, float, float], tuple[float, float, float, float] | None]
-    ] = {}
-    skipped: set[int] = set()
-    # What a glyph can start depends only on its decoder and codes, which a page repeats.
-    # The glyphs keep their decoders alive for the call, so a decoder's id is a safe key.
-    plans: dict[tuple[Any, ...], tuple[str, str] | None] = {}
-    for index, glyph in enumerate(glyphs):
-        plan_key = (id(glyph.font_decoder), glyph.code_bytes, glyph.cid, glyph.char_code)
-        if plan_key in plans:
-            plan = plans[plan_key]
+) -> tuple[dict[int, LigatureOverride], set[int]]:
+    """The text, box and baseline pdfminer gives a glyph in place of its own, by the glyph's
+    id, and the ids of the glyphs such an override takes in.
+
+    The kernel walks the glyphs: it asks _ligature_plan once for each decoder and codes,
+    writes the override of a glyph /ToUnicode maps on its own, and leaves a glyph that may
+    start a cluster to _ligature_override.
+    """
+    return ligature_overrides(glyphs, _ligature_plan, _ligature_override)
+
+
+def _ligature_override(
+    glyphs: tuple[Any, ...],
+    index: int,
+    plan: tuple[str, str],
+    overrides: dict[int, LigatureOverride],
+    skipped: set[int],
+) -> None:
+    """Write the override of the glyph at index, whose plan needs its neighbours."""
+    glyph = glyphs[index]
+    kind, planned_text = plan
+    if kind == "mapped":
+        cluster_id = glyph.cluster_key
+        if (
+            cluster_id is not None
+            and index + 1 < len(glyphs)
+            and glyphs[index + 1].cluster_key == cluster_id
+        ):
+            cluster = [glyph, glyphs[index + 1]]
+            next_index = index + 2
+            while next_index < len(glyphs):
+                item = glyphs[next_index]
+                if item.cluster_key != cluster_id:
+                    break
+                cluster.append(item)
+                next_index += 1
+            box = bbox_union(item.advance_bbox for item in cluster) or glyph.advance_bbox
+            skipped.update(id(item) for item in cluster[1:])
         else:
-            plan = plans[plan_key] = _ligature_plan(glyph)
-        if plan is None:
+            box = glyph.advance_bbox
+        overrides[id(glyph)] = (planned_text, box, glyph.baseline)
+        return
+    if kind == "difference":
+        glyph_name_text = planned_text
+        difference_cluster = glyphs[index : index + len(glyph_name_text)]
+        if len(difference_cluster) == len(glyph_name_text) and all(
+            item.seqno == glyph.seqno
+            and item.code_bytes == glyph.code_bytes
+            and item.char_code == glyph.char_code
+            for item in difference_cluster
+        ):
+            box = bbox_union(item.advance_bbox for item in difference_cluster) or glyph.advance_bbox
+            overrides[id(glyph)] = (glyph_name_text, box, glyph.baseline)
+            skipped.update(id(item) for item in difference_cluster[1:])
+            return
+        # Not a run of the name's characters: what its encoding names may still be one.
+        difference_ligature = _expected_ligature(glyph)
+        if difference_ligature is None:
+            return
+        expected_ligature = difference_ligature
+    else:
+        expected_ligature = planned_text
+    ligature_cluster: tuple[Any, ...] | None = None
+    legacy_text: str | None = None
+    for cluster_size in (3, 2):
+        candidate = glyphs[index : index + cluster_size]
+        if len(candidate) != cluster_size:
             continue
-        kind, planned_text = plan
-        if kind == "mapped":
-            cluster_id = glyph.cluster_key
-            if (
-                cluster_id is not None
-                and index + 1 < len(glyphs)
-                and glyphs[index + 1].cluster_key == cluster_id
-            ):
-                cluster = [glyph, glyphs[index + 1]]
-                next_index = index + 2
-                while next_index < len(glyphs):
-                    item = glyphs[next_index]
-                    if item.cluster_key != cluster_id:
-                        break
-                    cluster.append(item)
-                    next_index += 1
-                box = bbox_union(item.advance_bbox for item in cluster) or glyph.advance_bbox
-                skipped.update(id(item) for item in cluster[1:])
-            else:
-                box = glyph.advance_bbox
-            overrides[id(glyph)] = (planned_text, box, glyph.baseline)
+        decomposition = "".join(item.text for item in candidate)
+        candidate_text = LIGATURE_TEXT_TO_CHAR.get(decomposition)
+        if candidate_text is None or candidate_text != expected_ligature:
             continue
-        if kind == "difference":
-            glyph_name_text = planned_text
-            difference_cluster = glyphs[index : index + len(glyph_name_text)]
-            if len(difference_cluster) == len(glyph_name_text) and all(
-                item.seqno == glyph.seqno
-                and item.code_bytes == glyph.code_bytes
-                and item.char_code == glyph.char_code
-                for item in difference_cluster
-            ):
-                box = (
-                    bbox_union(item.advance_bbox for item in difference_cluster)
-                    or glyph.advance_bbox
-                )
-                overrides[id(glyph)] = (glyph_name_text, box, glyph.baseline)
-                skipped.update(id(item) for item in difference_cluster[1:])
-                continue
-            # Not a run of the name's characters: what its encoding names may still be one.
-            difference_ligature = _expected_ligature(glyph)
-            if difference_ligature is None:
-                continue
-            expected_ligature = difference_ligature
-        else:
-            expected_ligature = planned_text
-        ligature_cluster: tuple[Any, ...] | None = None
-        legacy_text: str | None = None
-        for cluster_size in (3, 2):
-            candidate = glyphs[index : index + cluster_size]
-            if len(candidate) != cluster_size:
-                continue
-            decomposition = "".join(item.text for item in candidate)
-            candidate_text = LIGATURE_TEXT_TO_CHAR.get(decomposition)
-            if candidate_text is None or candidate_text != expected_ligature:
-                continue
-            if any(
-                item.seqno != glyph.seqno
-                or item.code_bytes != glyph.code_bytes
-                or item.char_code != glyph.char_code
-                for item in candidate[1:]
-            ):
-                continue
-            ligature_cluster = candidate
-            legacy_text = candidate_text
-            break
-        if ligature_cluster is None or legacy_text is None:
+        if any(
+            item.seqno != glyph.seqno
+            or item.code_bytes != glyph.code_bytes
+            or item.char_code != glyph.char_code
+            for item in candidate[1:]
+        ):
             continue
-        box = bbox_union(item.advance_bbox for item in ligature_cluster) or glyph.advance_bbox
-        first_baseline = ligature_cluster[0].baseline
-        last_baseline = ligature_cluster[-1].baseline
-        baseline = (
-            (first_baseline[0], first_baseline[1], last_baseline[2], last_baseline[3])
-            if first_baseline is not None and last_baseline is not None
-            else None
-        )
-        overrides[id(glyph)] = (legacy_text, box, baseline)
-        skipped.update(id(item) for item in ligature_cluster[1:])
-    return overrides, skipped
+        ligature_cluster = candidate
+        legacy_text = candidate_text
+        break
+    if ligature_cluster is None or legacy_text is None:
+        return
+    box = bbox_union(item.advance_bbox for item in ligature_cluster) or glyph.advance_bbox
+    first_baseline = ligature_cluster[0].baseline
+    last_baseline = ligature_cluster[-1].baseline
+    baseline = (
+        (first_baseline[0], first_baseline[1], last_baseline[2], last_baseline[3])
+        if first_baseline is not None and last_baseline is not None
+        else None
+    )
+    overrides[id(glyph)] = (legacy_text, box, baseline)
+    skipped.update(id(item) for item in ligature_cluster[1:])
 
 
 def _ligature_plan(glyph: Any) -> tuple[str, str] | None:
