@@ -37,7 +37,6 @@ lazy from core_pdf_cythonized._chars import (
     pdfminer_chars,
     place_glyphs,
     plumber_char_dicts,
-    run_marks,
     run_matrices,
 )
 
@@ -47,7 +46,6 @@ __all__ = [
     "pdfminer_chars",
     "place_glyphs",
     "plumber_char_dicts",
-    "run_marks",
     "run_matrices",
     "untrack_tuple",
 ]

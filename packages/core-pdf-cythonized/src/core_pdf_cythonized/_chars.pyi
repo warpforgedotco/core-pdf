@@ -30,15 +30,6 @@ def no_char() -> object: ...
 def run_matrices(
     matrices: dict[int, Any], start: int, cursors: list[float], line_ctm: tuple[float, ...]
 ) -> None: ...
-def run_marks(
-    marks: list[Any],
-    mark_type: type,
-    start: int,
-    linear: tuple[float, float, float, float],
-    placed: list[float],
-    before: tuple[Any, ...],
-    after: tuple[Any, ...],
-) -> None: ...
 def place_glyphs(
     array: Sequence[Any],
     decode_glyphs: Callable[[bytes], Sequence[Any]],
