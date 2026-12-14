@@ -10,9 +10,22 @@ Core's own extraction and rendering run on files picked for what they exercise: 
 columns, dense tables, images. test_core_render builds a page's display list;
 test_core_rasterize also draws its pixels.
 Reading a file's bytes happens outside the timed call.
+
+Those calls read at most PAGES pages, once, with the garbage collector off, as pytest-codspeed
+turns it off around every measured call. Three more kinds of benchmark measure what that
+leaves out:
+
+- a *_document benchmark reads every page of a file of 15 or 16 pages, so what one page
+  leaves for the next (a font's caches, the resolver's objects) is in the measurement;
+- a *_collector benchmark makes one of the calls above with the collector on, as a
+  caller's process has it, on the calls that allocate the most;
+- a *_repeated benchmark makes a call REPEATS times with the collector on, so what a call
+  leaves behind for the next is in the time, and in the peak memory the memory shard of
+  the workflow records.
 """
 
 import asyncio
+import gc
 import io
 from collections.abc import Callable
 from pathlib import Path
@@ -47,6 +60,7 @@ FILES = {
     "embedded-images": "unstructured/example-docs/pdf/embedded-images.pdf",
 }
 PAGES = 5
+REPEATS = 3
 
 
 def data(name: str) -> bytes:
@@ -59,6 +73,37 @@ def data(name: str) -> bytes:
 def path_of(name: str) -> str:
     data(name)
     return str(UPSTREAM / FILES[name])
+
+
+def collecting(run: Callable[[], object]) -> Callable[[], None]:
+    """run, with the garbage collector on while it runs.
+
+    Everything already allocated is frozen first, so the collector traverses only what the
+    call allocates: its cost then does not depend on what pytest and the earlier benchmarks
+    left in the process. A call that pauses the collector (core_pdf.impl.base.collector)
+    finds it on, and so turns it back on when it ends, as it does for a caller.
+    """
+
+    def collected() -> None:
+        enabled = gc.isenabled()
+        gc.freeze()
+        gc.enable()
+        try:
+            run()
+        finally:
+            if not enabled:
+                gc.disable()
+            gc.unfreeze()
+
+    return collected
+
+
+def repeated(run: Callable[[], object]) -> Callable[[], None]:
+    def runs() -> None:
+        for _ in range(REPEATS):
+            run()
+
+    return runs
 
 
 def edited(editor: Any) -> Any:
@@ -301,3 +346,114 @@ def test_xray_inspect(benchmark: Any, name: str) -> None:
     source = data(name)
 
     benchmark(lambda: asyncio.run(xray.inspect(source)))
+
+
+def core_rewrite(name: str) -> Callable[[], None]:
+    from core_pdf import EditableDocument, PdfDocument  # noqa: PLC0415
+
+    source = data(name)
+
+    def run() -> None:
+        with PdfDocument.open(source) as document:
+            edited(EditableDocument(document)).save()
+
+    return run
+
+
+def pdfplumber_pages(name: str, check: str, pages: int | None) -> Callable[[], None]:
+    from core_pdf_compat import pdfplumber  # noqa: PLC0415
+
+    path = path_of(name)
+    measure = PLUMBER_CHECKS[check]
+
+    def run() -> None:
+        with pdfplumber.open(path) as pdf:
+            for page in pdf.pages[:pages]:
+                measure(page)
+
+    return run
+
+
+def pdfminer_text(name: str, pages: int) -> Callable[[], object]:
+    """pages: pdfminer's maxpages, where 0 is every page."""
+    import core_pdf_compat.pdfminer as high_level  # noqa: PLC0415
+
+    path = path_of(name)
+    return lambda: high_level.extract_text(path, maxpages=pages)
+
+
+def pypdf_document_text(name: str) -> Callable[[], None]:
+    from core_pdf_compat import pypdf  # noqa: PLC0415
+
+    source = data(name)
+
+    def run() -> None:
+        for page in pypdf.PdfReader(io.BytesIO(source)).pages:
+            page.extract_text()
+
+    return run
+
+
+def pypdf_operation(operation: str, name: str) -> Callable[[], None]:
+    run, _ = PYPDF[operation]
+    source = data(name)
+    return lambda: run(source)
+
+
+@pytest.mark.parametrize("name", ["warn-report"])
+def test_core_document(benchmark: Any, name: str) -> None:
+    from core_pdf import PdfDocument  # noqa: PLC0415
+
+    source = data(name)
+
+    def run() -> None:
+        with PdfDocument.open(source) as document:
+            document.extract()
+
+    benchmark(run)
+
+
+@pytest.mark.parametrize("name", ["layout-parser"])
+def test_pypdf_document(benchmark: Any, name: str) -> None:
+    benchmark(pypdf_document_text(name))
+
+
+@pytest.mark.parametrize("name", ["federal-register"])
+def test_pdfminer_document(benchmark: Any, name: str) -> None:
+    benchmark(pdfminer_text(name, 0))
+
+
+@pytest.mark.parametrize(("name", "check"), [("federal-register", "chars")])
+def test_pdfplumber_document(benchmark: Any, check: str, name: str) -> None:
+    benchmark(pdfplumber_pages(name, check, None))
+
+
+@pytest.mark.parametrize("name", ["issue-598"])
+def test_core_collector(benchmark: Any, name: str) -> None:
+    benchmark(collecting(core_rewrite(name)))
+
+
+@pytest.mark.parametrize(("operation", "name"), [("clone", "issue-598"), ("reads", "issue-598")])
+def test_pypdf_collector(benchmark: Any, operation: str, name: str) -> None:
+    benchmark(collecting(pypdf_operation(operation, name)))
+
+
+# da-1p opens by a scan of the whole file, which allocates an entry for every object.
+@pytest.mark.parametrize("name", ["da-1p"])
+def test_pdfminer_collector(benchmark: Any, name: str) -> None:
+    benchmark(collecting(pdfminer_text(name, PAGES)))
+
+
+@pytest.mark.parametrize(("name", "check"), [("federal-register", "chars"), ("nics", "tables")])
+def test_pdfplumber_collector(benchmark: Any, check: str, name: str) -> None:
+    benchmark(collecting(pdfplumber_pages(name, check, PAGES)))
+
+
+@pytest.mark.parametrize(("operation", "name"), [("clone", "issue-598")])
+def test_pypdf_repeated(benchmark: Any, operation: str, name: str) -> None:
+    benchmark(collecting(repeated(pypdf_operation(operation, name))))
+
+
+@pytest.mark.parametrize(("name", "check"), [("nics", "chars")])
+def test_pdfplumber_repeated(benchmark: Any, check: str, name: str) -> None:
+    benchmark(collecting(repeated(pdfplumber_pages(name, check, PAGES))))

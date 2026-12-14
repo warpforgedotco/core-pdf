@@ -29,7 +29,7 @@ To validate against the locked dependencies, use `uv run --locked` with the rele
 
 ## Benchmarks
 
-`tests/benchmarks` holds CodSpeed benchmarks of core's saves and each facade's main calls, on upstream test PDFs (it needs the pdfplumber, pypdf, unstructured and x-ray submodules). Run them locally with `uv run --all-packages --group benchmark --extra unstructured pytest tests/benchmarks --codspeed`. The `CodSpeed` workflow runs them under CPU simulation on every pull request and on main, and reports each change against main. To compare a facade's speed with the real library's, use `scripts/benchmark_facades.py`.
+`tests/benchmarks` holds CodSpeed benchmarks of core's saves and each facade's main calls, on upstream test PDFs (it needs the pdfplumber, pypdf, unstructured and x-ray submodules). Run them locally with `uv run --all-packages --group benchmark --extra unstructured pytest tests/benchmarks --codspeed`. The `CodSpeed` workflow runs them under CPU simulation on every pull request and on main, and reports each change against main. pytest-codspeed turns the garbage collector off around every measured call, so only the `*_collector` and `*_repeated` benchmarks, which turn it back on inside the call, measure what the collector costs; the `*_document` benchmarks read every page of a file rather than the first five. The workflow's memory shard runs the `*_document` and `*_repeated` benchmarks again in CodSpeed's memory mode, for their peak memory and allocations. To compare a facade's speed with the real library's, use `scripts/benchmark_facades.py`.
 
 ## Compiled modules
 

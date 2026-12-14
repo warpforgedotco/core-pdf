@@ -2,6 +2,7 @@ name: CodSpeed
 
 # Runs tests/benchmarks under CodSpeed's CPU simulation on every pull request and on main, so
 # each pull request shows how it moves core's and the facades' speed against main.
+# One more shard runs a few of them in CodSpeed's memory mode.
 on:
   push:
     branches: [main]
@@ -26,7 +27,9 @@ concurrency:
 
 jobs:
   benchmarks:
-    # Three shards run side by side; CodSpeed joins their results into one report.
+    # The shards run side by side; CodSpeed joins their results into one report. Three count
+    # instructions. The fourth records the peak memory and the allocations of the benchmarks
+    # that read a whole document or repeat a call, where what a call keeps shows.
     name: Benchmarks / ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -36,10 +39,16 @@ jobs:
         include:
           - shard: core, pypdf, llamaindex and x-ray
             select: core or pypdf or llamaindex or xray
+            mode: simulation
           - shard: pdfplumber
             select: pdfplumber
+            mode: simulation
           - shard: pdfminer and unstructured
             select: pdfminer or unstructured
+            mode: simulation
+          - shard: memory
+            select: document or repeated
+            mode: memory
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -61,8 +70,13 @@ jobs:
       - name: Run the benchmarks
         uses: CodSpeedHQ/action@92f529b65998c99845563df24d208b2a60e6dad3 # v5.6.0
         with:
-          mode: simulation
+          mode: ${{ matrix.mode }}
           run: uv run --locked --no-sync pytest tests/benchmarks --codspeed -p no:cacheprovider -k "${{ matrix.select }}"
+        env:
+          # The memory instrument follows the C allocator's calls. CPython serves objects of
+          # up to 512 bytes from arenas of its own, which those calls never see, so the memory
+          # shard sends every allocation to malloc. Empty, the variable changes nothing.
+          PYTHONMALLOC: ${{ matrix.mode == 'memory' && 'malloc' || '' }}
 
       - name: Prune uv cache
         if: always()
