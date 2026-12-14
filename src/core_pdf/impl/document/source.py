@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import contextlib
 import mmap
+import os
+import sys
 from array import array
 from collections.abc import Iterable, Sequence
 from os import PathLike
@@ -22,6 +24,36 @@ from core_pdf.impl.spec.s_07_syntax.types import PdfDict
 lazy from core_pdf_cythonized import object_headers_match, regions_with_markers
 
 XREF_STREAM_MARKERS = (b"#", b"XRef", b"/W", b"/Size")
+
+# On macOS, CPython's mmap.mmap sends the whole disk's pending writes to the device before
+# it maps a file (fcntl F_FULLFSYNC, for a kernel bug in mapping unflushed data: CPython
+# issue 11277). That takes milliseconds whenever the process, or any other, has written
+# anything since the last flush, far more than reading a small file does. A file this small
+# is read there instead; a larger one is still mapped, so that it is not held in memory.
+READ_RATHER_THAN_MAP = sys.platform == "darwin"
+SMALL_SOURCE = 8 * 1024 * 1024
+
+
+def read_small_file(fd: int) -> bytes | None:
+    """The file's bytes where reading it beats mapping it, read without moving its position;
+    None for a file to map, and for one whose size cannot be told."""
+    if not READ_RATHER_THAN_MAP:
+        return None
+    try:
+        size = os.fstat(fd).st_size
+        if not 0 < size <= SMALL_SOURCE:
+            return None
+        chunks = []
+        offset = 0
+        while offset < size:
+            chunk = os.pread(fd, size - offset, offset)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            offset += len(chunk)
+    except OSError:
+        return None
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
 
 
 def is_xref_stream_dictionary(dictionary: PdfDict) -> bool:
@@ -45,6 +77,9 @@ def load_source(source: PdfSource) -> tuple[PdfByteBuffer, BinaryIO | None]:
         # The mapping holds its own reference, so the file need not stay open. Keeping it
         # open leaked a handle from every document that was never closed explicitly.
         with open(source, "rb") as file_handle:
+            small = read_small_file(file_handle.fileno())
+            if small is not None:
+                return small, None
             try:
                 return mmap.mmap(file_handle.fileno(), 0, access=mmap.ACCESS_READ), None
             except (OSError, ValueError) as exc:
@@ -87,7 +122,7 @@ def load_source(source: PdfSource) -> tuple[PdfByteBuffer, BinaryIO | None]:
     return (raw if isinstance(raw, bytes) else bytes(raw)), None
 
 
-def try_mmap_reader(source: object) -> mmap.mmap | None:
+def try_mmap_reader(source: object) -> mmap.mmap | bytes | None:
     fileno = getattr(source, "fileno", None)
     if not callable(fileno):
         return None
@@ -95,6 +130,10 @@ def try_mmap_reader(source: object) -> mmap.mmap | None:
         fd = fileno()
     except OSError, TypeError, ValueError:
         return None
+    if isinstance(fd, int):
+        small = read_small_file(fd)
+        if small is not None:
+            return small
     try:
         return mmap.mmap(fd, 0, access=mmap.ACCESS_READ)
     except ValueError as error:
