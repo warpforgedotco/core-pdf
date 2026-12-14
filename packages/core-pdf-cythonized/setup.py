@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -90,18 +91,36 @@ class BuildExtWithStrictFloats(build_ext):
                 "-Wno-profile-instr-unprofiled",
                 "-Wno-profile-instr-out-of-date",
             ], []
-        # GCC names each .gcda after its object's path: strip the build directory, which an
-        # isolated build makes different every time, so the second build finds the first's.
-        prefix = f"-fprofile-prefix-path={os.path.abspath(self.build_temp)}"
+        # GCC names each .gcda after its object's absolute path (it applies -fprofile-prefix-path
+        # to relative paths only, and setuptools passes absolute ones), and an isolated build
+        # compiles in a new temporary directory each time: compile both builds in one fixed
+        # directory beside the profile, emptied first so no instrumented object is reused.
+        self.build_temp = os.path.join(os.path.dirname(location), "build-temp")
+        shutil.rmtree(self.build_temp, ignore_errors=True)
         if mode == "generate":
-            return [f"-fprofile-generate={location}", prefix], [f"-fprofile-generate={location}"]
-        return [
-            f"-fprofile-use={location}",
-            prefix,
-            # A kernel the training never ran keeps its unprofiled code; -Wmissing-profile
-            # stays on, so a profile the build fails to find shows in a verbose build's log.
-            "-fprofile-partial-training",
-        ], []
+            return [f"-fprofile-generate={location}"], [f"-fprofile-generate={location}"]
+        self.check_gcc_profiles(location)
+        # A kernel the training never ran keeps its unprofiled code.
+        return [f"-fprofile-use={location}", "-fprofile-partial-training"], []
+
+    def check_gcc_profiles(self, location: str) -> None:
+        """Fail unless some .gcda sits where GCC will look for it: a profile GCC cannot find
+        costs only a -Wmissing-profile warning, which a build frontend does not show."""
+        objects = [
+            path
+            for extension in self.extensions
+            for path in self.compiler.object_filenames(
+                extension.sources, output_dir=self.build_temp
+            )
+        ]
+        expected = [
+            os.path.join(location, os.path.splitext(path)[0].lstrip(os.sep) + ".gcda")
+            for path in objects
+        ]
+        if not any(os.path.isfile(path) for path in expected):
+            raise RuntimeError(
+                f"no .gcda in {location} matches this build's objects, such as {expected[0]}"
+            )
 
 
 def extensions() -> list:
