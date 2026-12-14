@@ -20,7 +20,7 @@ from core_pdf import PdfPage
 from core_pdf.impl.base.collector import pauses_collector
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.types import PdfName, PdfReference, PdfString
-from core_pdf.impl.capture.glyphs import GlyphPaint, run_marks, untrack_tuple
+from core_pdf.impl.capture.glyphs import GlyphPaint, untrack_tuple
 from core_pdf.impl.capture.program import CapturedProgram
 from core_pdf.impl.fonts.metrics import FONT_DATA
 from core_pdf.impl.spec.s_07_content.inline_images import (
@@ -127,7 +127,9 @@ class MinerPath(NamedTuple):
 
 
 class PlumberMark(NamedTuple):
-    """What pdfminer.six's graphics and text state hold when a glyph is shown."""
+    """What pdfminer.six's graphics and text state hold when a glyph is shown, or when a
+    run of glyphs is: one mark then stands for the run's glyphs, from glyph_index on, whose
+    char matrices share matrix's linear part and take their (e, f) pairs from origins."""
 
     glyph_index: int
     mcid: int | None
@@ -139,6 +141,7 @@ class PlumberMark(NamedTuple):
     rise: float
     scaling: float
     char_space: float
+    origins: tuple[float, ...] | None = None
 
 
 class PaintedImage(NamedTuple):
@@ -615,8 +618,15 @@ class PlumberTextState(PdfminerTextState):
             return None
         # As show_text marks each glyph: its char matrix is the text matrix at the glyph
         # times the CTM.
-        before, after = self.mark_fields()
-        run_marks(self.plumber_marks, PlumberMark, start, shown[0], shown[1], before, after)
+        placed = shown[1]
+        if placed:
+            before, after = self.mark_fields()
+            matrix = (*shown[0], placed[0], placed[1])
+            self.plumber_marks.append(
+                untrack_tuple(
+                    tuple.__new__(PlumberMark, (start, *before, matrix, *after, tuple(placed)))
+                )
+            )
         return shown
 
     def mark_fields(self) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
@@ -649,7 +659,7 @@ class PlumberTextState(PdfminerTextState):
         append = self.plumber_marks.append
         new_mark = tuple.__new__
         for index, matrix in enumerate(matrices, start):
-            append(untrack_tuple(new_mark(PlumberMark, (index, *before, matrix, *after))))
+            append(untrack_tuple(new_mark(PlumberMark, (index, *before, matrix, *after, None))))
 
     def paint_path(self, state: object, source: PdfPath, kind: str, fill_rule: str) -> None:
         # The paths pdfplumber reports are the ones miner_paint records.

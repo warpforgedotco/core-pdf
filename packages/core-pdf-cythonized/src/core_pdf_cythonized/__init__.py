@@ -28,7 +28,6 @@ lazy from core_pdf_cythonized._chars import (
     pdfminer_chars,
     place_glyphs,
     plumber_char_dicts,
-    run_marks,
     run_matrices,
 )
 lazy from core_pdf_cythonized._composite import (
@@ -115,7 +114,6 @@ __all__ = (
     "pdfminer_chars",
     "place_glyphs",
     "plumber_char_dicts",
-    "run_marks",
     "run_matrices",
     "ObjectWriter",
     "collect_references",

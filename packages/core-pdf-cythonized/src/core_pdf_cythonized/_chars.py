@@ -11,8 +11,6 @@ from cython.cimports.core_pdf_cythonized._glyphs import (
 from cython.cimports.core_pdf_cythonized._pymath import py_max, py_min
 from cython.cimports.cpython.object import PyObject
 
-from core_pdf_cythonized._glyphs import untrack_tuple
-
 DECLINE = cython.declare(object, object())
 ANNOTATION = cython.declare(tuple, ("source", "annotation_appearance"))
 
@@ -156,6 +154,10 @@ def plumber_char_dicts(
     count: cython.Py_ssize_t = len(glyph_items)
     mark: object
     matrix_value: object
+    origins: object
+    own: cython.bint
+    run_offset: cython.Py_ssize_t
+    run_last: cython.Py_ssize_t
     ma: cython.double
     mb: cython.double
     mc: cython.double
@@ -223,8 +225,21 @@ def plumber_char_dicts(
         b = as_double(item(matrix_value, 1))
         c = as_double(item(matrix_value, 2))
         d = as_double(item(matrix_value, 3))
-        e = as_double(item(matrix_value, 4))
-        f = as_double(item(matrix_value, 5))
+        # A run's mark stands for a mark at each of its glyphs, with that glyph's origin;
+        # a glyph outside the run reads the mark of the run's last glyph.
+        origins = field(mark, 10)
+        if origins is None:
+            own = glyph_index == field(mark, 0)
+            e = as_double(item(matrix_value, 4))
+            f = as_double(item(matrix_value, 5))
+        else:
+            run_offset = glyph_index - cython.cast(cython.Py_ssize_t, field(mark, 0))
+            run_last = len(origins) // 2 - 1
+            own = 0 <= run_offset <= run_last
+            if not own:
+                run_offset = run_last
+            e = as_double(item(origins, 2 * run_offset))
+            f = as_double(item(origins, 2 * run_offset + 1))
         font_size = as_double(style.font_size)
         rise = as_double(field(mark, 7))
         scaling = as_double(field(mark, 8))
@@ -235,7 +250,7 @@ def plumber_char_dicts(
             explicit: cython.bint = glyph.cid in getattr(decoder.metrics, "vertical_metrics", {})
             scale = font_size * 0.001
             advance = as_double(item(metric, 0)) * scale * scaling
-            if glyph_index == field(mark, 0):
+            if own:
                 vertical_run = 0.0
             else:
                 vertical_run += as_double(field(mark, 9))
@@ -249,7 +264,7 @@ def plumber_char_dicts(
             right = -disp_x + font_size
             top = disp_y + rise
         else:
-            if glyph_index != field(mark, 0) and baseline is not None:
+            if not own and baseline is not None:
                 base_x = as_double(item(baseline, 0))
                 base_y = as_double(item(baseline, 1))
                 e = base_x - rise * c
@@ -630,30 +645,6 @@ def run_matrices(matrices: dict, start: cython.Py_ssize_t, cursors: list, line_c
     for index in range(len(cursors)):
         x = as_double(cursors[index])
         matrices[start + index] = (a, b, c, d, x * ma + zc + me, x * mb + zd + mf)
-
-
-def run_marks(
-    marks: list,
-    mark_type: type,
-    start: cython.Py_ssize_t,
-    linear: tuple,
-    placed: list,
-    before: tuple,
-    after: tuple,
-):
-    """core_pdf_compat.pdfplumber's marks of a run's glyphs: for each origin (e, f) of
-    placed, a mark_type of the glyph's index from start on, before's fields, the char
-    matrix linear + (e, f) and after's fields, appended untracked as untrack_tuple
-    leaves it."""
-    a = linear[0]
-    b = linear[1]
-    c = linear[2]
-    d = linear[3]
-    new_mark = tuple.__new__
-    index: cython.Py_ssize_t
-    for index in range(len(placed) // 2):
-        matrix = (a, b, c, d, placed[2 * index], placed[2 * index + 1])
-        marks.append(untrack_tuple(new_mark(mark_type, (start + index, *before, matrix, *after))))
 
 
 # A glyph pdfminer_chars leaves to the Python loop, and one that makes no char.
