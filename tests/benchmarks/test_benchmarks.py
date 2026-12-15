@@ -11,17 +11,31 @@ columns, dense tables, images. test_core_render builds a page's display list;
 test_core_rasterize also draws its pixels.
 Reading a file's bytes happens outside the timed call.
 
-Those calls read at most PAGES pages, once, with the garbage collector off, as pytest-codspeed
-turns it off around every measured call. Three more kinds of benchmark measure what that
-leaves out:
+Each facade's main calls read the first PAGES pages of the files in STEADY, each of 15 or 16
+pages: past the first page, most of what a call costs is the pages rather than opening the
+file. A case that reads pages says how many, as the last value of its row, and FILE_PAGES
+says how many each file has. A case on a file of one or two pages reads all of it and says so:
+it measures mostly the open and what a first page costs, the fonts it loads and the caches it
+fills. The saves, the clones and the object reads walk a file's objects, not its pages.
+scripts/check_benchmark_pages.py, run in CI, fails if a case asks for more pages than its
+file has, or if FILE_PAGES is wrong. It also fails unless exactly one simulation shard of the
+workflow selects each benchmark: a shard selects by a facade's name in the test's name.
+
+Those calls are made once, with the garbage collector off, as pytest-codspeed turns it off
+around every measured call. Three more kinds of benchmark measure what that leaves out:
 
 - a *_document benchmark reads every page of a file of 15 or 16 pages, so what one page
-  leaves for the next (a font's caches, the resolver's objects) is in the measurement;
+  leaves for the next (a font's caches, the resolver's objects) is in the measurement.
+  llama_index's, unstructured's and x-ray's calls take no page limit, so on those files
+  they are *_document benchmarks too;
 - a *_collector benchmark makes one of the calls above with the collector on, as a
-  caller's process has it, on the calls that allocate the most;
+  caller's process has it: a save or a clone, which allocate the most, or PAGES pages of
+  text, which leave the collector a page's objects to traverse five times over;
 - a *_repeated benchmark makes a call REPEATS times with the collector on, so what a call
   leaves behind for the next is in the time, and in the peak memory the memory shard of
   the workflow records.
+
+A benchmark's id is its history on CodSpeed: renaming one starts it again without a baseline.
 """
 
 import asyncio
@@ -59,8 +73,37 @@ FILES = {
     # Mostly embedded images.
     "embedded-images": "unstructured/example-docs/pdf/embedded-images.pdf",
 }
+# The pages each file has. scripts/check_benchmark_pages.py compares them with the files.
+FILE_PAGES = {
+    "pr-138": 2,
+    "federal-register": 15,
+    "issue-598": 1,
+    "issue-982": 8,
+    "issue-914-xmp": 1,
+    "fontsampler": 1,
+    "rect-ordering": 1,
+    "whitespace-redactions": 1,
+    "da-1p": 1,
+    "korean-tables": 1,
+    "layout-parser": 16,
+    "nics": 1,
+    "warn-report": 16,
+    "embedded-images": 1,
+}
+# The files every facade reads PAGES pages of: running text in columns, small-print tables
+# that change the graphics state around each string, and a paper with many fonts and figures.
+STEADY = ("federal-register", "warn-report", "layout-parser")
 PAGES = 5
 REPEATS = 3
+
+
+def paged(names: str, *rows: tuple[Any, ...]) -> pytest.MarkDecorator:
+    """Parametrize over rows whose last value is the pages the case reads.
+
+    The ids leave the page count out, so a case keeps its id, and its history, whatever
+    it reads: ("federal-register", "chars", PAGES) is [federal-register-chars].
+    """
+    return pytest.mark.parametrize(f"{names},pages", rows, ids=["-".join(row[:-1]) for row in rows])
 
 
 def data(name: str) -> bytes:
@@ -140,29 +183,33 @@ def test_core_incremental(benchmark: Any, name: str) -> None:
     benchmark(run)
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "federal-register",
-        "korean-tables",
-        "layout-parser",
-        "nics",
-        "warn-report",
-        "embedded-images",
-    ],
-)
-def test_core_extract(benchmark: Any, name: str) -> None:
+def core_extract(name: str, pages: int) -> Callable[[], None]:
     from core_pdf import PdfDocument  # noqa: PLC0415
 
     source = data(name)
 
     def run() -> None:
         with PdfDocument.open(source) as document:
-            document.extract(pages=range(1, min(PAGES, len(document.pages)) + 1))
+            document.extract(pages=range(1, pages + 1))
 
-    benchmark(run)
+    return run
 
 
+# The files of one page are each picked for what that page holds, and measure the open too.
+@paged(
+    "name",
+    ("federal-register", PAGES),
+    ("korean-tables", 1),
+    ("layout-parser", PAGES),
+    ("nics", 1),
+    ("warn-report", PAGES),
+    ("embedded-images", 1),
+)
+def test_core_extract(benchmark: Any, name: str, pages: int) -> None:
+    benchmark(core_extract(name, pages))
+
+
+# A display list, and below its pixels, of a file's first page alone.
 @pytest.mark.parametrize("name", ["pr-138", "nics", "layout-parser"])
 def test_core_render(benchmark: Any, name: str) -> None:
     from core_pdf import PdfDocument  # noqa: PLC0415
@@ -189,11 +236,11 @@ def test_core_rasterize(benchmark: Any, name: str) -> None:
     benchmark(run)
 
 
-def pypdf_text(source: bytes, options: dict[str, Any]) -> None:
+def pypdf_text(source: bytes, pages: int, options: dict[str, Any]) -> None:
     from core_pdf_compat import pypdf  # noqa: PLC0415
 
     reader = pypdf.PdfReader(io.BytesIO(source))
-    for page in reader.pages[:PAGES]:
+    for page in reader.pages[:pages]:
         page.extract_text(**options)
 
 
@@ -240,42 +287,63 @@ def pypdf_reads(source: bytes) -> None:
             value.get_data()
 
 
-PYPDF: dict[str, tuple[Callable[[bytes], None], tuple[str, ...]]] = {
-    "text": (lambda source: pypdf_text(source, {}), ("pr-138", "federal-register")),
-    "layout": (
-        lambda source: pypdf_text(source, {"extraction_mode": "layout"}),
-        ("pr-138", "federal-register"),
-    ),
-    "incremental": (pypdf_write(pypdf_incremental), ("issue-914-xmp", "issue-982")),
-    "clone": (pypdf_write(pypdf_clone), ("pr-138", "issue-598")),
-    "append": (pypdf_write(pypdf_append), ("pr-138", "fontsampler")),
-    "reads": (pypdf_reads, ("pr-138", "issue-598")),
+PYPDF_TEXT: dict[str, dict[str, Any]] = {"text": {}, "layout": {"extraction_mode": "layout"}}
+# These walk a file's objects, not its pages.
+PYPDF_OBJECTS: dict[str, Callable[[bytes], None]] = {
+    "incremental": pypdf_write(pypdf_incremental),
+    "clone": pypdf_write(pypdf_clone),
+    "append": pypdf_write(pypdf_append),
+    "reads": pypdf_reads,
 }
 
 
-@pytest.mark.parametrize(
-    ("operation", "name"),
-    [(operation, name) for operation, (_, names) in PYPDF.items() for name in names],
+# pr-138 has two pages, so its text is mostly the open and the fonts. warn-report's layout
+# text takes three times its plain text, so layout mode leaves that file out. The other
+# operations take None for the pages: they walk the file's objects.
+@paged(
+    "operation,name",
+    ("text", "pr-138", 2),
+    ("text", "federal-register", PAGES),
+    ("text", "warn-report", PAGES),
+    ("text", "layout-parser", PAGES),
+    ("layout", "pr-138", 2),
+    ("layout", "federal-register", PAGES),
+    ("layout", "layout-parser", PAGES),
+    ("incremental", "issue-914-xmp", None),
+    ("incremental", "issue-982", None),
+    ("clone", "pr-138", None),
+    ("clone", "issue-598", None),
+    ("append", "pr-138", None),
+    ("append", "fontsampler", None),
+    ("reads", "pr-138", None),
+    ("reads", "issue-598", None),
 )
-def test_pypdf(benchmark: Any, operation: str, name: str) -> None:
-    run, _ = PYPDF[operation]
+def test_pypdf(benchmark: Any, operation: str, name: str, pages: int | None) -> None:
     source = data(name)
-    benchmark(run, source)
+    if pages is None:
+        benchmark(PYPDF_OBJECTS[operation], source)
+    else:
+        benchmark(pypdf_text, source, pages, PYPDF_TEXT[operation])
 
 
-# warn-report changes the colour or the graphics state around each string it shows.
-@pytest.mark.parametrize(
-    "name", ["rect-ordering", "whitespace-redactions", "pr-138", "da-1p", "warn-report"]
-)
-def test_pdfminer_extract_text(benchmark: Any, name: str) -> None:
+def pdfminer_text(name: str, pages: int) -> Callable[[], object]:
+    """pages: pdfminer's maxpages, where 0 is every page."""
     import core_pdf_compat.pdfminer as high_level  # noqa: PLC0415
 
     path = path_of(name)
-    benchmark(lambda: high_level.extract_text(path, maxpages=PAGES))
+    return lambda: high_level.extract_text(path, maxpages=pages)
 
 
-@pytest.mark.parametrize("name", ["rect-ordering", "pr-138"])
-def test_pdfminer_extract_pages(benchmark: Any, name: str) -> None:
+# da-1p, of one page, has stale xref offsets: its time is the scan of the whole file that
+# opens it. warn-report changes the colour or the graphics state around each string it shows.
+@paged("name", ("da-1p", 1), ("warn-report", PAGES), ("layout-parser", PAGES))
+def test_pdfminer_extract_text(benchmark: Any, name: str, pages: int) -> None:
+    benchmark(pdfminer_text(name, pages))
+
+
+# The layout tree of running text in columns, walked for the text of every item.
+@paged("name", ("federal-register", PAGES))
+def test_pdfminer_extract_pages(benchmark: Any, name: str, pages: int) -> None:
     import core_pdf_compat.pdfminer as high_level  # noqa: PLC0415
 
     def walk(item: Any) -> None:
@@ -288,7 +356,7 @@ def test_pdfminer_extract_pages(benchmark: Any, name: str) -> None:
     path = path_of(name)
 
     def run() -> None:
-        for page in high_level.extract_pages(path, maxpages=PAGES):
+        for page in high_level.extract_pages(path, maxpages=pages):
             walk(page)
 
     benchmark(run)
@@ -303,67 +371,8 @@ PLUMBER_CHECKS: dict[str, Callable[[Any], object]] = {
 }
 
 
-# Every check on one file; on the larger file only chars, as each check parses the pages first.
-@pytest.mark.parametrize(
-    ("name", "check"),
-    [
-        *(("pr-138", check) for check in PLUMBER_CHECKS),
-        ("federal-register", "chars"),
-        ("nics", "tables"),
-    ],
-)
-def test_pdfplumber(benchmark: Any, check: str, name: str) -> None:
-    from core_pdf_compat import pdfplumber  # noqa: PLC0415
-
-    path = path_of(name)
-    measure = PLUMBER_CHECKS[check]
-
-    def run() -> None:
-        with pdfplumber.open(path) as pdf:
-            for page in pdf.pages[:PAGES]:
-                measure(page)
-
-    benchmark(run)
-
-
-@pytest.mark.parametrize("name", ["pr-138"])
-def test_unstructured_partition_fast(benchmark: Any, name: str) -> None:
-    from core_pdf_compat.unstructured import partition_pdf  # noqa: PLC0415
-
-    path = path_of(name)
-    benchmark(lambda: [element.text for element in partition_pdf(path, strategy="fast")])
-
-
-@pytest.mark.parametrize("name", ["pr-138", "federal-register"])
-def test_llamaindex_pages(benchmark: Any, name: str) -> None:
-    from core_pdf_compat.llamaindex import PDFReader  # noqa: PLC0415
-
-    path = Path(path_of(name))
-    benchmark(lambda: PDFReader().load_data(path))
-
-
-@pytest.mark.parametrize("name", ["rect-ordering", "whitespace-redactions"])
-def test_xray_inspect(benchmark: Any, name: str) -> None:
-    from core_pdf_compat import xray  # noqa: PLC0415
-
-    source = data(name)
-
-    benchmark(lambda: asyncio.run(xray.inspect(source)))
-
-
-def core_rewrite(name: str) -> Callable[[], None]:
-    from core_pdf import EditableDocument, PdfDocument  # noqa: PLC0415
-
-    source = data(name)
-
-    def run() -> None:
-        with PdfDocument.open(source) as document:
-            edited(EditableDocument(document)).save()
-
-    return run
-
-
 def pdfplumber_pages(name: str, check: str, pages: int | None) -> Callable[[], None]:
+    """pages: None is every page."""
     from core_pdf_compat import pdfplumber  # noqa: PLC0415
 
     path = path_of(name)
@@ -377,12 +386,48 @@ def pdfplumber_pages(name: str, check: str, pages: int | None) -> Callable[[], N
     return run
 
 
-def pdfminer_text(name: str, pages: int) -> Callable[[], object]:
-    """pages: pdfminer's maxpages, where 0 is every page."""
-    import core_pdf_compat.pdfminer as high_level  # noqa: PLC0415
+# Each check parses the pages first, so the checks are spread over the files rather than
+# all made on each: the words and the layout text of running text, the text of a paper,
+# the tables of pages of them. pr-138, of two pages, is mostly the open and the fonts, and
+# nics is one page holding one dense table.
+@paged(
+    "name,check",
+    ("pr-138", "chars", 2),
+    ("federal-register", "chars", PAGES),
+    ("federal-register", "words", PAGES),
+    ("federal-register", "layout", PAGES),
+    ("layout-parser", "text", PAGES),
+    ("warn-report", "tables", PAGES),
+    ("nics", "tables", 1),
+)
+def test_pdfplumber(benchmark: Any, check: str, name: str, pages: int) -> None:
+    benchmark(pdfplumber_pages(name, check, pages))
 
-    path = path_of(name)
-    return lambda: high_level.extract_text(path, maxpages=pages)
+
+def xray_inspect(name: str) -> Callable[[], object]:
+    from core_pdf_compat import xray  # noqa: PLC0415
+
+    source = data(name)
+    return lambda: asyncio.run(xray.inspect(source))
+
+
+# inspect takes no page limit. Each of these files is one page with redaction rectangles
+# over text, so they measure the open and the checks a rectangle sets off.
+@pytest.mark.parametrize("name", ["rect-ordering", "whitespace-redactions"])
+def test_xray_inspect(benchmark: Any, name: str) -> None:
+    benchmark(xray_inspect(name))
+
+
+def core_rewrite(name: str) -> Callable[[], None]:
+    from core_pdf import EditableDocument, PdfDocument  # noqa: PLC0415
+
+    source = data(name)
+
+    def run() -> None:
+        with PdfDocument.open(source) as document:
+            edited(EditableDocument(document)).save()
+
+    return run
 
 
 def pypdf_document_text(name: str) -> Callable[[], None]:
@@ -398,7 +443,7 @@ def pypdf_document_text(name: str) -> Callable[[], None]:
 
 
 def pypdf_operation(operation: str, name: str) -> Callable[[], None]:
-    run, _ = PYPDF[operation]
+    run = PYPDF_OBJECTS[operation]
     source = data(name)
     return lambda: run(source)
 
@@ -431,9 +476,43 @@ def test_pdfplumber_document(benchmark: Any, check: str, name: str) -> None:
     benchmark(pdfplumber_pages(name, check, None))
 
 
+# PDFReader.load_data reads every page, through the pypdf facade.
+@pytest.mark.parametrize("name", ["federal-register", "layout-parser"])
+def test_llamaindex_document(benchmark: Any, name: str) -> None:
+    from core_pdf_compat.llamaindex import PDFReader  # noqa: PLC0415
+
+    path = Path(path_of(name))
+    benchmark(lambda: PDFReader().load_data(path))
+
+
+# partition_pdf reads every page. The one file: this is the slowest call here, and the other
+# two files take a fifth to a half longer still.
+@pytest.mark.parametrize("name", ["layout-parser"])
+def test_unstructured_document(benchmark: Any, name: str) -> None:
+    from core_pdf_compat.unstructured import partition_pdf  # noqa: PLC0415
+
+    path = path_of(name)
+    benchmark(lambda: [element.text for element in partition_pdf(path, strategy="fast")])
+
+
+# inspect reads every page. federal-register draws few rectangles, so its pages cost little;
+# layout-parser's figures draw more. warn-report's ruled tables take about eight times as
+# long as layout-parser, so it is left out.
+@pytest.mark.parametrize("name", ["federal-register", "layout-parser"])
+def test_xray_document(benchmark: Any, name: str) -> None:
+    benchmark(xray_inspect(name))
+
+
 @pytest.mark.parametrize("name", ["issue-598"])
 def test_core_collector(benchmark: Any, name: str) -> None:
     benchmark(collecting(core_rewrite(name)))
+
+
+# Each collector case that reads pages, here and below, has a twin above that reads the same
+# pages with the collector off: the difference between the two is what the collector costs.
+@paged("name", ("federal-register", PAGES))
+def test_core_extract_collector(benchmark: Any, name: str, pages: int) -> None:
+    benchmark(collecting(core_extract(name, pages)))
 
 
 @pytest.mark.parametrize(("operation", "name"), [("clone", "issue-598"), ("reads", "issue-598")])
@@ -441,15 +520,14 @@ def test_pypdf_collector(benchmark: Any, operation: str, name: str) -> None:
     benchmark(collecting(pypdf_operation(operation, name)))
 
 
-# da-1p opens by a scan of the whole file, which allocates an entry for every object.
-@pytest.mark.parametrize("name", ["da-1p"])
-def test_pdfminer_collector(benchmark: Any, name: str) -> None:
-    benchmark(collecting(pdfminer_text(name, PAGES)))
+@paged("name", ("layout-parser", PAGES))
+def test_pdfminer_collector(benchmark: Any, name: str, pages: int) -> None:
+    benchmark(collecting(pdfminer_text(name, pages)))
 
 
-@pytest.mark.parametrize(("name", "check"), [("federal-register", "chars"), ("nics", "tables")])
-def test_pdfplumber_collector(benchmark: Any, check: str, name: str) -> None:
-    benchmark(collecting(pdfplumber_pages(name, check, PAGES)))
+@paged("name,check", ("federal-register", "chars", PAGES))
+def test_pdfplumber_collector(benchmark: Any, check: str, name: str, pages: int) -> None:
+    benchmark(collecting(pdfplumber_pages(name, check, pages)))
 
 
 @pytest.mark.parametrize(("operation", "name"), [("clone", "issue-598")])
@@ -457,6 +535,6 @@ def test_pypdf_repeated(benchmark: Any, operation: str, name: str) -> None:
     benchmark(collecting(repeated(pypdf_operation(operation, name))))
 
 
-@pytest.mark.parametrize(("name", "check"), [("nics", "chars")])
-def test_pdfplumber_repeated(benchmark: Any, check: str, name: str) -> None:
-    benchmark(collecting(repeated(pdfplumber_pages(name, check, PAGES))))
+@paged("name,check", ("federal-register", "chars", PAGES))
+def test_pdfplumber_repeated(benchmark: Any, check: str, name: str, pages: int) -> None:
+    benchmark(collecting(repeated(pdfplumber_pages(name, check, pages))))

@@ -28,8 +28,10 @@ concurrency:
 jobs:
   benchmarks:
     # The shards run side by side; CodSpeed joins their results into one report. Three count
-    # instructions. The fourth records the peak memory and the allocations of the benchmarks
-    # that read a whole document or repeat a call, where what a call keeps shows.
+    # instructions, and each benchmark's name holds exactly one of their seven words, so each
+    # runs in one of them. The fourth records the peak memory and the allocations of the
+    # benchmarks that read a whole document or repeat a call, where what a call keeps shows;
+    # it leaves unstructured's out, the slowest of them, to take about as long as the others.
     name: Benchmarks / ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -37,17 +39,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: core, pypdf, llamaindex and x-ray
-            select: core or pypdf or llamaindex or xray
+          - shard: core, llamaindex and x-ray
+            select: core or llamaindex or xray
             mode: simulation
-          - shard: pdfplumber
-            select: pdfplumber
+          - shard: pypdf and pdfplumber
+            select: pypdf or pdfplumber
             mode: simulation
           - shard: pdfminer and unstructured
             select: pdfminer or unstructured
             mode: simulation
           - shard: memory
-            select: document or repeated
+            select: (document or repeated) and not unstructured
             mode: memory
     steps:
       - name: Check out repository

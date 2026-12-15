@@ -399,6 +399,9 @@ jobs:
         run: |
           uv run --locked --all-packages --group test --with "pdfminer.six==20260107" python scripts/check_pdfminer_output.py
           uv run --locked --all-packages --group test --with "pdfplumber==0.11.10" python scripts/check_pdfplumber_output.py
+          # Here because this shard has every upstream checkout, and the benchmarks' files
+          # are in four of them.
+          uv run --locked --all-packages --group test python scripts/check_benchmark_pages.py
 
       # unstructured, llama_index and x-ray each have a shard: in one job they took about 16 min,
       # the longest of the run.
