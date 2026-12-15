@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from core_pdf.impl.base.exceptions import PdfParseError
@@ -61,21 +62,79 @@ def normalized_base_font_name(base_font_name: str | None) -> str | None:
     return recover_strip_subset_tag(base_font_name)
 
 
+# TeX's T1 (Cork) encoding from code 13, where it is neither ASCII nor Latin-1. The compound
+# word mark, 23, and the per mille part, 24, have no text of their own.
+T1_CODE_NAMES: dict[int, str] = {
+    **{
+        13 + index: f"uni{ord(character):04X}"
+        for index, character in enumerate(
+            "\u201a\u2039\u203a\u201c\u201d\u201e\u00ab\u00bb\u2013\u2014"
+        )
+    },
+    25: "dotlessi",
+    26: "uni0237",
+    27: "ff",
+    28: "fi",
+    29: "fl",
+    30: "ffi",
+    31: "ffl",
+    127: "hyphen",
+    **{
+        128 + index: f"uni{ord(character):04X}"
+        for index, character in enumerate(
+            "ĂĄĆČĎĚĘĞĹĽŁŃŇŊŐŔŘŚŠŞŤŢŰŮŸŹŽŻĲİđ§ăąćčďěęğĺľłńňŋőŕřśšşťţűůÿźžżĳ¡¿£"
+        )
+    },
+    215: "OE",
+    223: "uni00530053",
+    247: "oe",
+    255: "germandbls",
+}
+
+
+def is_t1_encoded(codes: Collection[int]) -> bool:
+    """Whether a TeX font's codes can only be T1's. The 7-bit encodings have no accented
+    letters, Latin-1 has nothing from 16 to 31, and LY1, which has both, has its ligatures
+    below 13, where T1 has accents a text does not use on their own."""
+    return (
+        any(code >= 192 for code in codes)
+        and any(16 <= code < 32 for code in codes)
+        and not any(code < 13 for code in codes)
+    )
+
+
+def is_ts1_bullet(codes: Collection[int]) -> bool:
+    """Whether 136 is the bullet of TS1, the symbols LaTeX sets beside T1: its font has no
+    letters, where one with T1's 136, Lacute, has others."""
+    return 136 in codes and not any(
+        65 <= code <= 90 or 97 <= code <= 122 or code >= 192 for code in codes
+    )
+
+
 def type3_text_names(differences: dict[int, str]) -> dict[int, str]:
     """A Type 3 font's differences with the names that stand for a character code replaced by
     a name of that character, for its text only: CharProcs is keyed by the real names.
 
     dvips, pdfTeX and others name a bitmap font's glyphs by their codes, a65 for A. The names
-    a1 to a206 are also ITC Zapf Dingbats', but a Type 3 font is not that font. A code that is
-    no Latin-1 character (TeX has ligatures below 32) says nothing about its text."""
-    names = {}
-    for code, name in differences.items():
-        number = name[1:]
-        if name[:1] == "a" and number.isascii() and number.isdecimal() and len(number) <= 3:
-            value = int(number)
-            printable = 32 <= value < 127 or 160 <= value < 256
-            name = f"uni{value:04X}" if printable else ".notdef"
-        names[code] = name
+    a1 to a206 are also ITC Zapf Dingbats', but a Type 3 font is not that font. The codes are
+    T1's where they show it, else Latin-1's, where others say nothing about their text."""
+    numbers = {
+        code: int(name[1:])
+        for code, name in differences.items()
+        if name[:1] == "a" and len(name) <= 4 and name[1:].isascii() and name[1:].isdecimal()
+    }
+    if not numbers:
+        return differences
+    if is_t1_encoded(numbers.values()):
+        tex = T1_CODE_NAMES
+    elif is_ts1_bullet(numbers.values()):
+        tex = {136: "bullet"}
+    else:
+        tex = {}
+    names = dict(differences)
+    for code, number in numbers.items():
+        printable = 32 <= number < 127 or 160 <= number < 256
+        names[code] = tex.get(number) or (f"uni{number:04X}" if printable else ".notdef")
     return names
 
 
