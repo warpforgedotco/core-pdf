@@ -32,6 +32,7 @@ lazy from core_pdf_cythonized import (
     untrack_tuple,
 )
 lazy from core_pdf_cythonized._chars import (
+    direct_run_fits,
     ligature_overrides,
     no_char,
     pdfminer_chars,
@@ -41,6 +42,7 @@ lazy from core_pdf_cythonized._chars import (
 )
 
 __all__ = [
+    "direct_run_fits",
     "ligature_overrides",
     "no_char",
     "pdfminer_chars",

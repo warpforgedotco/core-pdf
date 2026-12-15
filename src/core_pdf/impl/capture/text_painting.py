@@ -7,6 +7,7 @@ Each function takes the state as self; TextState lists them as its methods.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from math import hypot
 from typing import TYPE_CHECKING
 
@@ -315,6 +316,7 @@ def show_glyph_run(
     decoder: FontService,
     *,
     glyph_paint: GlyphPaint | None = None,
+    sink: Callable[..., bool] | None = None,
 ) -> tuple[tuple[float, float, float, float], list[float]] | None:
     """Show each horizontal glyph as show_text would show it alone, in one call.
 
@@ -325,6 +327,11 @@ def show_glyph_run(
     origin under it, or None, having shown nothing, when the capture records runs or
     the glyphs need show_text one at a time: vertical text, an ActualText span, a
     glyph whose text splits, texts other than those.
+
+    With sink, a run that would be captured is first offered to
+    sink(glyphs, texts, style, seqno, linear, origins): when it returns true it has
+    taken the run, and no GlyphObservation is made of it; the sequence and cluster counts
+    move as if each glyph had been captured. (Prototype: perf/direct-char-capture.)
     """
     font_decoder: FontDecoder = decoder  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     options = self.options
@@ -367,37 +374,42 @@ def show_glyph_run(
         style = self.new_layout_style(layout, A, B, C, D)
     graphics = self.graphics
     seqno = self.sequence
-    count = capture_glyph_run(
-        "".join(texts),
-        glyphs,
-        font_decoder,
-        (A, B, C, D),
-        combined,
-        visibility,
-        layout.font_size,
-        layout.font_scale,
-        layout.ascent,
-        layout.descent,
-        layout.advance_scale,
-        graphics.char_space,
-        graphics.word_space,
-        graphics.horizontal_scale,
-        layout.rise,
-        style,
-        self.clip_bbox,
-        self.page_clip,
-        graphics.current_font,
-        seqno,
-        self.glyph_cluster_count,
-        options,
-        layout.width_source,
-        self.glyphs,
-    )
+    linear = (A, B, C, D)
+    count: int | None
+    if sink is not None and sink(glyphs, texts, style, seqno, linear, combined):
+        count = len(glyphs)
+    else:
+        count = capture_glyph_run(
+            "".join(texts),
+            glyphs,
+            font_decoder,
+            linear,
+            combined,
+            visibility,
+            layout.font_size,
+            layout.font_scale,
+            layout.ascent,
+            layout.descent,
+            layout.advance_scale,
+            graphics.char_space,
+            graphics.word_space,
+            graphics.horizontal_scale,
+            layout.rise,
+            style,
+            self.clip_bbox,
+            self.page_clip,
+            graphics.current_font,
+            seqno,
+            self.glyph_cluster_count,
+            options,
+            layout.width_source,
+            self.glyphs,
+        )
     if count is None:
         return None
     self.glyph_cluster_count += count
     self.sequence = seqno + len(glyphs)
-    return (A, B, C, D), combined
+    return linear, combined
 
 
 def show_text(

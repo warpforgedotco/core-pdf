@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import builtins
 import math
+import os
 import re
 import struct
 import warnings
@@ -108,6 +109,11 @@ class LatestCapture:
             previous.drop_capture()
 
 
+# Prototype switch (perf/direct-char-capture): CORE_PDF_PLUMBER_DIRECT=0 captures every
+# glyph as before.
+DIRECT_CHARS = os.environ.get("CORE_PDF_PLUMBER_DIRECT", "1") != "0"
+
+
 class EnginePageAdapter:
     def __init__(
         self,
@@ -123,6 +129,9 @@ class EnginePageAdapter:
         self._painted_paths: tuple[Any, ...] = ()
         self._text_marks: tuple[Any, ...] = ()
         self._painted_images: tuple[Any, ...] = ()
+        # The runs of glyphs a capture made for the chars alone kept as placed; None when
+        # the held capture observed every glyph.
+        self._direct_runs: list[tuple[Any, ...]] | None = None
         width: int | float = page.width
         height: int | float = page.height
         media_left: int | float = 0
@@ -215,10 +224,13 @@ class EnginePageAdapter:
             rotation=int(page.rotation),
         )
 
-    def char_objects(self, doctop: float) -> list[ObjectDict]:
+    def char_objects(self, doctop: float, *, direct: bool = False) -> list[ObjectDict]:
         # pdfplumber's char objects, as process_object makes them from pdfminer.six's LTChar.
-        from ..pdfminer._capture import pdfminer_validate_page_resources
+        # direct: nothing else will read this page's glyphs, so its runs may be kept as
+        # placed rather than observed glyph by glyph.
+        from ..pdfminer._capture import PdfminerGlyphProbe, pdfminer_validate_page_resources
         from ..pdfminer._fonts import (
+            _ligature_plan,
             pdfminer_descent,
             pdfminer_embedded_cmap_is_unusable,
             pdfminer_glyph_text,
@@ -227,7 +239,7 @@ class EnginePageAdapter:
         )
 
         pdfminer_validate_page_resources(self.page)
-        projected_glyphs: tuple[Any, ...] = self.pdfminer_program().glyphs
+        projected_glyphs: tuple[Any, ...] = self.capture(direct=direct and DIRECT_CHARS).glyphs
         ligatures, skipped_ligature_parts = pdfminer_ligature_overrides(projected_glyphs)
 
         resolver = self.page.document.resolver
@@ -258,6 +270,9 @@ class EnginePageAdapter:
             info.page_height,
             doctop,
             self.unicode_norm == "NFC",
+            self._direct_runs,
+            _ligature_plan,
+            PdfminerGlyphProbe._make,
         )
 
     def page_program(self) -> Any:
@@ -269,30 +284,49 @@ class EnginePageAdapter:
 
     def pdfminer_program(self) -> CapturedProgram:
         # Characters and the pdfminer layout both read pdfminer's own text walk of the page.
-        program = self._pdfminer_program
-        if program is None:
-            from ._capture import plumber_page_capture
+        return self.capture(direct=False)
 
-            program, self._painted_paths, self._text_marks, self._painted_images = (
-                plumber_page_capture(self.page)
-            )
+    def capture(self, *, direct: bool) -> CapturedProgram:
+        """The page's capture. direct allows one made for the chars alone, whose program
+        lacks the glyphs of the runs kept as placed; without it, such a capture is made
+        again with every glyph observed."""
+        program = self._pdfminer_program
+        if program is None or (self._direct_runs is not None and not direct):
+            from ._capture import plumber_page_capture, plumber_page_chars_capture
+
+            if direct:
+                (
+                    program,
+                    self._painted_paths,
+                    self._text_marks,
+                    self._painted_images,
+                    self._direct_runs,
+                ) = plumber_page_chars_capture(self.page)
+            else:
+                program, self._painted_paths, self._text_marks, self._painted_images = (
+                    plumber_page_capture(self.page)
+                )
+                self._direct_runs = None
             self._pdfminer_program = program
             if self.latest_capture is not None:
                 self.latest_capture.hold(self)
         return program
 
     def painted_paths(self) -> tuple[Any, ...]:
-        self.pdfminer_program()
+        if self._pdfminer_program is None:
+            self.pdfminer_program()
         return self._painted_paths
 
     def painted_images(self) -> tuple[Any, ...]:
-        self.pdfminer_program()
+        if self._pdfminer_program is None:
+            self.pdfminer_program()
         return self._painted_images
 
     def drop_capture(self) -> None:
         # What plumber_page_capture returned goes together: pdfminer_program walks the page
         # again for all of it.
         self._pdfminer_program = None
+        self._direct_runs = None
         self._painted_paths = self._text_marks = self._painted_images = ()
 
     def flush_program(self) -> None:
@@ -629,7 +663,9 @@ class Page(Container):
     @pauses_collector
     def _parse_objects(self) -> dict[str, list[ObjectDict]]:
         objects: dict[str, list[ObjectDict]] = {
-            "char": self._adapter.char_objects(self.initial_doctop)
+            "char": self._adapter.char_objects(
+                self.initial_doctop, direct=self.pdf.laparams is None
+            )
         }
         for path_object in _path_objects(self._adapter, self.initial_doctop):
             objects.setdefault(path_object["object_type"], []).append(path_object)

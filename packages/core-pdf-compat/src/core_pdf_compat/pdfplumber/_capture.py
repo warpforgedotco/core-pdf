@@ -13,14 +13,20 @@ The rules follow pdfminer.six's ``PDFPageInterpreter`` (pdfminer/pdfinterp.py), 
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+import os
+from collections.abc import Callable, Iterable
 from typing import Any, NamedTuple, cast
 
 from core_pdf import PdfPage
 from core_pdf.impl.base.collector import pauses_collector
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.types import PdfName, PdfReference, PdfString
-from core_pdf.impl.capture.glyphs import GlyphPaint, untrack_tuple
+from core_pdf.impl.capture.glyphs import (
+    DECODED_GLYPH_LAYOUT,
+    GlyphPaint,
+    direct_run_fits,
+    untrack_tuple,
+)
 from core_pdf.impl.capture.program import CapturedProgram
 from core_pdf.impl.fonts.metrics import FONT_DATA
 from core_pdf.impl.spec.s_07_content.inline_images import (
@@ -48,6 +54,11 @@ PREDEFINED_COLOR_SPACES = {
     "Indexed": 1,
     "Pattern": 1,
 }
+
+
+# Prototype test switch (perf/direct-char-capture): CORE_PDF_PLUMBER_DIRECT=mix keeps only
+# every other run as placed, so one page mixes both kinds of run.
+DIRECT_MIX = os.environ.get("CORE_PDF_PLUMBER_DIRECT") == "mix"
 
 
 class PlumberContentLexer(PdfminerContentLexer):
@@ -266,6 +277,20 @@ class PlumberTextState(PdfminerTextState):
         # The lexer of each content stream being read, innermost last.
         self.stream_lexers: list[object] = []
         self.in_type3_glyph = 0
+        # Prototype (perf/direct-char-capture). With direct_chars, a run show_glyph_run
+        # would capture is kept as placed in direct_runs, with its mark's fields, and no
+        # GlyphObservation is made of its glyphs: plumber_char_dicts writes its chars from
+        # the decoded glyphs. self.glyphs then holds only the glyphs shown another way,
+        # and the marks index those.
+        self.direct_chars = False
+        self.direct_mix = DIRECT_MIX
+        self.direct_mixed = 0
+        self.direct_runs: list[tuple[Any, ...]] = []
+        self.direct_taken = False
+        self.direct_style: Any = None
+        self.direct_style_fits = False
+        # How many runs and glyphs went each way, for the prototype's report.
+        self.direct_counts = [0, 0, 0, 0]
         # pdfminer.six's F paints nothing and keeps the path, unlike f.
         self.default_handlers["F"] = self.op_F
 
@@ -611,11 +636,29 @@ class PlumberTextState(PdfminerTextState):
         decoder: Any,
         *,
         glyph_paint: GlyphPaint | None = None,
+        sink: Callable[..., bool] | None = None,
     ) -> tuple[tuple[float, float, float, float], list[float]] | None:
         start = len(self.glyphs)
-        shown = super().show_glyph_run(glyphs, texts, origins, decoder, glyph_paint=glyph_paint)
-        if shown is None:
-            return None
+        if self.direct_chars and sink is None:
+            self.direct_taken = False
+            shown = super().show_glyph_run(
+                glyphs, texts, origins, decoder, glyph_paint=glyph_paint, sink=self.direct_sink
+            )
+            if shown is None:
+                return None
+            counts = self.direct_counts
+            if self.direct_taken:
+                counts[0] += 1
+                counts[1] += len(glyphs)
+                return shown
+            counts[2] += 1
+            counts[3] += len(glyphs)
+        else:
+            shown = super().show_glyph_run(
+                glyphs, texts, origins, decoder, glyph_paint=glyph_paint, sink=sink
+            )
+            if shown is None:
+                return None
         # As show_text marks each glyph: its char matrix is the text matrix at the glyph
         # times the CTM.
         placed = shown[1]
@@ -628,6 +671,82 @@ class PlumberTextState(PdfminerTextState):
                 )
             )
         return shown
+
+    def direct_sink(
+        self,
+        glyphs: tuple[Any, ...],
+        texts: list[str],
+        style: Any,
+        seqno: int,
+        linear: tuple[float, float, float, float],
+        placed: list[float],
+    ) -> bool:
+        """Keep a run show_glyph_run is about to capture as placed, if its chars can be
+        written from that: not a run of an annotation's appearance, whose glyphs make no
+        chars, nor one capture_glyph_run could decline."""
+        if style is not self.direct_style:
+            self.direct_style = style
+            self.direct_style_fits = ("source", "annotation_appearance") not in style.provenance
+        if self.direct_mix:
+            # Prototype test switch: leave every other run to the capture.
+            self.direct_mixed += 1
+            if self.direct_mixed % 2:
+                return False
+        if (
+            not self.direct_style_fits
+            or not placed
+            or not direct_run_fits(glyphs, texts, DECODED_GLYPH_LAYOUT.cls)
+        ):
+            return False
+        before, after = self.mark_fields()
+        self.direct_runs.append(
+            (
+                len(self.glyphs),
+                style.font_decoder,
+                glyphs,
+                texts,
+                style.font_size,
+                seqno,
+                *before,
+                linear,
+                placed,
+                after[0],
+                after[1],
+            )
+        )
+        self.direct_taken = True
+        return True
+
+    def show_run(
+        self,
+        run: list[Any],
+        texts: list[str],
+        origins: list[float],
+        cursors: list[float],
+        decoder: Any,
+        line_ctm: Any,
+    ) -> None:
+        if not self.direct_chars:
+            super().show_run(run, texts, origins, cursors, decoder, line_ctm)
+            return
+        # PdfminerTextState.show_run without the layout event and char matrices, which
+        # index self.glyphs and which only pdfminer's layout reads.
+        if not run:
+            return
+        if (
+            self.show_glyph_run(tuple(run), texts, origins, decoder, glyph_paint=self.one_paint())
+            is None
+        ):
+            for index, decoded in enumerate(run):
+                self.show_alone(
+                    decoded,
+                    texts[index],
+                    origins[2 * index],
+                    origins[2 * index + 1],
+                    cursors[index],
+                    decoder,
+                    line_ctm,
+                )
 
     def mark_fields(self) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
         """A mark's fields before and after its matrix, from the current state."""
@@ -731,32 +850,78 @@ class PlumberTextState(PdfminerTextState):
         super().paint_inline_image(state, image)
 
 
+DIRECT_COUNTS = [0, 0, 0, 0, 0, 0]
+"""Prototype counters: runs and glyphs kept as placed, runs and glyphs show_glyph_run
+captured in a direct capture, and the glyphs observed in direct and in classic captures."""
+
+
+def plumber_capture_state(page: PdfPage, direct: bool) -> PlumberTextState:
+    state = PlumberTextState(page.document, page_clip=page.effective_page_clip())
+    state.lexer_factory = PlumberContentLexer
+    state.content_recovery = PdfminerRecovery()
+    state.direct_chars = direct
+    return state
+
+
+def captured_program(state: PlumberTextState) -> CapturedProgram:
+    return CapturedProgram(
+        runs=tuple(state.runs),
+        glyphs=tuple(state.glyphs),
+        drawings=tuple(state.drawings),
+        inline_images=tuple(state.inline_images),
+        lines=state.lines.since(0),
+        text_boundaries=tuple(state.text_boundaries),
+        options=state.options,
+    )
+
+
 @pauses_collector
 def plumber_page_capture(
     page: PdfPage,
 ) -> tuple[
     CapturedProgram, tuple[MinerPath, ...], tuple[PlumberMark, ...], tuple[PaintedImage, ...]
 ]:
-    state = PlumberTextState(page.document, page_clip=page.effective_page_clip())
-    state.lexer_factory = PlumberContentLexer
-    state.content_recovery = PdfminerRecovery()
+    state = plumber_capture_state(page, False)
     try:
         page.consume_contents(state)
         state.run_accumulator.flush()
-        program = CapturedProgram(
-            runs=tuple(state.runs),
-            glyphs=tuple(state.glyphs),
-            drawings=tuple(state.drawings),
-            inline_images=tuple(state.inline_images),
-            lines=state.lines.since(0),
-            text_boundaries=tuple(state.text_boundaries),
-            options=state.options,
-        )
+        DIRECT_COUNTS[5] += len(state.glyphs)
         return (
-            program,
+            captured_program(state),
             tuple(state.miner_paths),
             tuple(state.plumber_marks),
             tuple(state.painted_images),
+        )
+    finally:
+        state.release()
+
+
+@pauses_collector
+def plumber_page_chars_capture(
+    page: PdfPage,
+) -> tuple[
+    CapturedProgram,
+    tuple[MinerPath, ...],
+    tuple[PlumberMark, ...],
+    tuple[PaintedImage, ...],
+    list[tuple[Any, ...]],
+]:
+    """plumber_page_capture for the page's chars alone: the runs of glyphs kept as placed
+    come last, and the program's glyphs are only the others, so nothing but
+    plumber_char_dicts can read it."""
+    state = plumber_capture_state(page, True)
+    try:
+        page.consume_contents(state)
+        state.run_accumulator.flush()
+        for index, value in enumerate(state.direct_counts):
+            DIRECT_COUNTS[index] += value
+        DIRECT_COUNTS[4] += len(state.glyphs)
+        return (
+            captured_program(state),
+            tuple(state.miner_paths),
+            tuple(state.plumber_marks),
+            tuple(state.painted_images),
+            state.direct_runs,
         )
     finally:
         state.release()
@@ -768,4 +933,5 @@ __all__ = (
     "PaintedImage",
     "PlumberTextState",
     "plumber_page_capture",
+    "plumber_page_chars_capture",
 )

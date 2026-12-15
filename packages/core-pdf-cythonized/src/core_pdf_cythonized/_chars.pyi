@@ -20,7 +20,11 @@ def plumber_char_dicts(
     page_height_value: float,
     doctop_value: float,
     nfc: bool,
+    runs: list[tuple[Any, ...]] | None = None,
+    plan_of: Callable[[Any], tuple[str, str] | None] | None = None,
+    probe_of: Callable[[tuple[Any, ...]], Any] | None = None,
 ) -> list[dict[str, Any]]: ...
+def direct_run_fits(glyphs: tuple[Any, ...], texts: list[str], glyph_type: type) -> bool: ...
 def ligature_overrides(
     glyphs: Sequence[Any],
     plan_of: Callable[[Any], tuple[str, str] | None],
