@@ -35,7 +35,7 @@ from core_pdf.impl.spec.s_07_syntax_primitives.scanning import (
     FindableSizedBuffer,
     full_source_buffer,
 )
-from core_pdf.impl.spec.s_07_syntax_primitives.tokens import WS_TABLE, LexicalRules
+from core_pdf.impl.spec.s_07_syntax_primitives.tokens import SEPARATOR_TABLE, WS_TABLE, LexicalRules
 from core_pdf.impl.spec.standards import SemanticContext
 lazy from core_pdf.impl.recovery.objects import PdfObjectStream
 
@@ -45,7 +45,7 @@ def parse_object_marker_prefix(
 ) -> tuple[int, int, int] | None:
     if marker < 0 or data[marker : marker + 3] != b"obj":
         return None
-    if marker + 3 < len(data) and not WS_TABLE[data[marker + 3]]:
+    if marker + 3 < len(data) and not SEPARATOR_TABLE[data[marker + 3]]:
         return None
     pos = marker - 1
     while pos >= 0 and WS_TABLE[data[pos]]:
