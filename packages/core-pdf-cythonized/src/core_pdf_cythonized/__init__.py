@@ -23,6 +23,7 @@ lazy from core_pdf_cythonized._blend import blend_normal_alpha_array_numpy
 lazy from core_pdf_cythonized._blend_visible import blend_visible_rgba
 lazy from core_pdf_cythonized._char_gaps import CharGapRules
 lazy from core_pdf_cythonized._chars import (
+    direct_run_fits,
     ligature_overrides,
     no_char,
     pdfminer_chars,
@@ -109,6 +110,7 @@ lazy from core_pdf_cythonized._type2 import type2_glyph_geometry
 lazy from core_pdf_cythonized._xref_headers import object_headers_match
 
 __all__ = (
+    "direct_run_fits",
     "ligature_overrides",
     "no_char",
     "pdfminer_chars",

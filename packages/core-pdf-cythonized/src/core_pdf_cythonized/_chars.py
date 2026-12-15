@@ -92,9 +92,18 @@ def plumber_char_dicts(
     page_height_value,
     doctop_value,
     nfc: cython.bint,
+    runs: list = None,
+    plan_of=None,
+    probe_of=None,
 ):
     """core_pdf_compat.pdfplumber's char_objects: each glyph's char dict, as pdfplumber
     writes it from pdfminer.six's LTChar.
+
+    runs are the runs of glyphs the capture kept as placed, without an observation for
+    each glyph (see run_char_dicts): each goes before the glyph at its position, so the
+    chars stay in content order. plan_of is pdfminer's ligature plan of a glyph and
+    probe_of makes the record the callbacks read from a glyph's key; both are needed
+    with runs.
 
     Calls back for what it caches: whether a decoder's embedded CMap is unusable, a glyph's
     text, width and descent, a decoder's font name and vertical metrics. Numbers are read
@@ -178,7 +187,24 @@ def plumber_char_dicts(
     char_top: cython.double
     char_x1: cython.double
     char_bottom: cython.double
-    for glyph_index in range(count):
+    run_count: cython.Py_ssize_t = len(runs) if runs is not None else 0
+    run_position: cython.Py_ssize_t = 0
+    direct: dict = {}
+    for glyph_index in range(count + 1):
+        while run_position < run_count and (
+            glyph_index == count
+            or cython.cast(cython.Py_ssize_t, cython.cast(tuple, runs[run_position])[0])
+            <= glyph_index
+        ):
+            run_char_dicts(
+                cython.cast(tuple, runs[run_position]), objects, direct, glyph_texts, widths,
+                descents, font_names, unusable, embedded_unusable, glyph_text, normalized_width,
+                descent_of, font_name, plan_of, probe_of, page_number,
+                pa, pb, pc, pd, pe, pf, media_x0, media_top, page_height, doctop, nfc,
+            )  # fmt: skip
+            run_position += 1
+        if glyph_index == count:
+            break
         glyph = glyph_items[glyph_index]
         # The style fields are properties reading glyph.style; read the style once.
         style = glyph.style
@@ -371,6 +397,297 @@ def slot(obj: object, offset: cython.Py_ssize_t, name: str) -> object:
     if value is cython.NULL:
         raise AttributeError(name)
     return cython.cast(object, value)
+
+
+def direct_run_fits(glyphs: tuple, texts: list, glyph_type: type) -> bool:
+    """Whether a run show_glyph_run would capture can be kept as placed instead, for
+    run_char_dicts: every glyph is a glyph_type, as capture_horizontal_glyphs requires
+    before it captures any, and none has a text it might split, which that kernel asks
+    about before it declines the run."""
+    count: cython.Py_ssize_t = len(glyphs)
+    if len(texts) != count:
+        return False
+    o_split: cython.Py_ssize_t = slot_offset(glyph_type, "split_unicode")
+    if o_split < 0:
+        return False
+    index: cython.Py_ssize_t
+    for index in range(count):
+        glyph = glyphs[index]
+        if type(glyph) is not glyph_type:
+            return False
+        text = texts[index]
+        if type(text) is not str:
+            return False
+        if slot(glyph, o_split, "split_unicode") and len(cython.cast(str, text)) != 1:
+            return False
+    return True
+
+
+@cython.cfunc
+def run_char_dicts(
+    record: tuple,
+    objects: list,
+    direct: dict,
+    glyph_texts: dict,
+    widths: dict,
+    descents: dict,
+    font_names: dict,
+    unusable: dict,
+    embedded_unusable,
+    glyph_text,
+    normalized_width,
+    descent_of,
+    font_name,
+    plan_of,
+    probe_of,
+    page_number,
+    pa: cython.double,
+    pb: cython.double,
+    pc: cython.double,
+    pd: cython.double,
+    pe: cython.double,
+    pf: cython.double,
+    media_x0: cython.double,
+    media_top: cython.double,
+    page_height: cython.double,
+    doctop: cython.double,
+    nfc: cython.bint,
+):
+    """plumber_char_dicts for a run kept as placed: the chars of record's glyphs, appended
+    to objects, as that loop writes them for the observations and the mark show_glyph_run
+    would have made of the run.
+
+    record is (position, decoder, glyphs, texts, font_size, seqno, mcid, tag, color_space,
+    stroke_color, fill_color, linear, origins, rise, scaling): the decoded glyphs and the
+    text each is shown with, the run's first sequence number, and the fields of its
+    PlumberMark. Every glyph of a run is the mark's own, horizontal, and alone in its
+    cluster, so of pdfminer's ligature plans only a /ToUnicode mapping changes its text.
+    What a decoded glyph gives -- its text and width -- is kept in direct under its id,
+    beside the glyph, its decoder and its shown text.
+    """
+    decoder = record[1]
+    glyphs: tuple = record[2]
+    texts: list = record[3]
+    count: cython.Py_ssize_t = len(glyphs)
+    if not count:
+        return None
+    font_size: cython.double = as_double(record[4])
+    seqno = record[5]
+    mcid = record[6]
+    tag = record[7]
+    color_space = record[8]
+    stroke_color = record[9]
+    fill_color = record[10]
+    linear = record[11]
+    origins = record[12]
+    rise: cython.double = as_double(record[13])
+    scaling: cython.double = as_double(record[14])
+    a: cython.double = as_double(item(linear, 0))
+    b: cython.double = as_double(item(linear, 1))
+    c: cython.double = as_double(item(linear, 2))
+    d: cython.double = as_double(item(linear, 3))
+    e: cython.double
+    f: cython.double
+    cls: type = type(glyphs[0])
+    o_char_code: cython.Py_ssize_t = slot_offset(cls, "char_code")
+    o_cid: cython.Py_ssize_t = slot_offset(cls, "cid")
+    o_code_bytes: cython.Py_ssize_t = slot_offset(cls, "code_bytes")
+    o_unicode_source: cython.Py_ssize_t = slot_offset(cls, "unicode_source")
+    o_alternates: cython.Py_ssize_t = slot_offset(cls, "alternates")
+    slots: cython.bint = (
+        o_char_code >= 0
+        and o_cid >= 0
+        and o_code_bytes >= 0
+        and o_unicode_source >= 0
+        and o_alternates >= 0
+    )
+    probe: object = None
+    known = unusable.get(id(decoder))
+    if known is None or cython.cast(tuple, known)[0] is not decoder:
+        decoded = glyphs[0]
+        probe = probe_of(
+            (
+                decoder,
+                decoded.char_code,
+                decoded.cid,
+                decoded.code_bytes,
+                decoded.unicode_source,
+                texts[0],
+                decoded.alternates,
+            )
+        )
+        known = (decoder, embedded_unusable(probe))
+        unusable[id(decoder)] = known
+    if cython.cast(tuple, known)[1]:
+        return None
+    ma: cython.double = a * pa + b * pc
+    mb: cython.double = a * pb + b * pd
+    mc: cython.double = c * pa + d * pc
+    md: cython.double = c * pb + d * pd
+    me: cython.double
+    mf: cython.double
+    # One float object for each of the run's shared values.
+    ma_value: object = ma
+    mb_value: object = mb
+    mc_value: object = mc
+    md_value: object = md
+    upright: object = ma * md * scaling > 0 and mb * mc <= 0
+    font_name_value: object = None
+    descent: cython.double = 0.0
+    width: cython.double
+    advance: cython.double
+    left: cython.double
+    bottom: cython.double = 0.0
+    right: cython.double
+    top: cython.double = 0.0
+    x0: cython.double
+    x1: cython.double
+    y0: cython.double
+    y1: cython.double
+    char_x0: cython.double
+    char_top: cython.double
+    char_x1: cython.double
+    char_bottom: cython.double
+    hit: cython.bint
+    index: cython.Py_ssize_t
+    key: tuple = None
+    projected: object = None
+    for index in range(count):
+        decoded = glyphs[index]
+        shown = texts[index]
+        entry = direct.get(id(decoded))
+        hit = (
+            entry is not None
+            and cython.cast(tuple, entry)[0] is decoded
+            and cython.cast(tuple, entry)[1] is decoder
+            and (cython.cast(tuple, entry)[2] is shown or cython.cast(tuple, entry)[2] == shown)
+        )
+        if hit:
+            text = cython.cast(tuple, entry)[3]
+            width_value = cython.cast(tuple, entry)[4]
+        else:
+            if slots and type(decoded) is cls:
+                key = (
+                    decoder,
+                    slot(decoded, o_char_code, "char_code"),
+                    slot(decoded, o_cid, "cid"),
+                    slot(decoded, o_code_bytes, "code_bytes"),
+                    slot(decoded, o_unicode_source, "unicode_source"),
+                    shown,
+                    slot(decoded, o_alternates, "alternates"),
+                )
+            else:
+                key = (
+                    decoder,
+                    decoded.char_code,
+                    decoded.cid,
+                    decoded.code_bytes,
+                    decoded.unicode_source,
+                    shown,
+                    decoded.alternates,
+                )
+            probe = probe_of(key)
+            # ligature_overrides: a glyph /ToUnicode maps, alone in its cluster, takes the
+            # mapped text; no other plan finds a run's glyph the neighbours it needs.
+            plan = plan_of(probe)
+            if plan is not None and item(plan, 0) == "mapped":
+                text = item(plan, 1)
+                projected = None
+            else:
+                text = glyph_texts.get(key)
+                if text is None:
+                    text = glyph_texts[key] = glyph_text(probe)
+                projected = text
+        if index == 0:
+            known = descents.get(id(decoder))
+            if known is None or cython.cast(tuple, known)[0] is not decoder:
+                if probe is None:
+                    probe = probe_of(
+                        (
+                            decoder,
+                            decoded.char_code,
+                            decoded.cid,
+                            decoded.code_bytes,
+                            decoded.unicode_source,
+                            shown,
+                            decoded.alternates,
+                        )
+                    )
+                known = (decoder, descent_of(probe))
+                descents[id(decoder)] = known
+            descent = as_double(cython.cast(tuple, known)[1]) * font_size
+            bottom = descent + rise
+            top = descent + rise + font_size
+        if not hit:
+            width_key = (*key, projected)
+            width_value = widths.get(width_key)
+            if width_value is None:
+                width_value = widths[width_key] = normalized_width(probe, projected)
+            direct[id(decoded)] = (decoded, decoder, shown, text, width_value)
+        e = as_double(item(origins, 2 * index))
+        f = as_double(item(origins, 2 * index + 1))
+        width = as_double(width_value)
+        advance = width * font_size * scaling
+        left = 0.0
+        right = advance
+        me = e * pa + f * pc + pe
+        mf = e * pb + f * pd + pf
+        x0 = py_min(
+            py_min(py_min(ma * left + mc * bottom + me, ma * left + mc * top + me),
+                   ma * right + mc * bottom + me),
+            ma * right + mc * top + me,
+        )  # fmt: skip
+        x1 = py_max(
+            py_max(py_max(ma * left + mc * bottom + me, ma * left + mc * top + me),
+                   ma * right + mc * bottom + me),
+            ma * right + mc * top + me,
+        )  # fmt: skip
+        y0 = py_min(
+            py_min(py_min(mb * left + md * bottom + mf, mb * left + md * top + mf),
+                   mb * right + md * bottom + mf),
+            mb * right + md * top + mf,
+        )  # fmt: skip
+        y1 = py_max(
+            py_max(py_max(mb * left + md * bottom + mf, mb * left + md * top + mf),
+                   mb * right + md * bottom + mf),
+            mb * right + md * top + mf,
+        )  # fmt: skip
+        if nfc and text == ";":
+            text = ";"
+        char_x0 = x0 + media_x0
+        char_top = page_height - y1 + media_top
+        char_x1 = x1 + media_x0
+        char_bottom = page_height - y0 + media_top
+        if index == 0:
+            font_name_value = cached_by_identity(font_names, decoder, font_name, decoder)
+        objects.append(
+            {
+                "object_type": "char",
+                "page_number": page_number,
+                "x0": char_x0,
+                "x1": char_x1,
+                "top": char_top,
+                "bottom": char_bottom,
+                "doctop": doctop + char_top,
+                "width": char_x1 - char_x0,
+                "height": char_bottom - char_top,
+                "text": text,
+                "y0": y0,
+                "y1": y1,
+                "fontname": font_name_value,
+                "size": y1 - y0,
+                "stroking_color": stroke_color,
+                "non_stroking_color": fill_color,
+                "upright": upright,
+                "adv": advance,
+                "seqno": seqno + index,
+                "matrix": (ma_value, mb_value, mc_value, md_value, me, mf),
+                "ncs": color_space,
+                "mcid": mcid,
+                "tag": tag,
+            }
+        )
+    return None
 
 
 def ligature_overrides(glyphs, plan_of, override_at):
