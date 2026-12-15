@@ -4,10 +4,8 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Iterator, Sequence
-from functools import cache, partial
-from itertools import batched, compress, repeat
+from itertools import batched, compress
 from operator import not_
 from typing import Any, Literal, NamedTuple, Protocol
 
@@ -23,6 +21,7 @@ from core_pdf.impl.spec.s_07_syntax_primitives.tokens import LexicalRules, lexic
 from core_pdf.impl.spec.standards import SemanticContext
 from core_pdf.impl.spec.types import PdfByteBuffer
 from core_records import GeneratedRecord
+lazy from core_pdf_cythonized import xref_table_entries
 
 
 class PdfXRefEntry(NamedTuple):
@@ -77,44 +76,7 @@ def parse_xref_entry_at(data: PdfByteBuffer, pos: int) -> tuple[int, int, bool, 
     return int(row[:10]), generation, row[17] == 110, pos + 20
 
 
-XREF_ROWS = re.compile(rb"(?:[0-9]{10} [0-9]{5} [fn](?: \r| \n|\r\n))*")
 XREF_ROW_SIZE = 20
-
-new_xref_entry = partial(tuple.__new__, PdfXRefEntry)
-
-
-@cache
-def place_values(digits: int) -> numpy.ndarray[Any, numpy.dtype[numpy.int64]]:
-    """The value of each of digits decimal digits, most significant first."""
-    return 10 ** numpy.arange(digits - 1, -1, -1, dtype=numpy.int64)
-
-
-NUMPY_KEY_LIMIT = 1 << 46
-
-
-def canonical_table_entries(
-    data: PdfByteBuffer, pos: int, start_obj: int, count: int
-) -> XRefTable | None:
-    rows = numpy.frombuffer(
-        data, dtype=numpy.uint8, count=XREF_ROW_SIZE * count, offset=pos
-    ).reshape(count, XREF_ROW_SIZE)
-    generations = (rows[:, 11:16].astype(numpy.int64) - 48) @ place_values(5)
-    if int(generations.max()) > 65535:
-        return None
-    offsets = (rows[:, 0:10].astype(numpy.int64) - 48) @ place_values(10)
-    in_use = rows[:, 17] == 110
-    generation_list = generations.tolist()
-    if start_obj + count < NUMPY_KEY_LIMIT:
-        keys = (((numpy.arange(count, dtype=numpy.int64) + start_obj) << 16) | generations).tolist()
-    else:
-        keys = [
-            ((start_obj + i) << 16) | generation for i, generation in enumerate(generation_list)
-        ]
-    entries = map(
-        new_xref_entry,
-        zip(offsets.tolist(), generation_list, in_use.tolist(), repeat(None), repeat(None)),
-    )
-    return dict(zip(keys, entries))
 
 
 WHITESPACE_TRANSLATIONS: dict[bytes, bytes] = {}
@@ -301,13 +263,8 @@ class XRefScanner:
     ) -> tuple[XRefTable, int, int]:
         entries: XRefTable = {}
         end = pos + 20 * num_objs
-        if (
-            num_objs > 0
-            and start_obj >= 0
-            and end <= len(data)
-            and XREF_ROWS.fullmatch(data, pos, end) is not None
-        ):
-            table = canonical_table_entries(data, pos, start_obj, num_objs)
+        if num_objs > 0 and start_obj >= 0 and end <= len(data):
+            table = xref_table_entries(data, pos, start_obj, num_objs, PdfXRefEntry)
             if table is not None:
                 return table, end, start_obj + num_objs - 1
         for i in range(num_objs):
@@ -621,8 +578,6 @@ def merge_xref_sections(sections: Iterable[XRefTable]) -> XRefTable:
 
 __all__ = (
     "PdfXRefEntry",
-    "canonical_table_entries",
-    "new_xref_entry",
     "ParsedXRefSection",
     "XRefRevision",
     "XRefScanner",

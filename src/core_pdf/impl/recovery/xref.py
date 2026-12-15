@@ -6,9 +6,7 @@ import mmap
 import zlib
 from collections.abc import Iterator
 from itertools import batched
-from typing import Any, ClassVar, cast
-
-lazy import numpy
+from typing import ClassVar, cast
 
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.types import PdfByteBuffer
@@ -21,14 +19,11 @@ from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
 from core_pdf.impl.spec.s_07_syntax.xref import (
     XREF_ROW_SIZE,
-    XREF_ROWS,
     ParsedXRefSection,
     PdfXRefEntry,
     XRefTable,
-    canonical_table_entries,
     decode_xref_row,
     key_for,
-    new_xref_entry,
 )
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import parse_int_strict
 from core_pdf.impl.spec.s_07_syntax_primitives.scanning import (
@@ -38,6 +33,7 @@ from core_pdf.impl.spec.s_07_syntax_primitives.scanning import (
 from core_pdf.impl.spec.s_07_syntax_primitives.tokens import SEPARATOR_TABLE, WS_TABLE, LexicalRules
 from core_pdf.impl.spec.standards import SemanticContext
 lazy from core_pdf.impl.recovery.objects import PdfObjectStream
+lazy from core_pdf_cythonized import xref_stream_entries, xref_table_entries
 
 
 def parse_object_marker_prefix(
@@ -140,14 +136,9 @@ def canonical_xref_entries(
     data: PdfByteBuffer, pos: int, start_obj: int, count: int
 ) -> XRefTable | None:
     end = pos + XREF_ROW_SIZE * count
-    if (
-        count <= 0
-        or end >= len(data)
-        or not 48 <= data[end] <= 57
-        or XREF_ROWS.fullmatch(data, pos, end) is None
-    ):
+    if count <= 0 or end >= len(data) or not 48 <= data[end] <= 57:
         return None
-    return canonical_table_entries(data, pos, start_obj, count)
+    return xref_table_entries(data, pos, start_obj, count, PdfXRefEntry)
 
 
 class XRefScanner(xref.XRefScanner):
@@ -657,9 +648,14 @@ class XRefScanner(xref.XRefScanner):
             count = min(count, remaining)
             available_index.extend((start_obj, count))
             remaining -= count
-        if w[1] != 0 and max(w) <= 8:
-            return decode_xref_stream_rows(data, w, available_index, effective_size), dict_obj
-        entries: XRefTable = {}
+        last = max(
+            (start + count for start, count in batched(available_index, 2, strict=True)), default=0
+        )
+        if w[1] != 0 and max(w) <= 8 and last <= XREF_STREAM_KEY_LIMIT:
+            effective_size = min(effective_size, XREF_STREAM_KEY_LIMIT)
+            entries = xref_stream_entries(data, w, available_index, effective_size, PdfXRefEntry)
+            return entries, dict_obj
+        entries = {}
         pos = 0
         for i in range(0, len(available_index), 2):
             start, count = available_index[i : i + 2]
@@ -681,103 +677,8 @@ class XRefScanner(xref.XRefScanner):
         return entries, dict_obj
 
 
+# A key holds an object number shifted past its generation: the kernel's keys have 64 bits.
 XREF_STREAM_KEY_LIMIT = 1 << 46
-
-
-def xref_stream_array(
-    rows: numpy.ndarray[Any, numpy.dtype[numpy.uint8]], start: int, width: int
-) -> numpy.ndarray[Any, numpy.dtype[numpy.uint64]]:
-    values = numpy.zeros(len(rows), dtype=numpy.uint64)
-    for column in range(start, start + width):
-        values = (values << numpy.uint64(8)) | rows[:, column]
-    return values
-
-
-def xref_stream_entries(
-    rows: numpy.ndarray[Any, numpy.dtype[numpy.uint8]],
-    w: list[int],
-    available_index: list[int],
-    effective_size: int,
-) -> XRefTable:
-    row_count = len(rows)
-    kinds = xref_stream_array(rows, 0, w[0]) if w[0] else numpy.ones(row_count, numpy.uint64)
-    values = xref_stream_array(rows, w[0], w[1])
-    generations = (
-        xref_stream_array(rows, w[0] + w[1], w[2]) if w[2] else numpy.zeros(row_count, numpy.uint64)
-    )
-    object_numbers = numpy.concatenate(
-        [
-            numpy.arange(start, start + count, dtype=numpy.int64)
-            for start, count in batched(available_index, 2, strict=True)
-        ]
-        or [numpy.zeros(0, numpy.int64)]
-    )
-    direct = kinds < 2
-    compressed = kinds == 2
-    size = min(effective_size, XREF_STREAM_KEY_LIMIT)
-    keep = (object_numbers < size) & ~(direct & (generations > 65535))
-    direct = direct[keep]
-    compressed = compressed[keep]
-    values = values[keep]
-    generations = generations[keep]
-    keys = (object_numbers[keep] << 16) | numpy.where(direct, generations, 0).astype(numpy.int64)
-    streams = numpy.full(len(keys), None, dtype=object)
-    streams[compressed] = values[compressed].tolist()
-    indexes = numpy.full(len(keys), None, dtype=object)
-    indexes[compressed] = generations[compressed].tolist()
-    entries = map(
-        new_xref_entry,
-        zip(
-            numpy.where(direct, values, 0).tolist(),
-            numpy.where(direct, generations, 0).tolist(),
-            numpy.where(direct, kinds[keep] == 1, compressed).tolist(),
-            streams.tolist(),
-            indexes.tolist(),
-        ),
-    )
-    return dict(zip(keys.tolist(), entries))
-
-
-def decode_xref_stream_rows(
-    data: bytes, w: list[int], available_index: list[int], effective_size: int
-) -> XRefTable:
-    row_size = sum(w)
-    row_count = sum(available_index[1::2])
-    rows = numpy.frombuffer(data, dtype=numpy.uint8, count=row_count * row_size).reshape(
-        row_count, row_size
-    )
-    last_object = max(
-        (start + count for start, count in batched(available_index, 2, strict=True)), default=0
-    )
-    if last_object < XREF_STREAM_KEY_LIMIT:
-        return xref_stream_entries(rows, w, available_index, effective_size)
-    kinds = xref_stream_array(rows, 0, w[0]).tolist() if w[0] else [1] * row_count
-    values = xref_stream_array(rows, w[0], w[1]).tolist()
-    generations = xref_stream_array(rows, w[0] + w[1], w[2]).tolist() if w[2] else [0] * row_count
-    entries: XRefTable = {}
-    row = 0
-    for i in range(0, len(available_index), 2):
-        start, count = available_index[i : i + 2]
-        for object_number in range(start, start + count):
-            kind = kinds[row]
-            value = values[row]
-            generation = generations[row]
-            row += 1
-            if object_number >= effective_size:
-                continue
-            if kind < 2:
-                if generation > 65535:
-                    continue
-                entries[(object_number << 16) | generation] = PdfXRefEntry(
-                    value, generation, kind == 1
-                )
-            elif kind == 2:
-                entries[object_number << 16] = PdfXRefEntry(
-                    0, 0, True, object_stream=value, index_in_stream=generation
-                )
-            else:
-                entries[object_number << 16] = PdfXRefEntry(0, 0, False)
-    return entries
 
 
 def bare_stream_marker(data: PdfByteBuffer, offset: int, marker: int, scan_end: int) -> int:
