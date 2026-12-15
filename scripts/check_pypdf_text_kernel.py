@@ -106,7 +106,7 @@ def string(source: random.Random) -> bytes:
         source.choice((source.randrange(256), source.randrange(32, 127), 32))
         for _ in range(source.choice((0, 1, 2, 3, 8, 20)))
     )
-    match source.randrange(6):
+    match source.randrange(7):
         case 0:
             return b"<" + codes.hex().encode() + b">"
         case 1:
@@ -117,6 +117,8 @@ def string(source: random.Random) -> bytes:
             return b"(" + b"".join(b"\\%03o" % code for code in codes) + b"\\7\\53\\\r\n\\\n\\q)"
         case 4:
             return b"(a(b)\\)\\(c\r\nd\re\nf\\n\\r\\t\\b\\f\\\\)"
+        case 5:
+            return b"(" + b"".join(source.choices((b"\n", b"\r", b"\\", b"a"), k=8)) + b" )"
         case _:
             return b"(" + bytes(code for code in codes if code not in b"()\\") + b")"
 
@@ -232,9 +234,15 @@ def outcome(
     paint = _text.LegacyTextExtractor.paint_form_xobject
 
     def painted(self: Any, operands: tuple[object, ...]) -> None:
+        # A Do that enters no form, warns of nothing and does not fail leaves no trace.
         nonlocal drew
-        drew = True
-        paint(self, operands)
+        before = self.invocations.count, len(collected.messages)
+        try:
+            paint(self, operands)
+        except Exception:
+            drew = True
+            raise
+        drew = drew or before != (self.invocations.count, len(collected.messages))
 
     try:
         with (
@@ -323,11 +331,15 @@ def main(argv: list[str]) -> int:
                 chunksize=4,
             )
         )
+    count = sum(count for count, _, _ in results)
+    if not count:
+        print("no texts: no page of the files could be read")
+        return 1
     problems = [problem for _, _, found in results for problem in found]
     for problem in problems[:20]:
         print(problem[:1500])
     print(
-        f"{sum(count for count, _, _ in results)} texts of {len(paths)} files, "
+        f"{count} texts of {len(paths)} files, "
         f"{sum(size for _, size, _ in results)} characters: {len(problems)} differ"
     )
     return 1 if problems else 0

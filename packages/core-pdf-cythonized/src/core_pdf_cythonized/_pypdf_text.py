@@ -358,8 +358,9 @@ class PypdfTextWalker:
         self.find_font = find_font
         self.direction = direction
         self.fonts = {}
+        shown: tuple = tuple(orientations)
         for i in range(4):
-            self.shows[i] = i * 90 in orientations
+            self.shows[i] = i * 90 in shown
 
     @cython.cfunc
     def load(self) -> cython.int:
@@ -774,7 +775,9 @@ class PypdfTextWalker:
 
     @cython.cfunc
     def unescaped(self, p: cython.Py_ssize_t, end: cython.Py_ssize_t) -> bytes:
-        # adobe_fonts.cmap.lexical's read_literal_string, between the outer parentheses.
+        # adobe_fonts.cmap.lexical's read_literal_string, between the outer parentheses, with
+        # the recovery lexer's line ends: CR LF and LF CR are each one, and 0x17 - c is the
+        # other byte of such a pair.
         b: cython.p_const_uchar = self.data
         value: bytes = PyBytes_FromStringAndSize(cython.NULL, end - p)
         out: cython.p_uchar = cython.cast(cython.p_uchar, PyBytes_AS_STRING(value))
@@ -797,7 +800,7 @@ class PypdfTextWalker:
                         digits += 1
                     c = cython.cast(cython.uchar, code & 0xFF)
                 elif c == 0x0A or c == 0x0D:
-                    if c == 0x0D and p < end and b[p] == 0x0A:
+                    if p < end and b[p] == 0x17 - c:
                         p += 1
                     continue
                 elif c == 0x6E:
@@ -810,10 +813,10 @@ class PypdfTextWalker:
                     c = 0x08
                 elif c == 0x66:
                     c = 0x0C
-            elif c == 0x0D:
-                c = 0x0A
-                if p < end and b[p] == 0x0A:
+            elif c == 0x0A or c == 0x0D:
+                if p < end and b[p] == 0x17 - c:
                     p += 1
+                c = 0x0A
             out[size] = c
             size += 1
         return value[:size]
