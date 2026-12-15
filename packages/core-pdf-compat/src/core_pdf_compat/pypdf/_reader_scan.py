@@ -19,9 +19,13 @@ from mmap import mmap
 from operator import itemgetter
 from typing import Any
 
+import numpy
+
+from core_pdf.impl.recovery.xref import xref_stream_array
 from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
+from core_pdf.impl.spec.s_07_syntax.xref import XREF_ROWS
 from core_pdf_compat.pypdf.generic import DictionaryObject, NameObject, read_object, to_generic
 lazy from core_pdf_compat.pypdf.errors import (
     STREAM_TRUNCATED_PREMATURELY,
@@ -388,9 +392,12 @@ class XrefScan:
                     f"Declared size {size} exceeds allowed limit of {size_limit}!"
                 )
             _skip_whitespace(stream)
-            for _ in range(size):
-                recovered = self._read_entry(number, recovered)
-                number += 1
+            if self._read_regular_entries(number, size):
+                number += size
+            else:
+                for _ in range(size):
+                    recovered = self._read_entry(number, recovered)
+                    number += 1
             _skip_whitespace(stream)
             while stream.read(1) == b"%":
                 stream.seek(-1, 1)
@@ -405,6 +412,35 @@ class XrefScan:
             if position == previous_position:
                 raise PdfReadError(f"Xref parsing stuck at position {position}: {tag!r}")
             previous_position = position
+
+    def _read_regular_entries(self, number: int, size: int) -> bool:
+        """_read_entry for each of size entries, if all have exactly the form of the standard.
+
+        Otherwise False, with the stream where it was.
+        """
+        stream = self.stream
+        position = stream.tell()
+        rows = stream.read(XREF_ENTRY_SIZE * size)
+        if len(rows) != XREF_ENTRY_SIZE * size or XREF_ROWS.fullmatch(rows) is None:
+            stream.seek(position)
+            return False
+        fields = rows.split()
+        previous = None
+        table: dict[int, int] = {}
+        free: dict[int, bool] = {}
+        for entry_number, (offset, generation_text, kind) in enumerate(
+            zip(map(int, fields[0::3]), fields[1::3], fields[2::3], strict=True), number
+        ):
+            if generation_text != previous:
+                previous = generation_text
+                generation = int(generation_text)
+                table = self.xref.setdefault(generation, {})
+                free = self.xref_free_entry.setdefault(generation, {})
+            if entry_number not in table:  # Read backwards, so the newest table comes first.
+                if kind == b"n":
+                    table[entry_number] = offset
+                free[entry_number] = kind == b"f"
+        return True
 
     def _read_entry(
         self, number: int, recovered: dict[int, tuple[int, int]] | None
@@ -560,22 +596,11 @@ class XrefScan:
         return result
 
     def _read_subsections(self, pairs: list[int], widths: list[int], data: bytes) -> None:
-        position = 0
-
-        def entry(index: int, default: int) -> int:
-            nonlocal position
-            width = widths[index]
-            if not width:
-                return default
-            value = int.from_bytes(data[position : position + width])
-            position += width
-            return value
-
+        entries = self._stream_entries(sum(pairs[1::2]), widths, data)
         for index in range(0, len(pairs) - 1, 2):
-            for number in range(pairs[index], pairs[index] + pairs[index + 1]):
-                kind = entry(0, 1)
-                first = entry(1, 0)
-                second = entry(2, 0)
+            numbers = range(pairs[index], pairs[index] + pairs[index + 1])
+            # numbers comes first: zip stops at its end without taking another entry.
+            for number, (kind, first, second) in zip(numbers, entries):
                 if kind == 1:
                     table = self.xref.setdefault(second, {})
                     if number not in table and number not in self.xref_objStm:
@@ -585,6 +610,38 @@ class XrefScan:
                         self.xref_objStm[number] = (first, second)
                 elif kind != 0 and self.strict:
                     raise PdfReadError(f"Unknown xref type: {kind}")
+
+    @staticmethod
+    def _stream_entries(
+        size: int, widths: list[int], data: bytes
+    ) -> Iterator[tuple[int, int, int]]:
+        """The type and two fields of each of size entries of a cross-reference stream."""
+        # A width of 0 gives a field its default; a fourth field is never read.
+        fields = [(int(width), default) for width, default in zip(widths, (1, 0, 0))]
+        row_size = sum(width for width, _ in fields)
+        regular = len(fields) == 3 and all(0 <= width <= 8 for width, _ in fields)
+        if regular and size and len(data) >= row_size * size:
+            values = numpy.frombuffer(data, dtype=numpy.uint8, count=row_size * size)
+            rows = values.reshape(size, row_size)
+            start = 0
+            columns = []
+            for width, default in fields:
+                columns.append(
+                    xref_stream_array(rows, start, width).tolist() if width else [default] * size
+                )
+                start += width
+            yield from zip(*columns, strict=True)
+            return
+        position = 0
+        for _ in range(size):
+            entry = []
+            for index, default in enumerate((1, 0, 0)):
+                width = widths[index]
+                entry.append(
+                    int.from_bytes(data[position : position + width]) if width else default
+                )
+                position += width
+            yield entry[0], entry[1], entry[2]
 
     def _merge_xref_stream(self, dictionary: DictionaryObject) -> None:
         for key in XREF_STREAM_TRAILER_KEYS:
