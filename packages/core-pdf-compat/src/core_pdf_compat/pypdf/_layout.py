@@ -39,7 +39,6 @@ def _mult(left: Matrix, right: Matrix) -> Matrix:
 class _Transform(GeneratedRecord):
     matrix: tuple[float, ...]
     is_text: bool = False
-    is_render: bool = False
 
 
 class _FontView:
@@ -80,7 +79,10 @@ class _FontView:
 
 class _TextState:
     def __init__(self) -> None:
+        # The innermost transform is last. Above them all come the horizontal shifts of the
+        # strings shown since the text matrix was set, which pypdf stacks as matrices too.
         self.stack = [_Transform(tuple(IDENTITY_MATRIX))]
+        self.shifts: list[float] = []
         self.q_queue: Counter[int] = Counter()
         self.q_depth = [0]
         self.character_spacing = 0.0
@@ -118,12 +120,12 @@ class _TextState:
         return _Run(self, self.font, value, self.effective_transform())
 
     def reset_text(self) -> None:
-        while self.stack[0].is_text or self.stack[0].is_render:
-            self.stack = self.stack[1:]
+        self.shifts.clear()
+        while self.stack[-1].is_text:
+            self.stack.pop()
 
     def reset_render(self) -> None:
-        while self.stack[0].is_render:
-            self.stack = self.stack[1:]
+        self.shifts.clear()
 
     def add_q(self) -> None:
         self.font_stack.append((self.font, self.font_size))
@@ -132,32 +134,41 @@ class _TextState:
     def remove_q(self) -> None:
         self.font, self.font_size = self.font_stack.pop()
         self.reset_text()
-        self.stack = self.stack[self.q_queue.pop(self.q_depth.pop(), 0) :]
+        for _ in range(self.q_queue.pop(self.q_depth.pop(), 0)):
+            self.stack.pop()
 
     def add_cm(self, operands: tuple[float, ...]) -> None:
         self.reset_text()
         self.q_queue.update(self.q_depth[-1:])
         # pypdf 7.0.0 passes the 6 operands nearest to the operator to new_transform.
-        self.stack = [_Transform(_padded(operands[-6:])), *self.stack]
+        self.stack.append(_Transform(_padded(operands[-6:])))
 
     def add_tm(self, operands: list[float]) -> None:
+        """Set the text matrix, after reset_render or reset_text."""
         matrix = _complete(operands)
-        top = self.stack[0]
-        if top.is_text and not top.is_render:
+        if self.stack[-1].is_text:
             # pypdf folds a text matrix into the one on top when that renders nothing.
-            combined = tuple(_mult(list(matrix), list(top.matrix)))
-            self.stack = [_Transform(combined, is_text=True), *self.stack[1:]]
-        else:
-            self.stack = [_Transform(matrix, is_text=True), *self.stack]
-
-    def add_trm(self, operands: list[float]) -> None:
-        self.stack = [_Transform(_complete(operands), is_text=True, is_render=True), *self.stack]
+            matrix = tuple(_mult(list(matrix), list(self.stack.pop().matrix)))
+        self.stack.append(_Transform(matrix, is_text=True))
 
     def effective_transform(self) -> Matrix:
-        effective = list(self.stack[0].matrix)
-        for transform in self.stack[1:]:
-            effective = _mult(effective, list(transform.matrix))
-        return effective
+        # The product of pypdf's matrices from the innermost out. The shifts come first and
+        # multiply to the shift by their sum, added in that order to round as pypdf does.
+        shift = 0.0
+        for value in reversed(self.shifts):
+            shift += value
+        a, b, c, d, e, f = 1.0, 0.0, 0.0, 1.0, shift, 0.0
+        for transform in reversed(self.stack):
+            ra, rb, rc, rd, re, rf = transform.matrix
+            a, b, c, d, e, f = (
+                a * ra + b * rc,
+                a * rb + b * rd,
+                c * ra + d * rc,
+                c * rb + d * rd,
+                e * ra + f * rc + re,
+                e * rb + f * rd + rf,
+            )
+        return [a, b, c, d, e, f]
 
 
 def _as_float(value: object, default: float) -> float:
@@ -209,17 +220,9 @@ class _Run:
         if orientation(self.transform) == 180 and self.transform[0] < -1e-6:
             self.transform = _mult([-1.0, 0.0, 0.0, -1.0, 0.0, 0.0], self.transform)
             self.rotated = True
-        self.displaced_tx = _mult(self.displacement(), self.transform)[4]
         self.tx = self.transform[4]
-        size_matrix = [
-            self.font_size * self.scaling / 100.0,
-            0.0,
-            0.0,
-            self.font_size,
-            0.0,
-            self.rise,
-        ]
-        self.ty = _mult(size_matrix, self.transform)[5]
+        self.displaced_tx = self.displacement() * self.transform[0] + self.tx
+        self.ty = self.rise * self.transform[3] + self.transform[5]
         self.space_tx = round(self._advance(font.space_width, 1, 1), 3)
         if self.space_tx < 1e-6:
             self.space_tx = round(self._advance(font.space_width, 0, 0), 3)
@@ -234,9 +237,9 @@ class _Run:
             + spaces * self.word_spacing
         ) * (self.scaling / 100.0)
 
-    def displacement(self, offset: float = 0.0) -> Matrix:
-        tx = self._advance(self.width - offset, self.characters, self.spaces)
-        return [1.0, 0.0, 0.0, 1.0, tx, 0.0]
+    def displacement(self, offset: float = 0.0) -> float:
+        """How far the run moves the text position along the line."""
+        return self._advance(self.width - offset, self.characters, self.spaces)
 
     def to_dict(self) -> dict[str, Any]:
         """The fields of pypdf's TextStateParams.to_dict, for layout_mode_debug_path."""
@@ -324,10 +327,16 @@ class _Walker:
         self.fonts = fonts
         self.state = _TextState()
         self.strip_rotated = True
+        self.views: dict[str, _FontView] = {}
 
     def resolve_font(self, name: object) -> _FontView:
-        if str(name) in self.fonts:
-            return _FontView(self.fonts[str(name)])
+        key = str(name)
+        view = self.views.get(key)
+        if view is not None:
+            return view
+        if key in self.fonts:
+            view = self.views[key] = _FontView(self.fonts[key])
+            return view
         logger.warning("Font /%s is not in the page resources.", name)
         return _FontView(None)
 
@@ -383,7 +392,7 @@ class _Walker:
                         run = state.run(bytes(item.data))
                         runs.append(run)
                     elif _is_number(item):
-                        state.add_trm(run.displacement(item))
+                        state.shifts.append(run.displacement(item))
             case "'":
                 state.reset_render()
                 state.add_tm([0, -state.leading])
