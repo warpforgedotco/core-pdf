@@ -9,6 +9,7 @@ This collects the benchmarks as pytest does, without running any, opens each fil
 
 - FILE_PAGES gives a file a count other than the one core reads, or lacks a file;
 - a case asks for more pages than its file has;
+- a page in GENERATED, which the benchmarks write themselves, is not a PDF of one page;
 - a file in STEADY, which the facades read PAGES pages of, has no more than PAGES pages;
 - a *_document benchmark, which reads every page, is on a file of no more than PAGES pages:
   it would then measure what a case reading PAGES pages already does;
@@ -103,6 +104,11 @@ def problems(items: list[Any]) -> list[str]:
         declared = module.FILE_PAGES.get(name)
         if declared != actual[name]:
             found.append(f"FILE_PAGES[{name!r}] is {declared}, and the file has {actual[name]}")
+    for name, make in module.GENERATED.items():
+        with PdfDocument.open(make(0)) as document:
+            actual[name] = len(document.pages)
+        if actual[name] != 1:
+            found.append(f"GENERATED[{name!r}] has {actual[name]} pages, not one")
     found += [
         f"STEADY file {name} has {actual[name]} pages, no more than PAGES ({module.PAGES})"
         for name in module.STEADY
@@ -113,7 +119,7 @@ def problems(items: list[Any]) -> list[str]:
         name = parameters["name"]
         if name not in actual:
             if name not in module.FILES:
-                found.append(f"{item.name}: {name} is not in FILES")
+                found.append(f"{item.name}: {name} is in neither FILES nor GENERATED")
             continue
         pages = parameters.get("pages")
         if pages is not None and pages > actual[name]:

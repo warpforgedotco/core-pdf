@@ -35,12 +35,19 @@ around every measured call. Three more kinds of benchmark measure what that leav
   leaves behind for the next is in the time, and in the peak memory the memory shard of
   the workflow records.
 
+Costs that grow faster than the page are measured apart, as the files above hold few of what
+sets them off: test_core_rasterize_generated draws pages written here (GENERATED) of slanted
+strokes, of DeviceCMYK colours and of a shading in a DeviceCMYK group, test_pypdf_images reads
+pages' images, and test_pdfplumber has a case that drops duplicate chars and one that finds
+tables by the text's alignment.
+
 A benchmark's id is its history on CodSpeed: renaming one starts it again without a baseline.
 """
 
 import asyncio
 import gc
 import io
+import itertools
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -72,6 +79,11 @@ FILES = {
     "warn-report": f"{PLUMBER}/WARN-Report-for-7-1-2015-to-03-25-2016.pdf",
     # Mostly embedded images.
     "embedded-images": "unstructured/example-docs/pdf/embedded-images.pdf",
+    # nics turned a quarter: its text aligns at many more places, which the text strategy of
+    # pdfplumber's table finder makes thousands of intersections of.
+    "nics-rotated": f"{PLUMBER}/nics-background-checks-2015-11-rotated.pdf",
+    # An image among many path operators.
+    "issue-301": "pypdf/resources/issue-301.pdf",
 }
 # The pages each file has. scripts/check_benchmark_pages.py compares them with the files.
 FILE_PAGES = {
@@ -89,6 +101,8 @@ FILE_PAGES = {
     "nics": 1,
     "warn-report": 16,
     "embedded-images": 1,
+    "nics-rotated": 1,
+    "issue-301": 1,
 }
 # The files every facade reads PAGES pages of: running text in columns, small-print tables
 # that change the graphics state around each string, and a paper with many fonts and figures.
@@ -236,6 +250,86 @@ def test_core_rasterize(benchmark: Any, name: str) -> None:
     benchmark(run)
 
 
+def one_page(size: int, group: str, resources: str, content: str, *objects: str) -> bytes:
+    """A PDF of one square page; objects are numbered from 5."""
+    bodies = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {size} {size}] {group} "
+        f"/Resources << {resources} >> /Contents 4 0 R >>",
+        f"<< /Length {len(content)} >>\nstream\n{content}\nendstream",
+        *objects,
+    ]
+    out = "%PDF-1.7\n"
+    offsets = []
+    for number, body in enumerate(bodies, 1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n{body}\nendobj\n"
+    table = "".join(f"{offset:010} 00000 n \n" for offset in offsets)
+    size = len(bodies) + 1
+    return (
+        f"{out}xref\n0 {size}\n0000000000 65535 f \n{table}"
+        f"trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{len(out)}\n%%EOF\n"
+    ).encode()
+
+
+def slanted_strokes(call: int) -> bytes:
+    """Thin diagonals from one side of the page to the other, as hatching draws them."""
+    lines = (f"{10 + step} 10 m 590 {590 - step} l S" for step in range(0, 500, 20))
+    return one_page(600, "", "", f"1 w {call % 7} 0 0 RG\n" + "\n".join(lines))
+
+
+def cmyk_colors(call: int) -> bytes:
+    """256 squares, each of a DeviceCMYK colour of its own, and of its own to this call."""
+    squares = (
+        f"{column / 16} {row / 16} {call % 256 / 255:.4f} 0 k {column * 12} {row * 12} 12 12 re f"
+        for row in range(16)
+        for column in range(16)
+    )
+    return one_page(192, "", "", "\n".join(squares))
+
+
+def cmyk_shading(call: int) -> bytes:
+    """A shading whose function is evaluated at each pixel, in a page whose group blends in
+    DeviceCMYK. It gives 81 colours, not one for each pixel: a colour converted alone takes
+    about 2 ms."""
+    step = "8 mul round 8 div"
+    program = f"{{ {step} exch {step} {call % 256 / 255:.4f} 0 }}"
+    return one_page(
+        150,
+        "/Group << /S /Transparency /CS /DeviceCMYK >>",
+        "/Shading << /S 5 0 R >>",
+        "/S sh",
+        "<< /ShadingType 1 /ColorSpace /DeviceCMYK /Matrix [150 0 0 150 0 0] /Function 6 0 R >>",
+        "<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] "
+        f"/Length {len(program)} >>\nstream\n{program}\nendstream",
+    )
+
+
+# Pages no upstream file the benchmark job checks out has. Each is given the number of the call
+# it is for: core keeps the colours it has converted, and CodSpeed makes a call once unmeasured
+# before the one it measures, so a page of the same colours would find them all converted.
+GENERATED: dict[str, Callable[[int], bytes]] = {
+    "slanted-strokes": slanted_strokes,
+    "cmyk-colors": cmyk_colors,
+    "cmyk-shading": cmyk_shading,
+}
+
+
+@pytest.mark.parametrize("name", list(GENERATED))
+def test_core_rasterize_generated(benchmark: Any, name: str) -> None:
+    from core_pdf import PdfDocument  # noqa: PLC0415
+
+    calls = itertools.count()
+
+    def run(source: bytes) -> None:
+        with PdfDocument.open(source) as document:
+            document.pages[0].render().rasterize()
+
+    # setup runs before each call, outside what is measured.
+    benchmark.pedantic(run, setup=lambda: ((GENERATED[name](next(calls)),), {}))
+
+
 def pypdf_text(source: bytes, pages: int, options: dict[str, Any]) -> None:
     from core_pdf_compat import pypdf  # noqa: PLC0415
 
@@ -326,6 +420,21 @@ def test_pypdf(benchmark: Any, operation: str, name: str, pages: int | None) -> 
         benchmark(pypdf_text, source, pages, PYPDF_TEXT[operation])
 
 
+# nics has no image to find, and issue-301 one, both among thousands of other operators.
+@paged("name", ("nics", 1), ("issue-301", 1))
+def test_pypdf_images(benchmark: Any, name: str, pages: int) -> None:
+    from core_pdf_compat import pypdf  # noqa: PLC0415
+
+    source = data(name)
+
+    def run() -> None:
+        for page in pypdf.PdfReader(io.BytesIO(source)).pages[:pages]:
+            for image in page.images:
+                _ = image.data
+
+    benchmark(run)
+
+
 def pdfminer_text(name: str, pages: int) -> Callable[[], object]:
     """pages: pdfminer's maxpages, where 0 is every page."""
     import core_pdf_compat.pdfminer as high_level  # noqa: PLC0415
@@ -368,6 +477,10 @@ PLUMBER_CHECKS: dict[str, Callable[[Any], object]] = {
     "text": lambda page: page.extract_text(),
     "layout": lambda page: page.extract_text(layout=True),
     "tables": lambda page: page.extract_tables(),
+    "text-tables": lambda page: page.extract_tables(
+        {"vertical_strategy": "text", "horizontal_strategy": "text"}
+    ),
+    "deduped": lambda page: page.dedupe_chars(),
 }
 
 
@@ -389,7 +502,8 @@ def pdfplumber_pages(name: str, check: str, pages: int | None) -> Callable[[], N
 # Each check parses the pages first, so the checks are spread over the files rather than
 # all made on each: the words and the layout text of running text, the text of a paper,
 # the tables of pages of them. pr-138, of two pages, is mostly the open and the fonts, and
-# nics is one page holding one dense table.
+# nics is one page holding one dense table. One page is enough for the chars without their
+# duplicates: what can make that slow is the number of chars on a page, not of pages.
 @paged(
     "name,check",
     ("pr-138", "chars", 2),
@@ -399,6 +513,8 @@ def pdfplumber_pages(name: str, check: str, pages: int | None) -> Callable[[], N
     ("layout-parser", "text", PAGES),
     ("warn-report", "tables", PAGES),
     ("nics", "tables", 1),
+    ("nics-rotated", "text-tables", 1),
+    ("federal-register", "deduped", 1),
 )
 def test_pdfplumber(benchmark: Any, check: str, name: str, pages: int) -> None:
     benchmark(pdfplumber_pages(name, check, pages))
