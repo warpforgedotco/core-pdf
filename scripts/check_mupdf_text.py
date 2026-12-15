@@ -199,7 +199,8 @@ def main(argv: list[str]) -> int:
             path: (what, known.get(path, ("", UNEXPLAINED))[1])
             for path, what in differences.items()
         }
-        kept = {path: row for path, row in known.items() if path not in found}
+        # A row goes only when a comparison shows the difference is gone.
+        kept = {path: row for path, row in known.items() if len(found.get(path, ())) < 2}
         KNOWN.write_text(
             "".join("\t".join((path, *row)) + "\n" for path, row in sorted((rows | kept).items()))
         )
