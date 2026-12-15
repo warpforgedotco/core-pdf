@@ -77,6 +77,16 @@ def pypdf_data(stream: PdfStream) -> bytes:
         from core_pdf_compat.pypdf.filters import decode_stream_data  # noqa: PLC0415
 
         return decode_stream_data(to_generic(stream))
+    if (
+        isinstance(first, PdfName)
+        and recover_pdf_name(first) in {"FlateDecode", "Fl"}
+        and len(data) == len(stream.raw_data)
+        and data == stream.raw_data
+    ):
+        from core_pdf_compat.pypdf.filters import decode_stream_data  # noqa: PLC0415
+
+        # core-pdf gives a stream that does not decompress, but reads like content, as it is.
+        return decode_stream_data(to_generic(stream))
     if isinstance(first, PdfName) and recover_pdf_name(first) in {"ASCII85Decode", "A85"}:
         from core_pdf_compat.pypdf.filters import warn_missing_ascii85_end  # noqa: PLC0415
 

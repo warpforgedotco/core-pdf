@@ -4,13 +4,16 @@
 
 from __future__ import annotations
 
+from core_pdf.impl.spec.exceptions import PdfParseError
+
 
 class FilterError(Exception):
     pass
 
 
-class FilterParseError(FilterError, ValueError):
-    pass
+class FilterParseError(FilterError, PdfParseError, ValueError):
+    """Data a filter cannot decode. It is a PdfParseError too, so that what tolerates a damaged
+    object tolerates a damaged stream."""
 
 
 class FilterUnsupportedError(FilterError):

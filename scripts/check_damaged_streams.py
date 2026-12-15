@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+"""Check that a page keeps its text when something it uses cannot be read.
+
+Each case is a page of two lines of text, with something broken between them or in their font:
+an image whose dictionary has no end, a form or a font program whose data does not decompress,
+a content stream among several. The text outside what is broken must be found, once.
+
+uv run --all-packages python scripts/check_damaged_streams.py
+"""
+
+from __future__ import annotations
+
+from core_pdf import PdfDocument
+from core_pdf.impl.spec.exceptions import PdfParseError
+from core_pdf.impl.spec.s_07_filters.errors import FilterParseError
+
+# The header of a zlib stream, then a block of a type deflate does not have.
+BROKEN = b"x\x9c" + b"\xff" * 40
+PIXEL = b"x\x9cc``\x00\x00\x00\x03\x00\x01\nendstream"
+FIRST = b"BT /F 12 Tf 20 70 Td (First) Tj ET\n"
+LAST = b"\nBT /F 12 Tf 20 40 Td (Last) Tj ET"
+# Longer than the stretch core searches for the header of an object it cannot read.
+FONT = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica%b>>" % (b" " * 200)
+
+
+def stream(dictionary: bytes, data: bytes) -> bytes:
+    return b"<<%b/Length %d>>\nstream\n%b\nendstream" % (dictionary, len(data), data)
+
+
+def document(contents: bytes, bodies: dict[int, bytes]) -> bytes:
+    """A page whose font is object 5 and whose XObject X is object 6."""
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents " + contents
+        + b"/Resources<</Font<</F 5 0 R>>/XObject<</X 6 0 R>>>>>>",
+        5: FONT,
+    } | bodies  # fmt: skip
+    data = b"%PDF-1.7\n"
+    rows = {}
+    for number, body in sorted(objects.items()):
+        rows[number] = len(data)
+        data += b"%d 0 obj\n%b\nendobj\n" % (number, body)
+    size = max(objects) + 1
+    table = b"".join(
+        b"%010d 00000 n \n" % rows[number] if number in rows else b"0000000000 00000 f \n"
+        for number in range(1, size)
+    )
+    return (
+        data
+        + b"xref\n0 %d\n0000000000 65535 f \n%b" % (size, table)
+        + b"trailer\n<</Root 1 0 R/Size %d>>\nstartxref\n%d\n%%%%EOF\n" % (size, len(data))
+    )
+
+
+def cases() -> dict[str, tuple[bytes, str]]:
+    both = stream(b"", FIRST + b"/X Do" + LAST)
+    flate = b"/Filter/FlateDecode"
+    descriptor = b"<</Type/FontDescriptor/FontName/Sample/Flags 32/FontFile2 8 0 R>>"
+    # With the width of an f and a t, core looks in the program for their ligature.
+    widths = b" ".join([b"500"] * 85)
+    truetype = (
+        b"<</Type/Font/Subtype/TrueType/BaseFont/Sample/FirstChar 32/LastChar 116"
+        b"/Widths[%b]/Encoding/WinAnsiEncoding/FontDescriptor 7 0 R>>" % widths
+    )
+    image = b"/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray"
+    return {
+        "an image whose dictionary has no end": (
+            document(b"4 0 R", {4: both, 6: b"<<" + image + flate + b"\nstream\n" + PIXEL}),
+            "FirstLast",
+        ),
+        "an image that does not decompress": (
+            document(b"4 0 R", {4: both, 6: stream(image + flate, BROKEN)}),
+            "FirstLast",
+        ),
+        "a form that does not decompress": (
+            document(
+                b"4 0 R",
+                {4: both, 6: stream(b"/Type/XObject/Subtype/Form/BBox[0 0 9 9]" + flate, BROKEN)},
+            ),
+            "FirstLast",
+        ),
+        "a font program that does not decompress": (
+            document(b"4 0 R", {4: both, 5: truetype, 7: descriptor, 8: stream(flate, BROKEN)}),
+            "FirstLast",
+        ),
+        "a content stream among three that does not decompress": (
+            document(
+                b"[4 0 R 7 0 R 8 0 R]",
+                {4: stream(b"", FIRST), 7: stream(flate, BROKEN), 8: stream(b"", LAST)},
+            ),
+            "FirstLast",
+        ),
+    }
+
+
+def main() -> int:
+    failures = []
+    if not issubclass(FilterParseError, PdfParseError):
+        failures.append("FilterParseError is not a PdfParseError, so what tolerates one raises")
+    for name, (data, expected) in cases().items():
+        try:
+            with PdfDocument.open(data) as opened:
+                found = "".join(run.text for run in opened.pages[0].chars)
+                opened.pages[0].render().rasterize()
+        except Exception as error:  # noqa: BLE001
+            found = f"{type(error).__name__}: {error}"
+        if found != expected:
+            failures.append(f"{name}: {found!r}, not {expected!r}")
+    print(f"{len(cases())} pages with something broken: {len(failures)} failures")
+    for failure in failures:
+        print(failure)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
