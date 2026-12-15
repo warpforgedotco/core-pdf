@@ -470,7 +470,11 @@ class XRefScanner(xref.XRefScanner):
     ) -> XRefTable:
         entries: XRefTable = {}
         parsed_streams: dict[int, tuple[int, PdfStream]] = {}
-        lexer = PdfLexer(data, semantic_context=semantic_context)
+        # A stream's Length may refer to an object not found yet. It is left unresolved, and the
+        # stream ends at its endstream, rather than the stream lost for want of its length.
+        lexer = PdfLexer(
+            data, reference_resolver=lambda _reference: None, semantic_context=semantic_context
+        )
         search_pos = 0
         scan_end = len(data)
         if stop_at_first_trailer:

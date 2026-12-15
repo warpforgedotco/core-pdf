@@ -120,7 +120,7 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
         except PdfDecryptionError, PdfUnsupportedError:
             raise
         except Exception:
-            return self.recover_indirect_object(lexer, offset)
+            return self.recover_indirect_object(lexer, offset, expected_reference)
 
     def load_compressed_object(self, ref: PdfReference, entry: PdfXRefEntry) -> object:
         stream_number = entry.object_stream
@@ -168,19 +168,25 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
         lexer.close()
 
     def recover_indirect_object(
-        self, lexer: core_pdf.impl.spec.s_07_syntax.lexer.PdfLexer, offset: int
+        self,
+        lexer: core_pdf.impl.spec.s_07_syntax.lexer.PdfLexer,
+        offset: int,
+        expected_reference: PdfReference,
     ) -> object:
+        """The object whose header is near offset: the one referred to, or, if none there has
+        its number, the first."""
         data = lexer.raw_data
         search_start = max(0, offset - 128)
         search_end = min(len(data), offset + 128)
-        header = next(
+        headers = list(
             iter_indirect_object_headers(
                 data, search_start, search_end, source_buffer=lexer.source_buffer
-            ),
-            None,
+            )
         )
-        if header is None:
+        if not headers:
             raise PdfParseError("expected indirect object header")
+        number = expected_reference.object_number
+        header = next((header for header in headers if header[1] == number), headers[0])
         lexer.rewind(header[0])
         return lexer.parse_indirect_object()
 

@@ -355,7 +355,10 @@ class ContentInterpreter:
             if isinstance(raw_xobj, PdfReference)
             else None
         )
-        xobj = self.resolver.resolve(raw_xobj)
+        try:
+            xobj = self.resolver.resolve(raw_xobj)
+        except PdfParseError as error:
+            return self.reject(error, "xobject", None)
         if not isinstance(xobj, PdfStream):
             return self.reject(PdfParseError("XObject resource must be a stream"), "xobject", None)
         xobj_dict = xobj.dictionary
