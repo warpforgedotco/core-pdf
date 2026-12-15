@@ -392,6 +392,14 @@ class PdfLexer(ScannedLexer):
             return length
         return 1 if self.raw_data[pos] == 62 and pos + 1 >= self.data_len else 0
 
+    def ends_unclosed_dictionary(self) -> bool:
+        # With a >> missing, each dictionary still open ends where its object does, which
+        # keeps the entries read: a page with one missing is still a page.
+        if not self.mode.dictionaries or self.raw_data[self.pos : self.pos + 6] != b"endobj":
+            return False
+        self.note_irregular_dictionary()
+        return True
+
     def handle_dictionary_key_error(self) -> bool:
         if not self.mode.dictionaries:
             return False

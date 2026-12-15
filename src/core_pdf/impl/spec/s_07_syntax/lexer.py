@@ -561,6 +561,8 @@ class PdfLexer:
                 self.advance(terminator)
                 break
             if self.raw_data[self.pos] != 47:
+                if self.ends_unclosed_dictionary():
+                    break
                 if self.handle_dictionary_key_error():
                     if self.pos >= self.data_len:
                         raise PdfParseError("unterminated dictionary")
@@ -612,6 +614,10 @@ class PdfLexer:
     def dictionary_end_length(self, pos: int) -> int:
         data = self.raw_data
         return 2 if data[pos] == 62 and pos + 1 < self.data_len and data[pos + 1] == 62 else 0
+
+    def ends_unclosed_dictionary(self) -> bool:
+        """Whether a dictionary without its >> ends here."""
+        return False
 
     def handle_dictionary_key_error(self) -> bool:
         return False
