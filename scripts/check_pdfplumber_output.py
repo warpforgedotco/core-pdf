@@ -10,6 +10,7 @@ Each file is opened by the real pdfplumber and by the facade, and the first MAX_
 of each are compared check by check:
 
 chars: text, fontname, size, x0, x1, top, bottom, matrix, stroking and non-stroking colors.
+deduped: the same of dedupe_chars()'s chars, in order, on the first DEDUPED_PAGES pages.
 rects, lines, curves: every key pdfplumber gives the object.
 images: bbox, srcsize, name, bits, colorspace, imagemask, mcid, tag.
 words: extract_words().
@@ -48,6 +49,9 @@ from typing import Any
 PATTERN = "tests/upstream/**/*.pdf"
 DOWNLOADS = "tests/upstream/pypdf/tests/pdf_cache/"
 MAX_PAGES = 30
+# pdfplumber's dedupe_chars takes time in the square of a page's chars: on every page read, it
+# would double the time this check takes.
+DEDUPED_PAGES = 2
 FLOAT_TOLERANCE = 1e-3
 CHAR_KEYS = (
     "text",
@@ -147,6 +151,9 @@ def images(page: Any) -> list[Any]:
 
 CHECKS: dict[str, Callable[[Any], Any]] = {
     "chars": lambda page: pick(page.chars, CHAR_KEYS),
+    "deduped": lambda page: (
+        pick(page.dedupe_chars().chars, CHAR_KEYS) if page.page_number <= DEDUPED_PAGES else None
+    ),
     "rects": lambda page: pick(page.rects, None),
     "lines": lambda page: pick(page.lines, None),
     "curves": lambda page: pick(page.curves, None),
