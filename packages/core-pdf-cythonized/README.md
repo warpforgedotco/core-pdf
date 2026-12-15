@@ -40,6 +40,12 @@ pure-mode spellings that differ from what one would guess:
   `exceptval(-1)` means `except? -1`, and its callers pay a
   `PyErr_Occurred()` on every -1.
 - `noexcept` is `@cython.exceptval(check=False)`.
+- A `@cython.cfunc` without an `exceptval` is `except? -1`. A method of a `cclass`
+  declared so has its callers ask `PyErr_Occurred()` after every call, not only after a
+  -1, and a `cython.void` one always does: give each the `exceptval` that fits, and
+  return an int rather than void.
+- A `cclass` nothing subclasses is `@cython.final`, so its methods are called directly
+  rather than through its table of methods.
 - An argument annotated with a Python type or a memoryview rejects `None`
   unless it is `typing.Optional[...]` or defaults to `None`.
 - Module-level annotations are ignored: type a C global with

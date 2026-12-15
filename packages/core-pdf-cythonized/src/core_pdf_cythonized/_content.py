@@ -267,6 +267,7 @@ class NativeOperators:
         self.matrix_type = matrix_type
 
 
+@cython.final
 @cython.cclass
 class ContentScanner:
     view: cython.const[cython.uchar][::1]

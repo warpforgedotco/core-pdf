@@ -224,6 +224,7 @@ def first_min(a: object, b: object) -> object:
     return b if b < a else a
 
 
+@cython.final
 @cython.cclass
 class RunAccumulator:
     """The runs a capture state shows, each merged into the pending run when it continues
@@ -289,7 +290,8 @@ class RunAccumulator:
         self.run = None
 
     @cython.cfunc
-    def start(self, run: object) -> cython.void:
+    @cython.exceptval(-1, check=False)
+    def start(self, run: object) -> cython.int:
         # Flush the pending run and make run the pending one.
         self.flush()
         text: str = run.text
@@ -300,6 +302,7 @@ class RunAccumulator:
         self.clusters_after = [run.glyph_clusters]
         self.head = text[:1]
         self.tail = last_char(text)
+        return 0
 
     @cython.cfunc
     def gap_separator(self, left: str, right: str, gap: object) -> str:
@@ -431,6 +434,7 @@ class RunAccumulator:
         return merged
 
 
+@cython.final
 @cython.cclass
 class TextShow:
     """What showing a string shares with the strings around it: the state, its font and
@@ -518,7 +522,8 @@ class TextShow:
     commit_f: object
 
     @cython.cfunc
-    def setup(self, state: object, decoder: object, spec_context: object) -> cython.void:
+    @cython.exceptval(-1, check=False)
+    def setup(self, state: object, decoder: object, spec_context: object) -> cython.int:
         self.state = state
         self.sink = state.sink
         self.decoder = decoder
@@ -560,9 +565,11 @@ class TextShow:
         if self.capture:
             self.load_capture()
             self.pending_line_break = state.pending_line_break
+        return 0
 
     @cython.cfunc
-    def load_text_state(self) -> cython.void:
+    @cython.exceptval(-1, check=False)
+    def load_text_state(self) -> cython.int:
         graphics = self.state.graphics
         self.font_size_value = graphics.font_size
         self.horizontal_scale_value = graphics.horizontal_scale
@@ -584,9 +591,11 @@ class TextShow:
             and self.ce == 0.0
             and self.cf == 0.0
         )
+        return 0
 
     @cython.cfunc
-    def load_matrices(self) -> cython.void:
+    @cython.exceptval(-1, check=False)
+    def load_matrices(self) -> cython.int:
         matrix = self.state.text_matrix
         self.matrix = matrix
         a, b, c, d = matrix[0], matrix[1], matrix[2], matrix[3]
@@ -603,9 +612,11 @@ class TextShow:
             self.B = a * self.cb + b * self.cd
             self.C = c * self.ca + d * self.cc
             self.D = c * self.cb + d * self.cd
+        return 0
 
     @cython.cfunc
-    def load_capture(self) -> cython.void:
+    @cython.exceptval(-1, check=False)
+    def load_capture(self) -> cython.int:
         state = self.state
         options = state.options
         self.options = options
@@ -625,9 +636,11 @@ class TextShow:
         self.accumulator = (
             accumulator if type(accumulator) is RunAccumulator and self.stock_pending else None
         )
+        return 0
 
     @cython.cfunc
-    def commit(self, e: object, f: object) -> cython.void:
+    @cython.exceptval(-1, check=False)
+    def commit(self, e: object, f: object) -> cython.int:
         # The text matrix origin the Python assigns to state.text_matrix here; a state shown
         # through its sink's methods gets it at once, for them to read.
         self.committed = True
@@ -635,14 +648,17 @@ class TextShow:
         self.commit_f = f
         if not self.inline:
             self.state.text_matrix = self.moved_to(self.matrix, e, f)
+        return 0
 
     @cython.cfunc
-    def hand_over(self) -> cython.void:
+    @cython.exceptval(-1, check=False)
+    def hand_over(self) -> cython.int:
         # Give the state the text matrix and line-break flag its own methods read.
         if self.committed:
             self.state.text_matrix = self.moved_to(self.matrix, self.commit_e, self.commit_f)
         if self.inline:
             self.state.pending_line_break = self.pending_line_break
+        return 0
 
     @cython.cfunc
     def piece(self, data: bytes, te_value: object, tf_value: object) -> tuple:
@@ -719,6 +735,7 @@ class TextShow:
         return (self.commit_e, self.commit_f)
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def show(
         self,
         text: str,
@@ -728,7 +745,7 @@ class TextShow:
         adv_x: cython.double,
         adv_y: cython.double,
         glyph_paint: object,
-    ) -> cython.void:
+    ) -> cython.int:
         """A capture state's show_text at the text matrix origin (te_value, tf_value)."""
         state = self.state
         decoder = self.decoder
@@ -777,7 +794,7 @@ class TextShow:
         if span is None:
             if not self.want_glyphs and not self.want_runs:
                 state.sequence = seqno + 1
-                return
+                return 0
             style = layout.style
             if style is None:
                 style = state.new_layout_style(layout, A, B, C, D)
@@ -862,7 +879,7 @@ class TextShow:
             state.glyph_cluster_count += kept_count
             if not self.want_runs:
                 state.sequence = seqno + 1
-                return
+                return 0
 
         Ad: cython.double = as_double(A)
         Bd: cython.double = as_double(B)
@@ -921,7 +938,7 @@ class TextShow:
                 advance_bbox[0], advance_bbox[1], advance_bbox[2], advance_bbox[3]
             ):
                 state.sequence = seqno + 1
-                return
+                return 0
             if accumulator.run is not None and accumulator.try_merge(
                 run_text,
                 advance_bbox[0],
@@ -938,7 +955,7 @@ class TextShow:
                 cluster_tuple,
             ):
                 state.sequence = seqno + 1
-                return
+                return 0
         baseline = (E, F, Ed + adv_x * Ad + adv_y * Cd, Fd + adv_x * Bd + adv_y * Dd)
         provenance = (("source", self.capture_source), ("seqno", seqno), *layout.run_provenance)
         new_run = self.text_run(
@@ -985,6 +1002,7 @@ class TextShow:
             else:
                 state.update_pending_run(new_run)
         state.sequence = seqno + 1
+        return 0
 
 
 def show_text_array(state, array, decoder, spec_context) -> None:

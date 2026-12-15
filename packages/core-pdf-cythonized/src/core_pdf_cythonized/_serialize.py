@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 import cython
+from cython.cimports.core_pdf_cythonized._serialize import INTEGER_SIZE
 from cython.cimports.cpython.bytes import PyBytes_AS_STRING, PyBytes_FromStringAndSize
 from cython.cimports.cpython.long import PyLong_AsLongLongAndOverflow
 from cython.cimports.cpython.mem import PyMem_Free, PyMem_Realloc
-from cython.cimports.libc.stdio import snprintf
 from cython.cimports.libc.string import memcpy
 
 # Containers nested deeper than this go to the spec's serializer, whose Python recursion
@@ -48,6 +48,7 @@ def is_spaced_plain(byte: cython.uchar) -> cython.bint:
     )
 
 
+@cython.final
 @cython.cclass
 class ObjectWriter:
     """core_pdf.impl.spec.s_07_syntax.serialize.serialize_object, in C, for one layout.
@@ -99,6 +100,7 @@ class ObjectWriter:
         return PyBytes_FromStringAndSize(self.buffer, self.size)
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def reserve(self, extra: cython.Py_ssize_t) -> cython.int:
         needed: cython.Py_ssize_t = self.size + extra
         capacity: cython.Py_ssize_t
@@ -116,6 +118,7 @@ class ObjectWriter:
         return 0
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def write(self, data: cython.p_const_char, length: cython.Py_ssize_t) -> cython.int:
         self.reserve(length)
         memcpy(self.buffer + self.size, data, length)
@@ -123,6 +126,7 @@ class ObjectWriter:
         return 0
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def write_byte(self, byte: cython.char) -> cython.int:
         self.reserve(1)
         self.buffer[self.size] = byte
@@ -130,24 +134,39 @@ class ObjectWriter:
         return 0
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def write_bytes(self, data: bytes) -> cython.int:
         return self.write(PyBytes_AS_STRING(data), len(data))
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def write_integer(self, value) -> cython.int:
-        text = cython.declare(cython.char[32])
-        length: cython.int
+        text = cython.declare(cython.char[INTEGER_SIZE])
+        position: cython.int = INTEGER_SIZE
         number: cython.longlong
+        magnitude: cython.ulonglong
         overflow: cython.int = 0
         if type(value) is int:
             number = PyLong_AsLongLongAndOverflow(value, cython.address(overflow))
             if not overflow:
-                length = snprintf(text, 32, b"%lld", number)
-                return self.write(text, length)
+                magnitude = number
+                if number < 0:
+                    magnitude = 0 - magnitude
+                while True:
+                    position -= 1
+                    text[position] = 0x30 + cython.cast(cython.char, magnitude % 10)
+                    magnitude //= 10
+                    if magnitude == 0:
+                        break
+                if number < 0:
+                    position -= 1
+                    text[position] = 0x2D
+                return self.write(text + position, INTEGER_SIZE - position)
         # Large ints, and int subclasses, as the spec's b"%d" % value writes them.
         return self.write_bytes(b"%d" % value)
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def write_name_bytes(self, raw: bytes) -> cython.int:
         data: cython.p_const_uchar = cython.cast(cython.p_const_uchar, PyBytes_AS_STRING(raw))
         length: cython.Py_ssize_t = len(raw)
@@ -169,6 +188,7 @@ class ObjectWriter:
         return 0
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def write_name(self, value) -> cython.int:
         # serialize_name: a PdfName's bytes, a string's Latin-1, other values' bytes().
         if isinstance(value, self.name_type):
@@ -178,6 +198,7 @@ class ObjectWriter:
         return self.write_name_bytes(bytes(value))
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def write_string(self, value) -> cython.int:
         raw: bytes = bytes(value.data)
         data: cython.p_const_uchar = cython.cast(cython.p_const_uchar, PyBytes_AS_STRING(raw))
@@ -186,7 +207,6 @@ class ObjectWriter:
         byte: cython.uchar
         digits: cython.p_const_char
         escape: cython.uchar
-        text = cython.declare(cython.char[8])
         if value.is_literal is False:
             digits = HEX_LOWER if self.spaced else HEX_UPPER
             self.reserve(2 + 2 * length)
@@ -210,8 +230,10 @@ class ObjectWriter:
                     self.buffer[self.size] = byte
                     self.size += 1
                 else:
-                    snprintf(text, 8, b"\\%03o", byte)
-                    memcpy(self.buffer + self.size, text, 4)
+                    self.buffer[self.size] = 0x5C
+                    self.buffer[self.size + 1] = 0x30 + (byte >> 6)
+                    self.buffer[self.size + 2] = 0x30 + ((byte >> 3) & 7)
+                    self.buffer[self.size + 3] = 0x30 + (byte & 7)
                     self.size += 4
                 continue
             escape = LITERAL_ESCAPE[byte]
@@ -227,6 +249,7 @@ class ObjectWriter:
         return 0
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def write_dictionary(self, dictionary: dict) -> cython.int:
         key: object
         item: object
@@ -252,6 +275,7 @@ class ObjectWriter:
         return 0
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def write_array(self, items) -> cython.int:
         item: object
         first: cython.bint = True
@@ -270,6 +294,7 @@ class ObjectWriter:
         return 0
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def write_stream(self, stream) -> cython.int:
         # serialize_stream: the dictionary with its Length rewritten, then the data.
         dictionary: dict = dict(stream.dictionary)
@@ -282,6 +307,7 @@ class ObjectWriter:
         return 0
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def write_value(self, value) -> cython.int:
         # The order of serialize_object's tests, which subclasses of several types rely on.
         cls = type(value)

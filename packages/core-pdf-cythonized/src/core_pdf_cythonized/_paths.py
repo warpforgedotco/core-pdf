@@ -49,6 +49,7 @@ def grow(points: cython.pointer[Points], needed: cython.Py_ssize_t) -> cython.in
     return 0
 
 
+@cython.final
 @cython.cclass
 class PathBuilder:
     points: Points

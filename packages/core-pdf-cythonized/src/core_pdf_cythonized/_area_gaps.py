@@ -113,6 +113,7 @@ def heapify(heap: cython.pointer[Entry], size: cython.Py_ssize_t) -> cython.void
         i -= 1
 
 
+@cython.final
 @cython.cclass
 class AreaGapQueue:
     """The pair queue of pdfminer's group_textboxes, in C.
@@ -186,6 +187,7 @@ class AreaGapQueue:
         PyMem_Free(self.order)
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def set_bounds(
         self,
         index: cython.Py_ssize_t,
@@ -193,13 +195,14 @@ class AreaGapQueue:
         y0: cython.double,
         x1: cython.double,
         y1: cython.double,
-    ) -> cython.void:
+    ) -> cython.int:
         base: cython.pointer[cython.double] = self.bounds + 5 * index
         base[0] = x0
         base[1] = y0
         base[2] = x1
         base[3] = y1
         base[4] = (x1 - x0) * (y1 - y0)
+        return 0
 
     @cython.cfunc
     @cython.exceptval(check=False)
@@ -219,7 +222,8 @@ class AreaGapQueue:
         return entry
 
     @cython.cfunc
-    def push(self, entry: Entry) -> cython.void:
+    @cython.exceptval(-1, check=False)
+    def push(self, entry: Entry) -> cython.int:
         if self.size == self.capacity:
             grown = cython.cast(
                 cython.pointer[Entry],
@@ -232,6 +236,7 @@ class AreaGapQueue:
         self.heap[self.size] = entry
         self.size += 1
         sift_down(self.heap, 0, self.size - 1)
+        return 0
 
     def pop(self):
         """(skip_between, first, second) of the next pair of active ids, or None."""
