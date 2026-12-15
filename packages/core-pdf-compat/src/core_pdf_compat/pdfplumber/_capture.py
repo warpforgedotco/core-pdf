@@ -13,7 +13,6 @@ The rules follow pdfminer.six's ``PDFPageInterpreter`` (pdfminer/pdfinterp.py), 
 from __future__ import annotations
 
 import math
-import os
 from collections.abc import Callable, Iterable
 from typing import Any, NamedTuple, cast
 
@@ -54,11 +53,6 @@ PREDEFINED_COLOR_SPACES = {
     "Indexed": 1,
     "Pattern": 1,
 }
-
-
-# Prototype test switch (perf/direct-char-capture): CORE_PDF_PLUMBER_DIRECT=mix keeps only
-# every other run as placed, so one page mixes both kinds of run.
-DIRECT_MIX = os.environ.get("CORE_PDF_PLUMBER_DIRECT") == "mix"
 
 
 class PlumberContentLexer(PdfminerContentLexer):
@@ -277,20 +271,15 @@ class PlumberTextState(PdfminerTextState):
         # The lexer of each content stream being read, innermost last.
         self.stream_lexers: list[object] = []
         self.in_type3_glyph = 0
-        # Prototype (perf/direct-char-capture). With direct_chars, a run show_glyph_run
-        # would capture is kept as placed in direct_runs, with its mark's fields, and no
-        # GlyphObservation is made of its glyphs: plumber_char_dicts writes its chars from
-        # the decoded glyphs. self.glyphs then holds only the glyphs shown another way,
-        # and the marks index those.
+        # With direct_chars, a run show_glyph_run would capture is kept as placed in
+        # direct_runs, with its mark's fields, and no GlyphObservation is made of its
+        # glyphs: plumber_char_dicts writes its chars from the decoded glyphs. self.glyphs
+        # then holds only the glyphs shown another way, and the marks index those.
         self.direct_chars = False
-        self.direct_mix = DIRECT_MIX
-        self.direct_mixed = 0
         self.direct_runs: list[tuple[Any, ...]] = []
         self.direct_taken = False
         self.direct_style: Any = None
         self.direct_style_fits = False
-        # How many runs and glyphs went each way, for the prototype's report.
-        self.direct_counts = [0, 0, 0, 0]
         # pdfminer.six's F paints nothing and keeps the path, unlike f.
         self.default_handlers["F"] = self.op_F
 
@@ -644,15 +633,8 @@ class PlumberTextState(PdfminerTextState):
             shown = super().show_glyph_run(
                 glyphs, texts, origins, decoder, glyph_paint=glyph_paint, sink=self.direct_sink
             )
-            if shown is None:
-                return None
-            counts = self.direct_counts
-            if self.direct_taken:
-                counts[0] += 1
-                counts[1] += len(glyphs)
+            if shown is None or self.direct_taken:
                 return shown
-            counts[2] += 1
-            counts[3] += len(glyphs)
         else:
             shown = super().show_glyph_run(
                 glyphs, texts, origins, decoder, glyph_paint=glyph_paint, sink=sink
@@ -687,11 +669,6 @@ class PlumberTextState(PdfminerTextState):
         if style is not self.direct_style:
             self.direct_style = style
             self.direct_style_fits = ("source", "annotation_appearance") not in style.provenance
-        if self.direct_mix:
-            # Prototype test switch: leave every other run to the capture.
-            self.direct_mixed += 1
-            if self.direct_mixed % 2:
-                return False
         if (
             not self.direct_style_fits
             or not placed
@@ -850,11 +827,6 @@ class PlumberTextState(PdfminerTextState):
         super().paint_inline_image(state, image)
 
 
-DIRECT_COUNTS = [0, 0, 0, 0, 0, 0]
-"""Prototype counters: runs and glyphs kept as placed, runs and glyphs show_glyph_run
-captured in a direct capture, and the glyphs observed in direct and in classic captures."""
-
-
 def plumber_capture_state(page: PdfPage, direct: bool) -> PlumberTextState:
     state = PlumberTextState(page.document, page_clip=page.effective_page_clip())
     state.lexer_factory = PlumberContentLexer
@@ -885,7 +857,6 @@ def plumber_page_capture(
     try:
         page.consume_contents(state)
         state.run_accumulator.flush()
-        DIRECT_COUNTS[5] += len(state.glyphs)
         return (
             captured_program(state),
             tuple(state.miner_paths),
@@ -913,9 +884,6 @@ def plumber_page_chars_capture(
     try:
         page.consume_contents(state)
         state.run_accumulator.flush()
-        for index, value in enumerate(state.direct_counts):
-            DIRECT_COUNTS[index] += value
-        DIRECT_COUNTS[4] += len(state.glyphs)
         return (
             captured_program(state),
             tuple(state.miner_paths),

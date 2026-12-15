@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import builtins
 import math
-import os
 import re
 import struct
 import warnings
@@ -107,11 +106,6 @@ class LatestCapture:
         previous, self.adapter = self.adapter, adapter
         if previous is not None and previous is not adapter:
             previous.drop_capture()
-
-
-# Prototype switch (perf/direct-char-capture): CORE_PDF_PLUMBER_DIRECT=0 captures every
-# glyph as before.
-DIRECT_CHARS = os.environ.get("CORE_PDF_PLUMBER_DIRECT", "1") != "0"
 
 
 class EnginePageAdapter:
@@ -239,7 +233,7 @@ class EnginePageAdapter:
         )
 
         pdfminer_validate_page_resources(self.page)
-        projected_glyphs: tuple[Any, ...] = self.capture(direct=direct and DIRECT_CHARS).glyphs
+        projected_glyphs: tuple[Any, ...] = self.capture(direct=direct).glyphs
         ligatures, skipped_ligature_parts = pdfminer_ligature_overrides(projected_glyphs)
 
         resolver = self.page.document.resolver

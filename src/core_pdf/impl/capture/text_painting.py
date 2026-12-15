@@ -331,7 +331,7 @@ def show_glyph_run(
     With sink, a run that would be captured is first offered to
     sink(glyphs, texts, style, seqno, linear, origins): when it returns true it has
     taken the run, and no GlyphObservation is made of it; the sequence and cluster counts
-    move as if each glyph had been captured. (Prototype: perf/direct-char-capture.)
+    move as if each glyph had been captured.
     """
     font_decoder: FontDecoder = decoder  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     options = self.options
