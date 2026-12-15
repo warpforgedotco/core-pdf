@@ -17,6 +17,9 @@ no meaning both agree on. Characters are compared after NFKC, without white-spac
 differs when core lacks more than SHARE of MuPDF's characters, and at least FEWEST of them.
 Text that core alone finds is not a difference.
 
+MuPDF gives a blank page for one the page tree lists and the file does not have, which is not
+counted, and opens an image, whatever its name, as a page, which is not compared.
+
 tests/compat/mupdf_differences.tsv lists the differences known, a file and what differs in
 each row, with the reason where it is known. A difference it does not list fails the check,
 and so does one it lists that is gone, so the list stays true; --write writes it again,
@@ -35,6 +38,7 @@ import unicodedata
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 PATTERNS = (
     "tests/upstream/pdfminer.six/**/*.pdf",
@@ -84,10 +88,20 @@ def mupdf_reading(path: str) -> Reading:
 
     pymupdf.TOOLS.mupdf_display_errors(False)
     document = pymupdf.open(path)
+    if not document.is_pdf:
+        return "not a PDF", []
     if document.needs_pass:
         return "locked", []
-    count = len(document)
-    return count, [characters(document[index].get_text()) for index in range(min(PAGES, count))]
+    present = [index for index in range(len(document)) if page_exists(document, index)]
+    return len(present), [characters(document[index].get_text()) for index in present[:PAGES]]
+
+
+def page_exists(document: Any, index: int) -> bool:
+    """Whether the file has the page's object. MuPDF gives a blank page for one it lacks."""
+    try:
+        return document.xref_object(document.page_xref(index)) != "null"
+    except RuntimeError:
+        return True  # There, but too damaged to print.
 
 
 def read_one(path: str) -> None:
