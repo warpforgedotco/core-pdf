@@ -125,8 +125,13 @@ US_LETTER = (0.0, 0.0, 612.0, 792.0)
 
 
 def pdfminer_media_box(page: PdfPage) -> tuple[float, float, float, float]:
-    """The page's MediaBox; pdfminer's PDFPage takes US Letter for a missing or unreadable one."""
-    return page.media_box or US_LETTER
+    """The page's MediaBox; pdfminer's PDFPage takes US Letter for a missing or unreadable one,
+    and places a page by the corners as the PDF gives them, where media_box puts them in order."""
+    try:
+        box = page.document.resolver.resolve_box(page.inherited_values.get("MediaBox"))
+    except ValueError:
+        box = None
+    return box or US_LETTER
 
 
 def pdfminer_base_ctm(page: PdfPage) -> PdfminerMatrix:

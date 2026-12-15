@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from core_pdf.impl.base.collector import pauses_collector
 from core_pdf.impl.base.exceptions import ExtractionScope, PdfParseError
-from core_pdf.impl.base.geometry import clamp01, rect_tuple
+from core_pdf.impl.base.geometry import clamp01, normalize_rect, rect_tuple
 from core_pdf.impl.base.raw_records import RawAnnotation, RawLink
 from core_pdf.impl.base.values import parse_text_string
 from core_pdf.impl.capture.program import DEFAULT_CAPTURE, CaptureOptions, PageProgram
@@ -344,10 +344,12 @@ class PdfPage:
         )
 
     def resolve_box(self, key: str) -> tuple[float, float, float, float] | None:
+        """The page's box, whichever two opposite corners the PDF gives it by (7.9.5)."""
         try:
-            return self.document.resolver.resolve_box(self.inherited_values.get(key))
+            box = self.document.resolver.resolve_box(self.inherited_values.get(key))
         except ValueError:
             return None
+        return None if box is None else normalize_rect(box)
 
     def effective_page_clip(self) -> tuple[float, float, float, float] | None:
         media = self.resolve_box("MediaBox")
