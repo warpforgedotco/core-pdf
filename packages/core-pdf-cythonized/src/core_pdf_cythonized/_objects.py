@@ -42,6 +42,7 @@ def is_python_space(byte: cython.uchar) -> cython.bint:
     return byte == 32 or 9 <= byte <= 13
 
 
+@cython.final
 @cython.cclass
 class ObjectScanner:
     view: cython.const[cython.uchar][::1]

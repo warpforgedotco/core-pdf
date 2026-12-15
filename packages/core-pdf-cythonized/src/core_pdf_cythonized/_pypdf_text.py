@@ -201,6 +201,7 @@ def set_identity(matrix: cython.p_double) -> cython.void:
 
 @cython.cfunc
 @cython.inline
+@cython.exceptval(-1, check=False)
 def load_matrix(values: object, matrix: cython.p_double) -> cython.int:
     i: cython.int
     for i in range(6):
@@ -239,6 +240,7 @@ def length(x: cython.double, y: cython.double) -> cython.double:
     return math_hypot(x, y)
 
 
+@cython.final
 @cython.cclass
 class PypdfGlyphs:
     """What a LegacyFont shows for each string: its text and width.
@@ -307,6 +309,7 @@ def joined_parts(parts: object, direction: object) -> object:
     return "".join(parts)
 
 
+@cython.final
 @cython.cclass
 class PypdfTextWalker:
     """Applies content streams to state, a LegacyTextExtractor without visitors.
@@ -363,6 +366,7 @@ class PypdfTextWalker:
             self.shows[i] = i * 90 in shown
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def load(self) -> cython.int:
         state: object = self.state
         load_matrix(state.cm, self.cm)
@@ -388,6 +392,7 @@ class PypdfTextWalker:
         return 0
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def store(self) -> cython.int:
         state: object = self.state
         state.cm = matrix_list(self.cm)
@@ -410,6 +415,7 @@ class PypdfTextWalker:
 
     @cython.cfunc
     @cython.inline
+    @cython.exceptval(-1, check=False)
     def set_font(self, font: object) -> cython.int:
         if font is not self.font or self.glyphs is None:
             self.font = font
@@ -418,6 +424,7 @@ class PypdfTextWalker:
 
     @cython.cfunc
     @cython.inline
+    @cython.exceptval(-1, check=False)
     def flush(self) -> cython.int:
         if self.text:
             self.output_parts.append(self.text)
@@ -437,6 +444,7 @@ class PypdfTextWalker:
         return self.is_visible
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def positioned(self, string_width: cython.double) -> cython.int:
         # positioned_text, for matrices that are visible().
         current = cython.declare(cython.double[6])
@@ -522,6 +530,7 @@ class PypdfTextWalker:
         return 0
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def add_directional_parts(self, parts: object) -> cython.int:
         # append_directional_text for each part: a direction change completes the run.
         turn: cython.int
@@ -538,6 +547,7 @@ class PypdfTextWalker:
         return 0
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def show(self, data: bytes) -> cython.int:
         # LegacyTextExtractor.show, for text that is visible().
         entry: tuple
@@ -557,6 +567,7 @@ class PypdfTextWalker:
         return self.positioned(0.0)
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def show_array(self) -> cython.int:
         i: cython.int
         item: cython.pointer[Token]
@@ -586,6 +597,7 @@ class PypdfTextWalker:
         return 0
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def moved(self) -> cython.int:
         # What Td, Tm and T* do once they have set the text matrix.
         self.visible_known = False
@@ -595,6 +607,7 @@ class PypdfTextWalker:
         return 0
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def move_text(self, x: cython.double, y: cython.double) -> cython.int:
         self.tm[4] += x * self.tm[0] + y * self.tm[2]
         self.tm[5] += x * self.tm[1] + y * self.tm[3]
@@ -832,6 +845,7 @@ class PypdfTextWalker:
         return True
 
     @cython.cfunc
+    @cython.exceptval(-1, check=False)
     def apply(self, word: cython.p_const_uchar, size: cython.Py_ssize_t) -> cython.int:
         """Apply the operator to its operands; 0 leaves both to core's scanner and process()."""
         op: cython.int = 0
@@ -978,6 +992,7 @@ class PypdfTextWalker:
         return 1
 
     @cython.cfunc
+    @cython.exceptval(-1, check=True)
     def scan_operation(self, p: cython.Py_ssize_t) -> cython.Py_ssize_t:
         """Read and apply the operation at p: where it ends, or -1 to leave it to core."""
         b: cython.p_const_uchar = self.data
