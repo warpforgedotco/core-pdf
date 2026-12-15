@@ -13,8 +13,8 @@ from contextlib import suppress
 from io import BytesIO
 from typing import IO, Any, cast
 
-from core_pdf.impl.base.types import PdfString
-from core_pdf.impl.capture.recovery import content_scanner
+from core_pdf.impl.base.types import PdfName, PdfString
+from core_pdf.impl.capture.recovery import KEYWORD_TOKENS
 from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_content.inline_images import InlineImage, parse_inline_image_dictionary
 from core_pdf.impl.spec.s_07_content.operations import (
@@ -40,6 +40,7 @@ from core_pdf_compat.pypdf.generic import (
     to_core,
     to_generic,
 )
+lazy from core_pdf_cythonized import ContentScanner
 
 logger = logging.getLogger(__name__)
 
@@ -245,7 +246,10 @@ def _scanned_operations(
     """
     stream = BytesIO(data)
     lexer = PdfLexer(data) if work is None else _ImageScanLexer(data)
-    scanner = content_scanner(lexer)
+    # No word is one of core-pdf's object keywords, which its scanner drops with their
+    # operands: pypdf reads R or obj in a content stream as an operator, and charges for it.
+    scanner = ContentScanner(lexer.raw_data, KEYWORD_TOKENS, frozenset(), PdfName.of)
+    scanner.enable_strings(PdfString)
     operands = scanner.operands
     limit = ContentStream._OPERATOR_LENGTH_LIMIT
     # A unit of work is at least a byte of the stream, so a stream shorter than the budget
