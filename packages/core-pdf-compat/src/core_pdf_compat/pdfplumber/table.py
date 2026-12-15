@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import itertools
+from bisect import bisect_left, bisect_right
+from collections import deque
 from collections.abc import Iterable, Mapping
+from heapq import heappop, heappush
 from operator import itemgetter
 from typing import Any
 
@@ -152,6 +155,13 @@ def words_to_edges_v(
     ]
 
 
+def _in_order(bounds: list[float]) -> bool:
+    """Whether bisection can search `bounds`: Python numbers, none less than the one before."""
+    return all(isinstance(bound, (int, float)) for bound in bounds) and all(
+        lower <= upper for lower, upper in itertools.pairwise(bounds)
+    )
+
+
 def edges_to_intersections(
     edges: list[ObjectDict], x_tolerance: float = 1, y_tolerance: float = 1
 ) -> dict[tuple[float, float], dict[str, list[Any]]]:
@@ -161,8 +171,32 @@ def edges_to_intersections(
     """
     intersections: dict[tuple[float, float], dict[str, list[Any]]] = {}
     v_edges, h_edges = [list(filter(lambda x: x["orientation"] == o, edges)) for o in ("v", "h")]
-    for v in sorted(v_edges, key=itemgetter("x0", "top")):
-        for h in sorted(h_edges, key=itemgetter("top", "x0")):
+    if not v_edges:
+        return intersections
+    v_edges.sort(key=itemgetter("x0", "top"))
+    h_edges.sort(key=itemgetter("top", "x0"))
+
+    # With h_edges sorted by top, the two y comparisons below hold for one run of them, found by
+    # bisection. Every edge of the run still gets the full test, in the same order, so the
+    # bisection only has to never leave out an edge that would pass. It is used when both
+    # bounds are in order, which a NaN, or infinite edges with an infinite tolerance, can break,
+    # and are Python numbers; otherwise every edge is tested.
+    max_tops = [h["top"] + y_tolerance for h in h_edges]
+    min_bottoms: list[float] = []
+    bisectable = _in_order(max_tops)
+    if bisectable:
+        min_bottoms = [h["top"] - y_tolerance for h in h_edges]
+        bisectable = _in_order(min_bottoms)
+
+    for v in v_edges:
+        nearby = h_edges
+        if bisectable:
+            start = bisect_left(max_tops, v["top"])
+            # v["bottom"] is read only if some edge passes the first comparison.
+            if start == len(h_edges) or not (v["top"] <= max_tops[start]):
+                continue
+            nearby = h_edges[start : bisect_right(min_bottoms, v["bottom"], lo=start)]
+        for h in nearby:
             if (
                 (v["top"] <= (h["top"] + y_tolerance))
                 and (v["bottom"] >= (h["top"] - y_tolerance))
@@ -177,6 +211,25 @@ def edges_to_intersections(
     return intersections
 
 
+class _EdgeBoxes(dict[tuple[float, float], set[BBox]]):
+    """
+    The bboxes of the edges of one orientation at each intersection, built
+    the first time a point is looked up.
+    """
+
+    def __init__(
+        self, intersections: dict[tuple[float, float], dict[str, list[Any]]], orientation: str
+    ):
+        super().__init__()
+        self.intersections = intersections
+        self.orientation = orientation
+
+    def __missing__(self, point: tuple[float, float]) -> set[BBox]:
+        boxes = set(map(utils.obj_to_bbox, self.intersections[point][self.orientation]))
+        self[point] = boxes
+        return boxes
+
+
 def intersections_to_cells(
     intersections: dict[tuple[float, float], dict[str, list[Any]]],
 ) -> list[BBox]:
@@ -189,42 +242,39 @@ def intersections_to_cells(
     to the edges that touch the intersection.
     """
 
+    v_boxes = _EdgeBoxes(intersections, "v")
+    h_boxes = _EdgeBoxes(intersections, "h")
+
     def edge_connects(p1: tuple[float, float], p2: tuple[float, float]) -> bool:
-        def edges_to_set(edges: list[ObjectDict]) -> set[BBox]:
-            return set(map(utils.obj_to_bbox, edges))
-
-        if p1[0] == p2[0]:
-            common = edges_to_set(intersections[p1]["v"]).intersection(
-                edges_to_set(intersections[p2]["v"])
-            )
-            if len(common):
-                return True
-
-        if p1[1] == p2[1]:
-            common = edges_to_set(intersections[p1]["h"]).intersection(
-                edges_to_set(intersections[p2]["h"])
-            )
-            if len(common):
-                return True
-        return False
+        return (p1[0] == p2[0] and not v_boxes[p1].isdisjoint(v_boxes[p2])) or (
+            p1[1] == p2[1] and not h_boxes[p1].isdisjoint(h_boxes[p2])
+        )
 
     points = sorted(intersections.keys())
-    n_points = len(points)
 
-    def find_smallest_cell(points: list[tuple[float, float]], i: int) -> BBox | None:
-        if i == n_points - 1:
-            return None
-        pt = points[i]
-        rest = points[i + 1 :]
-        # Get all the points directly below and directly right
-        below = [x for x in rest if x[0] == pt[0]]
-        right = [x for x in rest if x[1] == pt[1]]
+    # The points with each x0 and with each top, in the order of `points`. Each point is taken
+    # off the front of both as it is reached, which leaves those directly below and directly
+    # right of it, in order. A NaN can match itself as a key here, so the coordinates are still
+    # compared below.
+    columns: dict[float, deque[tuple[float, float]]] = {}
+    rows: dict[float, deque[tuple[float, float]]] = {}
+    for pt in points:
+        columns.setdefault(pt[0], deque()).append(pt)
+        rows.setdefault(pt[1], deque()).append(pt)
+
+    def find_smallest_cell(pt: tuple[float, float]) -> BBox | None:
+        below = columns[pt[0]]
+        right = rows[pt[1]]
+        below.popleft()
+        right.popleft()
+        # These two scans pass over many points, so each writes out edge_connects for the one
+        # direction its points can connect in.
         for below_pt in below:
-            if not edge_connects(pt, below_pt):
+            if pt[0] != below_pt[0] or v_boxes[pt].isdisjoint(v_boxes[below_pt]):
                 continue
 
             for right_pt in right:
-                if not edge_connects(pt, right_pt):
+                if pt[1] != right_pt[1] or h_boxes[pt].isdisjoint(h_boxes[right_pt]):
                     continue
 
                 bottom_right = (right_pt[0], below_pt[1])
@@ -237,8 +287,7 @@ def intersections_to_cells(
                     return (pt[0], pt[1], bottom_right[0], bottom_right[1])
         return None
 
-    cell_gen = (find_smallest_cell(points, i) for i in range(len(points)))
-    return list(filter(None, cell_gen))
+    return list(filter(None, map(find_smallest_cell, points)))
 
 
 def cells_to_tables(cells: list[BBox]) -> list[list[BBox]]:
@@ -253,49 +302,54 @@ def cells_to_tables(cells: list[BBox]) -> list[list[BBox]]:
         x0, top, x1, bottom = bbox
         return ((x0, top), (x0, bottom), (x1, top), (x1, bottom))
 
-    remaining_cells = list(cells)
+    cells = list(cells)
+    corners = list(map(bbox_to_corners, cells))
 
-    # Iterate through the cells found above, and assign them
-    # to contiguous tables
+    # A table grows in passes over the cells not yet in one, in order. Each pass adds every cell
+    # that shares a corner with the table so far, counting the cells added earlier in that pass.
+    # So when a new cell is added, the cells at its corners that come after it join in the same
+    # pass, and those before it in the next.
 
-    current_corners: set[tuple[float, float]] = set()
-    current_cells: list[BBox] = []
+    # The places in `cells` of the cells with the same corners, and the cells at each corner.
+    places: dict[tuple[tuple[float, float], ...], list[int]] = {}
+    cells_at: dict[tuple[float, float], list[tuple[tuple[float, float], ...]]] = {}
+    for place, cell_corners in enumerate(corners):
+        if cell_corners in places:
+            places[cell_corners].append(place)
+            continue
+        places[cell_corners] = [place]
+        for corner in cell_corners:
+            cells_at.setdefault(corner, []).append(cell_corners)
 
     tables = []
-    while len(remaining_cells):
-        initial_cell_count = len(current_cells)
-        for cell in list(remaining_cells):
-            cell_corners = bbox_to_corners(cell)
-            # If we're just starting a table ...
-            if len(current_cells) == 0:
-                # ... immediately assign it to the empty group
-                current_corners |= set(cell_corners)
-                current_cells.append(cell)
-                remaining_cells.remove(cell)
-            else:
-                # How many corners does this table share with the current group?
-                corner_count = sum(c in current_corners for c in cell_corners)
-
-                # If touching on at least one corner...
-                if corner_count > 0:
-                    # ... assign it to the current group
-                    current_corners |= set(cell_corners)
-                    current_cells.append(cell)
-                    remaining_cells.remove(cell)
-
-        # If this iteration did not find any more cells to append...
-        if len(current_cells) == initial_cell_count:
-            # ... start a new cell group
-            tables.append(list(current_cells))
-            current_corners.clear()
-            current_cells.clear()
-
-    # Once we have exhausting the list of cells ...
-
-    # ... and we have a cell group that has not been stored
-    if len(current_cells):
-        # ... store it.
-        tables.append(list(current_cells))
+    for first_corners in corners:
+        if first_corners not in places:
+            continue
+        # The first cell in no table starts one, and any duplicates of it follow in the same
+        # pass. `this_pass` is a heap, as a sorted list is.
+        this_pass = places.pop(first_corners)
+        next_pass: list[int] = []
+        table: list[BBox] = []
+        while this_pass:
+            place = heappop(this_pass)
+            table.append(cells[place])
+            for corner in corners[place]:
+                # Popped, as the cells at a corner join when it is first reached.
+                for touching in cells_at.pop(corner, ()):
+                    duplicates = places.pop(touching, None)
+                    if duplicates is None:
+                        continue
+                    later = duplicates[bisect_right(duplicates, place) :]
+                    for later_place in later:
+                        heappush(this_pass, later_place)
+                    # pdfplumber removes the first equal cell from those remaining, not the one
+                    # it added, so as many of the first duplicates go as were added in this
+                    # pass, and the next pass adds the rest. Without duplicates, that is the
+                    # cell itself if it comes before `place`.
+                    next_pass.extend(duplicates[len(later) :])
+            if not this_pass:
+                this_pass, next_pass = sorted(next_pass), []
+        tables.append(table)
 
     # Sort the tables top-to-bottom-left-to-right based on the value of the
     # topmost-and-then-leftmost coordinate of a table.
