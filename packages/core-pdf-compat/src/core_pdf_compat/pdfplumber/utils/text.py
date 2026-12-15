@@ -5,6 +5,7 @@ import itertools
 import logging
 import re
 import string
+from collections import defaultdict
 from collections.abc import Callable, Generator, Iterable
 from operator import itemgetter
 from re import Match, Pattern
@@ -746,5 +747,17 @@ def dedupe_chars(
                 for x_cluster in cluster_objects(y_cluster, itemgetter("x0"), tolerance):
                     yield min(x_cluster, key=pos_key)
 
-    deduped = yield_unique_chars(chars)
-    return sorted(deduped, key=chars.index)
+    if not isinstance(chars, list):
+        return sorted(yield_unique_chars(chars), key=chars.index)
+
+    # The order is chars.index's, the first equal char, found among the chars at the same
+    # position rather than by comparing every char before it.
+    deduped = list(yield_unique_chars(chars))
+    placed = defaultdict(list)
+    for i, char in enumerate(chars):
+        placed[pos_key(char)].append((i, char))
+
+    def index(char: T_obj) -> int:
+        return next(i for i, other in placed[pos_key(char)] if other is char or other == char)
+
+    return sorted(deduped, key=index)
