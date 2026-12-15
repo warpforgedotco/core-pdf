@@ -33,6 +33,7 @@ from core_pdf.impl.spec.s_08_graphics.matrix import multiply_affine
 from core_pdf_compat._text_state import (
     IDENTITY_MATRIX,
     TextMachine,
+    character_direction,
     ensure_line_break,
     legacy_base_table,
     number_operand,
@@ -56,6 +57,7 @@ lazy from core_pdf_compat.pypdf._core_metrics import core_font_widths
 lazy from core_pdf_compat.pypdf._generic_content import inline_image_spans
 lazy from core_pdf_compat.pypdf._layout import layout_text
 lazy from core_pdf_compat.pypdf.errors import LimitReachedError, PdfReadError
+lazy from core_pdf_cythonized import PypdfGlyphs, PypdfTextWalker
 
 
 def pypdf_data(stream: PdfStream) -> bytes:
@@ -206,6 +208,10 @@ def check_number_lengths(data: bytes) -> None:
 def lexed_operations(data: bytes) -> Iterator[ContentOperation]:
     """iter_content_operations, with PypdfContentFallback and pypdf's number length limit."""
     check_number_lengths(data)
+    return scanned_operations(data)
+
+
+def scanned_operations(data: bytes) -> Iterator[ContentOperation]:
     lexer = PdfLexer(data)
     scanner = content_scanner(lexer)
     step = PypdfContentFallback(lexer, scanner.operands, None, None)
@@ -224,6 +230,73 @@ def lexed_operations(data: bytes) -> Iterator[ContentOperation]:
             yield operation
 
 
+class OperationReader:
+    """Reads the operations PypdfTextWalker leaves, as content_operations does."""
+
+    __slots__ = ("data", "lexer", "scanner", "step")
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.lexer: PdfLexer | None = None
+
+    def __call__(self, position: int) -> tuple[str, tuple[Any, ...], int] | None:
+        """The operation at position and its end, or None at the end of the data.
+
+        The operator is "" for one core reads from a malformed number, which pypdf_numbers
+        splits: its parts join the operations after it.
+        """
+        lexer = self.lexer
+        if lexer is None:
+            lexer = self.lexer = PdfLexer(self.data)
+            self.scanner = content_scanner(lexer)
+            self.step = PypdfContentFallback(lexer, self.scanner.operands, None, None)
+        scanner = self.scanner
+        lexer.pos = position
+        while True:
+            scanner.pos = lexer.pos
+            result = scanner.next_operation()
+            if isinstance(result, tuple):
+                lexer.pos = scanner.pos
+                operation = result
+            else:
+                step = self.step(result)
+                if step is None:
+                    return None
+                if step is False:
+                    continue
+                operation = step
+            operator, operands = operation
+            if operator and operator[0] in NUMBER_START:
+                return "", (), position
+            check_operator_start(operator)
+            return operator, operands, lexer.pos
+
+
+def content_parts(data: bytes) -> list[bytes]:
+    """The parts of the data between inline images, as core_operations reads them."""
+    if b"BI" not in data or INLINE_IMAGE_START.search(data) is None:
+        return [data]
+    parts = []
+    position = 0
+    for start, end, _ in inline_image_spans(data):
+        parts.append(data[position:start])
+        position = end
+    parts.append(data[position:])
+    return parts
+
+
+def remaining_operations(parts: list[bytes], position: int) -> Iterator[ContentOperation]:
+    """content_operations from a position in the first part, whose number lengths are checked."""
+
+    def operations() -> Iterator[ContentOperation]:
+        yield from scanned_operations(parts[0][position:])
+        for part in parts[1:]:
+            yield "BI", ()
+            yield from lexed_operations(part)
+
+    return pypdf_numbers(operations())
+
+
 NUMBER_START = frozenset("+-.0123456789")
 # What pypdf's content stream parser reads an operator or a number from.
 OPERATOR_START = frozenset(string.ascii_letters + "'\"") | NUMBER_START
@@ -237,6 +310,14 @@ def pypdf_number(text: str) -> int | float:
     return float(FloatObject(value)) if b"." in value else int(NumberObject(value))
 
 
+def check_operator_start(operator: str) -> None:
+    if operator and operator[0] not in OPERATOR_START:
+        # pypdf reads an object there, and none starts with that character.
+        raise PdfReadError(
+            f"Invalid Elementary Object starting with {operator[0].encode('latin-1')!r}"
+        )
+
+
 def pypdf_numbers(operations: Iterator[ContentOperation]) -> Iterator[ContentOperation]:
     """Split the operators core reads from a malformed number, as pypdf's parser does.
 
@@ -245,11 +326,7 @@ def pypdf_numbers(operations: Iterator[ContentOperation]) -> Iterator[ContentOpe
     """
     pending: list[Any] = []
     for operator, operands in operations:
-        if operator and operator[0] not in OPERATOR_START:
-            # pypdf reads an object there, and none starts with that character.
-            raise PdfReadError(
-                f"Invalid Elementary Object starting with {operator[0].encode('latin-1')!r}"
-            )
+        check_operator_start(operator)
         if operator and operator[0] in NUMBER_START:
             prefix = NUMBER_PREFIX.match(operator)
             length = prefix.end() if prefix is not None else 0
@@ -282,6 +359,7 @@ class LegacyFont(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
     interpretable: bool = True
     simple_byte_table: tuple[tuple[tuple[str, ...], float], ...] | None = None
     parts_cache: dict[bytes, tuple[tuple[str, ...], float]] | None = None
+    walker_glyphs: PypdfGlyphs | None = None
 
     __hash__ = None  # type: ignore[assignment]
 
@@ -305,6 +383,16 @@ class LegacyFont(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
         )
         self.simple_byte_table = built
         return built
+
+    def glyphs(self) -> PypdfGlyphs:
+        """decode_parts for PypdfTextWalker."""
+        glyphs = self.walker_glyphs
+        if glyphs is None:
+            table = None
+            if not self.decoder.is_cid_font and self.encoding_table is not None:
+                table = self.get_simple_byte_table(self.encoding_table)
+            glyphs = self.walker_glyphs = PypdfGlyphs(table, character_direction)
+        return glyphs
 
     def decode_parts(self, data: bytes) -> tuple[tuple[str, ...], float]:
         if not self.decoder.is_cid_font and self.encoding_table is not None:
@@ -573,6 +661,14 @@ class TextOptions(GeneratedRecord):
     layout: bool = False
 
     @property
+    def has_visitor(self) -> bool:
+        return (
+            self.visitor_text is not None
+            or self.visitor_operand_before is not None
+            or self.visitor_operand_after is not None
+        )
+
+    @property
     def is_plain(self) -> bool:
         return self == TextOptions(reader=self.reader)
 
@@ -588,6 +684,9 @@ class UnknownFont:
 
     def decode_parts(self, data: bytes) -> tuple[tuple[str, ...], float]:
         return ("\ufffd",) * len(data), 500.0 * len(data)
+
+    def glyphs(self) -> PypdfGlyphs:
+        return PypdfGlyphs(None, character_direction)
 
 
 UNKNOWN_FONT = UnknownFont()
@@ -1369,6 +1468,8 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         if data is None:
             content_streams = streams if streams is not None else self.page.content_streams
             data = b"\n".join(pypdf_data(stream) for stream in content_streams)
+        if not self.options.has_visitor:
+            return self.extract_unvisited(data)
         parsed = list(content_operations(data))
         before, after = self.options.visitor_operand_before, self.options.visitor_operand_after
         for operator, operands in parsed:
@@ -1377,22 +1478,46 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
                 visited_operands = [to_generic(item, self.options.reader) for item in operands]
             if before is not None:
                 before(visited_operator, visited_operands, self.cm, self.tm)
-            if operator == "Do" and operands:
-                self.flush()
-                previous = self.output_last
-                self.output_last = ensure_line_break(self.output_parts, self.output_last)
-                if self.output_last != previous:
-                    self.visit("\n")
-                self.paint_form_xobject(operands)
-                self.text = ""
-                self.remember_position()
-            else:
-                self.process(operator, operands)
+            self.apply(operator, operands)
             if after is not None:
                 after(visited_operator, visited_operands, self.cm, self.tm)
         if self.text:
             self.flush()
         return "".join(self.output_parts)
+
+    def extract_unvisited(self, data: bytes) -> str:
+        """extract() with the compiled loop, which calls no visitor."""
+        walker = PypdfTextWalker(
+            self, self.options.orientations, self.find_font, character_direction
+        )
+        parts = content_parts(data)
+        for index, part in enumerate(parts):
+            check_number_lengths(part)
+            position = walker.walk(part, OperationReader(part), self.apply)
+            if position is not None:
+                for operator, operands in remaining_operations(parts[index:], position):
+                    self.apply(operator, operands)
+                break
+        self.flush()
+        return "".join(self.output_parts)
+
+    def find_font(self, name: str) -> LegacyFont | UnknownFont:
+        # pypdf shows the text of a font it cannot find with its "Unknown" font.
+        font = self.fonts.get(name)
+        return UNKNOWN_FONT if font is None else font
+
+    def apply(self, operator: str, operands: tuple[object, ...]) -> None:
+        if operator != "Do" or not operands:
+            self.process(operator, operands)
+            return
+        self.flush()
+        previous = self.output_last
+        self.output_last = ensure_line_break(self.output_parts, self.output_last)
+        if self.output_last != previous:
+            self.visit("\n")
+        self.paint_form_xobject(operands)
+        self.text = ""
+        self.remember_position()
 
     def paint_form_xobject(self, operands: tuple[object, ...]) -> None:
         if not operands:

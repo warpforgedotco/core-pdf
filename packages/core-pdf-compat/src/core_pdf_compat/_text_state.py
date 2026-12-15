@@ -101,6 +101,13 @@ def is_neutral_character(character: str) -> bool:
     return any(start <= character <= end for start, end in NEUTRAL_CHARACTER_RANGES)
 
 
+def character_direction(character: str) -> int:
+    """1 for a right-to-left character, -1 for a left-to-right one, 0 for a neutral one."""
+    if is_neutral_character(character):
+        return 0
+    return 1 if is_rtl_character(character) else -1
+
+
 def append_directional_text(text: str, rtl: bool, value: str) -> tuple[str, bool, str]:
     """Add ``value`` to the run ``text`` in display order.
 

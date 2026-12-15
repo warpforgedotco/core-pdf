@@ -56,6 +56,7 @@ class _FontView:
                     space_width=font.natural_space_width,
                     simple_byte_table=None,
                     parts_cache=None,
+                    walker_glyphs=None,
                 )
             )
         )
