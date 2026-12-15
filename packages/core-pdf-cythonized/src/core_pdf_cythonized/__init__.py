@@ -72,6 +72,7 @@ lazy from core_pdf_cythonized._outline import (
     outline_simple,
 )
 lazy from core_pdf_cythonized._paths import fill_edge_rows, flatten_path_commands, path_bounds
+lazy from core_pdf_cythonized._pypdf_text import PypdfGlyphs, PypdfTextWalker
 lazy from core_pdf_cythonized._rect import fill_rect_coverage
 lazy from core_pdf_cythonized._sample_blit import (
     alpha_channel,
@@ -117,6 +118,8 @@ __all__ = (
     "place_glyphs",
     "plumber_char_dicts",
     "run_matrices",
+    "PypdfGlyphs",
+    "PypdfTextWalker",
     "ObjectWriter",
     "collect_references",
     "AreaGapQueue",
