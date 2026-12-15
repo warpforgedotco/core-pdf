@@ -23,6 +23,7 @@ from core_pdf.impl.spec.s_07_content.operations import (
 )
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf_compat.pypdf._configuration import get_configuration
+from core_pdf_compat.pypdf._generic_read import read_array
 from core_pdf_compat.pypdf._image_inline import read_inline_image_data
 from core_pdf_compat.pypdf.errors import LimitReachedError, PdfReadError
 from core_pdf_compat.pypdf.generic import (
@@ -212,6 +213,13 @@ SCANNED_OPERANDS = 16
 MALFORMED_NUMBER = re.compile(rb"[+.0-9-][+,.0-9-]*")
 
 
+class _ArrayBudget:
+    """The work left to an array that read_array reads."""
+
+    def __init__(self, remaining: int) -> None:
+        self.remaining_budget = remaining
+
+
 class _ImageScanLexer(PdfLexer):
     """ContentStream's lexer, but a malformed number in an array or dictionary is pypdf's."""
 
@@ -224,11 +232,12 @@ class _ImageScanLexer(PdfLexer):
         return super().parse_keyword(value)
 
 
-def _operands_between(lexer: PdfLexer, start: int, end: int) -> list[Any]:
-    """Every operand from ``start`` to ``end``, the ones the scanner dropped included."""
-    operands = []
+def _operands_between(lexer: PdfLexer, start: int, end: int, most: int) -> list[Any]:
+    """Every operand from ``start`` to ``end``, the ones the scanner dropped included, but no
+    further than one past ``most``, the work left to charge them to."""
+    operands: list[Any] = []
     lexer.pos = start
-    while lexer.skip_ignored_at(lexer.pos) < end:
+    while len(operands) <= most and lexer.skip_ignored_at(lexer.pos) < end:
         token = parse_content_token(lexer)
         if token is not None and not token.is_operator:
             operands.append(token.value)
@@ -265,7 +274,7 @@ def _scanned_operations(
         if work is not None and scanner.pos - start > uncounted:
             values: Sequence[Any] = operands if operation is None else operation[1]
             if len(values) == SCANNED_OPERANDS:
-                values = _operands_between(lexer, start, scanner.pos)
+                values = _operands_between(lexer, start, scanner.pos, work.remaining)
             elif charged:
                 values = values[charged:]
             work.tokens(values, operation is not None)
@@ -288,7 +297,12 @@ def _scanned_operations(
             token = parse_content_token(lexer)
         except PdfParseError as error:
             if str(error) == "unterminated array" and b"<<" not in data[start:]:
-                return  # pypdf ends an array where the data ends.
+                # pypdf ends an array where the data ends, and limits it like any other.
+                if work is not None and len(data) - start > uncounted:
+                    work.top_level(1)
+                    stream.seek(start)
+                    read_array(stream, None, parsing_budget=_ArrayBudget(work.remaining))
+                return
             if data[start] in b")]>":
                 before = max(0, start - 20)
                 raise PdfParseError(
