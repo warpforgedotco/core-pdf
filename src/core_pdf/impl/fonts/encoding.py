@@ -61,6 +61,24 @@ def normalized_base_font_name(base_font_name: str | None) -> str | None:
     return recover_strip_subset_tag(base_font_name)
 
 
+def type3_text_names(differences: dict[int, str]) -> dict[int, str]:
+    """A Type 3 font's differences with the names that stand for a character code replaced by
+    a name of that character, for its text only: CharProcs is keyed by the real names.
+
+    dvips, pdfTeX and others name a bitmap font's glyphs by their codes, a65 for A. The names
+    a1 to a206 are also ITC Zapf Dingbats', but a Type 3 font is not that font. A code that is
+    no Latin-1 character (TeX has ligatures below 32) says nothing about its text."""
+    names = {}
+    for code, name in differences.items():
+        number = name[1:]
+        if name[:1] == "a" and number.isascii() and number.isdecimal() and len(number) <= 3:
+            value = int(number)
+            printable = 32 <= value < 127 or 160 <= value < 256
+            name = f"uni{value:04X}" if printable else ".notdef"
+        names[code] = name
+    return names
+
+
 def build_glyph_decode_table(
     base_font_name: str | None, differences: dict[int, str]
 ) -> tuple[tuple[str, ...], bool] | None:
@@ -266,13 +284,14 @@ class FontEncoding:
             authoritative_builtin=builtin_encoding_authoritative,
             context=semantic_context,
         )
+        text_names = type3_text_names(differences) if is_type3 else differences
         if builtin_encoding_authoritative:
             encoding_decode_table = tuple(
                 unicode_for_glyph_name(name) or "" for name in simple_encoding_glyph_names
             )
         else:
             key = base_encoding or ("Type3" if is_type3 else "")
-            encoding_decode_table = build_decode_table(key, differences, context=semantic_context)
+            encoding_decode_table = build_decode_table(key, text_names, context=semantic_context)
         self.is_cid_font = is_cid_font
         self.truetype_symbolic = (
             not is_cid_font
@@ -288,7 +307,7 @@ class FontEncoding:
         )
         self.simple_encoding_glyph_names = simple_encoding_glyph_names
         self.encoding_decode_table = encoding_decode_table
-        glyph_decode = build_glyph_decode_table(base_font_name, differences)
+        glyph_decode = build_glyph_decode_table(base_font_name, text_names)
         if glyph_decode is None:
             self.glyph_decode_table = None
             self.glyph_decode_table_authoritative = False

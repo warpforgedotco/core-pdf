@@ -6,7 +6,6 @@ tests/upstream/pypdf/resources/FormTestFromOo.pdf	text of page 1	MuPDF also read
 tests/upstream/pypdf/tests/pdf_cache/BreezeMan2.pdf	text of page 1	damaged file: core has the same first page as pypdf, MuPDF the same as pdfminer
 tests/upstream/pypdf/tests/pdf_cache/UninterpretableType3Font.pdf	text of page 1	the font gives its characters no meaning: MuPDF gives their codes
 tests/upstream/pypdf/tests/pdf_cache/WS_T.483.8-2016.pdf	text of page 1 2 3 4 5	some fonts give their characters no meaning: MuPDF gives their codes
-tests/upstream/pypdf/tests/pdf_cache/ascii charset.pdf	text of page 1 2 3 4 5	core is wrong: it takes a LaTeX Type 3 font's glyph names for ZapfDingbats'
 tests/upstream/pypdf/tests/pdf_cache/iss2866.pdf	text of page 1	core is right, as pypdf: MuPDF gives the font's codes for its characters
 tests/upstream/pypdf/tests/pdf_cache/iss2877.pdf	42 of 43 pages	core is wrong: it drops a page whose dictionary lacks a closing >>, which pypdf keeps
 tests/upstream/pypdf/tests/pdf_cache/tika-930513.pdf	page 5 raises FilterParseError	the page's only content stream does not decompress, and MuPDF finds no text on it either
