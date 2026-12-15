@@ -4,12 +4,15 @@
 
 Each case is a page of two lines of text, with something broken between them or in their font:
 an image whose dictionary has no end, a form or a font program whose data does not decompress,
-a content stream among several. The text outside what is broken must be found, once.
+a content stream among several. The text outside what is broken must be found, once. What a
+content stream gives before the damage that stops it must be found too.
 
 uv run --all-packages python scripts/check_damaged_streams.py
 """
 
 from __future__ import annotations
+
+import zlib
 
 from core_pdf import PdfDocument
 from core_pdf.impl.spec.exceptions import PdfParseError
@@ -65,7 +68,14 @@ def cases() -> dict[str, tuple[bytes, str]]:
         b"/Widths[%b]/Encoding/WinAnsiEncoding/FontDescriptor 7 0 R>>" % widths
     )
     image = b"/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray"
+    # The text, in a block of its own, and then one of a type deflate does not have.
+    compressor = zlib.compressobj()
+    started = compressor.compress(FIRST) + compressor.flush(zlib.Z_FULL_FLUSH) + b"\xff" * 40
     return {
+        "a content stream damaged after its first line": (
+            document(b"4 0 R", {4: stream(flate, started)}),
+            "First",
+        ),
         "an image whose dictionary has no end": (
             document(b"4 0 R", {4: both, 6: b"<<" + image + flate + b"\nstream\n" + PIXEL}),
             "FirstLast",

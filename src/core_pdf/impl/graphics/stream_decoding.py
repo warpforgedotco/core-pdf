@@ -607,7 +607,31 @@ def inflate(data: bytes) -> tuple[bytes, bool]:
 
     if looks_like_pdf_content_stream(data):
         return bytes(data), True
+    if tried_default and (readable := inflated_prefix(data)):
+        return readable, False
     raise FilterParseError("invalid FlateDecode stream")
+
+
+def inflated_prefix(data: bytes) -> bytes:
+    """What a zlib stream gives before the damage that stops it, or nothing."""
+    decoder = zlib.decompressobj()
+    parts = []
+    # zlib gives nothing from the call that meets the damage, so each call before it is kept
+    # and that one repeated from a copy, in smaller steps.
+    position = 0
+    step = 1 << 16
+    while position < len(data):
+        before = decoder.copy()
+        try:
+            parts.append(decoder.decompress(data[position : position + step]))
+        except zlib.error:
+            if step == 1:
+                break
+            decoder = before
+            step >>= 4
+            continue
+        position += step
+    return b"".join(parts)
 
 
 def recover_flate(data: bytes, wbits: int = zlib.MAX_WBITS) -> bytes | None:
