@@ -164,6 +164,7 @@ class PdfminerTextState(TextState):
             ),
         )
         self.cursor = 0.0
+        self.page_paint: GlyphPaint | None = None
         # pdfminer's text line matrix holds a vertical cursor beside the horizontal one:
         # vertical writing moves it, and horizontal writing leaves it.
         self.vertical_cursor = 0.0
@@ -553,9 +554,7 @@ class PdfminerTextState(TextState):
         captured = self.glyphs
         start = len(captured)
         if (
-            self.show_glyph_run(
-                tuple(run), texts, origins, decoder, glyph_paint=self.shared_paint()
-            )
+            self.show_glyph_run(tuple(run), texts, origins, decoder, glyph_paint=self.one_paint())
             is None
         ):
             for index, decoded in enumerate(run):
@@ -598,7 +597,7 @@ class PdfminerTextState(TextState):
             decoder,
             0.0,
             0.0,
-            glyph_paint=self.shared_paint(),
+            glyph_paint=self.one_paint(),
         )
         if len(self.glyphs) == start:
             return None
@@ -606,6 +605,19 @@ class PdfminerTextState(TextState):
             a, b, c, d, le, lf = line_ctm
             self.glyph_matrices[start] = (a, b, c, d, x * a + 0 * c + le, x * b + 0 * d + lf)
         return start
+
+    def one_paint(self) -> GlyphPaint:
+        """The paint every glyph of the page is captured with: the first one's.
+
+        pdfminer.six's chars carry no paint, and neither this facade nor pdfplumber's or
+        unstructured's reads a captured glyph's, so it is not made again each time an
+        operator changes the colour or the graphics state. A glyph is hidden, or pushes a
+        clip, by the text layout, which is made from the state itself.
+        """
+        paint = self.page_paint
+        if paint is None:
+            paint = self.page_paint = self.shared_paint()
+        return paint
 
     def pdfminer_width(self, key: tuple[Any, ...]) -> float:
         """The advance pdfminer gives a glyph, in text space units per font size unit,
