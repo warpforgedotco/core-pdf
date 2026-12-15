@@ -227,7 +227,8 @@ def blend_shading_colors(
     same for pixels of one colour; arguments gives the evaluator's input (a number, or a tuple
     of them) at the given positions of keys. Colours are found in the order they first
     appear; when one fails, the pixels before it are painted and its error raised. With
-    many_colors, the colours of a device colour model are converted in one pass. known holds
+    many_colors, the colours of a device colour model are converted in one pass, in any
+    blending space, and one at a time only when one fails there. known holds
     the inputs (sorted) and colours earlier bands of the same shading found, as two arrays,
     and gains this band's, up to SHADING_KNOWN_LIMIT inputs."""
     ix0, iy0 = origin
@@ -282,8 +283,10 @@ def blend_shading_colors(
     # A colour space other than a device one converts every colour in one pass.
     batch = evaluate.many(inputs) if isinstance(evaluate, SpaceEvaluator) and inputs else None
     palette = (
-        device_palette(evaluate, color_model, inputs, batch, fill_opacity, rendering, shading_alpha)
-        if many_colors and not in_space and inputs
+        device_palette(
+            self, evaluate, color_model, inputs, batch, fill_opacity, rendering, shading_alpha
+        )
+        if many_colors and inputs
         else None
     )
     if palette is not None:
@@ -436,6 +439,7 @@ def process_background(item: ShadingItem, space: ColorSpace) -> tuple[float, ...
 
 
 def device_palette(
+    self: RasterTarget,
     evaluate: Callable[..., tuple[float, ...]],
     color_model: str,
     inputs: list[Any],
@@ -444,9 +448,11 @@ def device_palette(
     rendering: ColorRendering,
     shading_alpha: float | None,
 ) -> Any:
-    """The RGBA of each input's colour, (n, 4), found as shading_rgba finds one but for all at
-    once: a mesh can have tens of thousands of colours. None when a colour fails, or the
-    colour model is not a device one, so that they are found one at a time instead."""
+    """Each input's colour in the current space's components and its alpha, (n, 4), found as
+    shading_rgba and shading_space_color find one but for all at once: a mesh can have tens of
+    thousands of colours, and a shading in a CMYK or gray group or mask hundreds of thousands.
+    None when a colour fails, or the colour model is not a device one, so that they are found
+    one at a time instead."""
     count = DEVICE_COMPONENTS.get(color_model)
     if count is None:
         return None
@@ -476,18 +482,35 @@ def device_palette(
         or not numpy.isfinite(components).all()
     ):
         return None
+    mode = self.space_mode
     palette = numpy.empty((len(components), 4), dtype=numpy.int32)
     palette[:, 3] = alpha
     if color_model == "DeviceGray" or components.shape[1] == 1:
+        # A gray level is black alone in a CMYK group (10.4.2.3), so it leaves C, M and Y 0.
         gray = numpy.clip(numpy.rint(components[:, 0] * 255.0), 0, 255)
-        palette[:, :3] = gray[:, None]
-    elif color_model == "DeviceCMYK" and components.shape[1] >= count:
+        palette[:, :3] = 255 if mode is SpaceMode.CMY else gray[:, None]
+        return palette
+    if color_model == "DeviceCMYK" and components.shape[1] >= count:
         cmyk = numpy.clip(numpy.rint(numpy.clip(components[:, :4], 0, 1) * 255.0), 0, 255)
-        palette[:, :3] = cmyk_components_to_srgb(cmyk / 255, rendering=rendering)
+        if mode is SpaceMode.CMY or mode is SpaceMode.BLACK:
+            # The colour keeps its CMYK there, and needs no sRGB.
+            palette[:, :3] = spaces.plane_bytes(cmyk.astype(numpy.uint8), mode)
+            return palette
+        rgb = cmyk_components_to_srgb(cmyk / 255, rendering=rendering)
     elif components.shape[1] >= 3:
-        palette[:, :3] = numpy.clip(numpy.rint(components[:, :3] * 255.0), 0, 255)
+        rgb = numpy.clip(numpy.rint(components[:, :3] * 255.0), 0, 255).astype(numpy.uint8)
     else:
         return None
+    if mode is SpaceMode.RGB:
+        palette[:, :3] = rgb
+    elif mode is SpaceMode.GRAY:
+        palette[:, :3] = spaces.gray_bytes(rgb)[:, None]
+    else:
+        try:
+            cmyk = spaces.srgb_colors_to_cmyk(rgb, self.space_profile)
+        except Exception:  # noqa: BLE001 - one at a time stops at the colour that fails
+            return None
+        palette[:, :3] = spaces.plane_bytes(cmyk, mode)
     return palette
 
 

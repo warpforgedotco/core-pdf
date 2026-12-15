@@ -124,12 +124,14 @@ def memoized_cms_transform(
     width = channels * 2
     raw = samples.tobytes()
     keys = [raw[start : start + width] for start in range(0, rows * width, width)]
-    missing = [index for index, row in enumerate(keys) if row not in memo]
+    # Held here once found, as another thread may empty the memo at any time.
+    found = [memo.get(row) for row in keys]
+    missing = [index for index, color in enumerate(found) if color is None]
     if missing:
         converted = cms_transform(profile, color_space, intent, flags, samples[missing]).tobytes()
         for position, index in enumerate(missing):
-            memo[keys[index]] = converted[3 * position : 3 * position + 3]
-    result = numpy.frombuffer(bytearray(b"".join(map(memo.__getitem__, keys))), dtype=numpy.uint8)
+            found[index] = memo[keys[index]] = converted[3 * position : 3 * position + 3]
+    result = numpy.frombuffer(bytearray().join(filter(None, found)), dtype=numpy.uint8)
     if len(memo) > MEMO_LIMIT:
         memo.clear()
     return result.reshape(rows, 3)

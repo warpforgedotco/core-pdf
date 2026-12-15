@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import suppress
 from itertools import batched
 from typing import Any
@@ -43,7 +44,7 @@ from core_pdf.impl.spec.s_08_graphics.image_spec import (
     image_smask_in_data,
 )
 from core_pdf.impl.spec.standards import SemanticContext
-lazy from core_pdf.impl.graphics.device_profiles import convert_cmyk_bytes
+lazy from core_pdf.impl.graphics.device_profiles import cmyk_bytes_to_srgb, convert_cmyk_bytes
 lazy from core_pdf_cythonized import interleave_soft_mask
 
 
@@ -564,6 +565,75 @@ def prepare_image(source: ImageSource) -> PreparedImage | None:
     return PreparedImage(apply_soft_mask(raster, soft_mask), soft_mask=soft_mask)
 
 
+# The most pixels of an image whose conversion prepare_cmyk_images shares with others:
+# littlecms takes about as long to build a transform as to convert this many.
+SMALL_IMAGE_PIXELS = 4096
+
+
+def small_cmyk_image(source: ImageSource) -> bool:
+    """Whether prepare_cmyk_images may prepare source: an 8-bit DeviceCMYK image of at most
+    SMALL_IMAGE_PIXELS pixels that nothing but its samples decides the colours of."""
+    dictionary = source.dictionary
+    width, height = dictionary.get("Width"), dictionary.get("Height")
+    return (
+        type(width) is int
+        and type(height) is int
+        and 0 < width * height <= SMALL_IMAGE_PIXELS
+        and width > 0
+        and dictionary.get("BitsPerComponent") == 8
+        and source.soft_mask is None
+        and dictionary.get("Mask") is None
+        and dictionary.get("ImageMask") is not True
+        and recover_pdf_name(dictionary.get("ColorSpace")) == "DeviceCMYK"
+        and image_decode_is_identity(dictionary)
+    )
+
+
+def prepare_cmyk_images(sources: Sequence[ImageSource]) -> list[tuple[ImageSource, PreparedImage]]:
+    """prepare_image of each of sources, all of them small_cmyk_image, their samples converted
+    to sRGB in one transform for each rendering; those whose samples cannot be had as CMYK
+    bytes are left out, for prepare_image to prepare or fail at."""
+    decoded: dict[ColorRendering, list[tuple[ImageSource, numpy.ndarray[Any, Any]]]] = {}
+    for source in sources:
+        dictionary = source.dictionary
+        height, width = dictionary["Height"], dictionary["Width"]
+        try:
+            samples = decode_image_samples(source.raw, dictionary, size=(width, height))
+            rendering = image_color_rendering(dictionary, source.color_rendering)
+        except Exception:  # noqa: BLE001 - prepare_image finds what it makes of the image
+            continue
+        if isinstance(samples, DecodedImage):
+            # canonical_image_array converts these otherwise: a JPEG 2000 image, whose
+            # channels may hold its opacity, 16-bit samples, and any other rendering.
+            if (
+                samples.source == "jpx"
+                or samples.array.dtype != numpy.uint8
+                or rendering != DEFAULT_COLOR_RENDERING
+            ):
+                continue
+            native = samples.array
+        elif samples is None:
+            continue
+        else:
+            native = numpy.frombuffer(samples, dtype=numpy.uint8)
+        if native.size == width * height * 4:
+            decoded.setdefault(rendering, []).append((source, native.reshape(height, width, 4)))
+    prepared: list[tuple[ImageSource, PreparedImage]] = []
+    for rendering, images in decoded.items():
+        joined = numpy.concatenate([native.reshape(-1) for _, native in images])
+        distinct, inverse = numpy.unique(joined.view(numpy.uint32), return_inverse=True)
+        rows = distinct.view(numpy.uint8).reshape(-1, 4)
+        colors = cmyk_bytes_to_srgb(rows, rendering=rendering)[inverse]
+        start = 0
+        for source, native in images:
+            height, width = native.shape[:2]
+            end = start + width * height
+            raster = ImageRaster(colors[start:end].reshape(height, width, 3), "rgb")
+            prepared.append((source, PreparedImage(raster)))
+            start = end
+    return prepared
+
+
 def decode_cmyk_samples(
     source: ImageSource, profile: bytes | None = None
 ) -> numpy.ndarray[Any, Any] | None:
@@ -835,5 +905,7 @@ __all__ = (
     "decode_cmyk_samples",
     "decode_image",
     "decode_pdf_image",
+    "prepare_cmyk_images",
     "prepare_image",
+    "small_cmyk_image",
 )

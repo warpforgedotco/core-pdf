@@ -50,7 +50,7 @@ from core_pdf.impl.graphics.device_profiles import (
 )
 from core_pdf.impl.graphics.icc_profiles import IccProfileError
 from core_pdf.impl.graphics.images import decode_cmyk_samples, decode_process_samples
-from core_pdf.impl.render.blend import color_rgba
+from core_pdf.impl.render.blend import color_rgba, opacity_alpha, scale_rgba_alpha
 from core_pdf.impl.render.model import (
     ControlItem,
     DisplayItem,
@@ -61,6 +61,7 @@ from core_pdf.impl.render.model import (
 )
 from core_pdf.impl.render.raster_spots import apply_plates
 from core_pdf.impl.spec.citations import cites
+from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
 from core_pdf.impl.spec.s_08_graphics.image_spec import ImageSource
 from core_pdf.impl.spec.s_11_transparency.blending_space import BlendingSpace, group_blending_space
 lazy from core_pdf.impl.graphics.image_samples import d50_xyz_to_srgb_matrix
@@ -129,18 +130,34 @@ def srgb_cmyk(self: RasterTarget, red: int, green: int, blue: int) -> tuple[int,
     return found
 
 
+def own_cmyk(color: Any) -> tuple[int, int, int, int] | None:
+    """The CMYK bytes of a colour of four components, as a CMYK group takes it in; None for
+    any other colour."""
+    if not isinstance(color, (list, tuple)) or len(color) != 4:
+        return None
+    try:
+        cyan, magenta, yellow, black = (component_byte(clamp01(float(c))) for c in color)
+    except TypeError, ValueError:
+        return None
+    return cyan, magenta, yellow, black
+
+
 def color_cmyk(self: RasterTarget, color: Any, rgba: Rgba) -> tuple[int, int, int, int]:
     """The CMYK bytes of a colour painted into a CMYK group, given the sRGB it paints as."""
-    if isinstance(color, (list, tuple)):
-        if len(color) == 4:
-            try:
-                cyan, magenta, yellow, black = (component_byte(clamp01(float(c))) for c in color)
-            except TypeError, ValueError:
-                return self.srgb_cmyk(rgba[0], rgba[1], rgba[2])
-            return cyan, magenta, yellow, black
-        if len(color) == 1:
-            return 0, 0, 0, 255 - rgba[0]
+    cmyk = own_cmyk(color)
+    if cmyk is not None:
+        return cmyk
+    if isinstance(color, (list, tuple)) and len(color) == 1:
+        return 0, 0, 0, 255 - rgba[0]
     return self.srgb_cmyk(rgba[0], rgba[1], rgba[2])
+
+
+def cmyk_pass_rgba(mode: SpaceMode, cmyk: tuple[int, int, int, int], alpha: int) -> Rgba:
+    """A CMYK colour in the components of mode, a pass of a CMYK group."""
+    cyan, magenta, yellow, black = cmyk
+    if mode is SpaceMode.CMY:
+        return 255 - cyan, 255 - magenta, 255 - yellow, alpha
+    return 255 - black, 255 - black, 255 - black, alpha
 
 
 def space_color(self: RasterTarget, color: Any, rgba: Rgba) -> Rgba:
@@ -151,24 +168,27 @@ def space_color(self: RasterTarget, color: Any, rgba: Rgba) -> Rgba:
             return rgba
         gray = int(gray_bytes(numpy.array([rgba[:3]], dtype=numpy.uint8))[0])
         return gray, gray, gray, rgba[3]
-    cyan, magenta, yellow, black = self.color_cmyk(color, rgba)
-    if mode is SpaceMode.CMY:
-        return 255 - cyan, 255 - magenta, 255 - yellow, rgba[3]
-    return 255 - black, 255 - black, 255 - black, rgba[3]
+    return cmyk_pass_rgba(mode, self.color_cmyk(color, rgba), rgba[3])
 
 
 def paint_rgba(self: RasterTarget, color: Any, opacity: Any) -> Rgba:
-    rgba = color_rgba(color, opacity)
-    if self.space_mode is SpaceMode.RGB:
+    mode = self.space_mode
+    if mode is SpaceMode.CMY or mode is SpaceMode.BLACK:
+        # A colour that keeps its CMYK needs no sRGB, which takes a transform to find.
+        cmyk = own_cmyk(color)
+        if cmyk is not None:
+            return cmyk_pass_rgba(mode, cmyk, opacity_alpha(opacity))
+    rgba = color_rgba(color, opacity, self.resources.lookahead)
+    if mode is SpaceMode.RGB:
         return rgba
     return self.space_color(color, rgba)
 
 
 def item_fill_rgba(self: RasterTarget, item: PaintItemBase) -> Rgba:
-    rgba = item.fill_rgba()
-    if self.space_mode is SpaceMode.RGB:
-        return rgba
-    return self.space_color(item.fill, rgba)
+    rgba = self.paint_rgba(item.fill, item.fill_opacity)
+    if is_pdf_number(item.soft_mask_alpha):
+        rgba = scale_rgba_alpha(rgba, item.soft_mask_alpha)
+    return rgba
 
 
 def prefetch_srgb_cmyk(self: RasterTarget, colors: Iterable[tuple[int, int, int]]) -> None:

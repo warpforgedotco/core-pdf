@@ -6,6 +6,7 @@ of elementary groups, and helpers that need no target state."""
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 lazy import numpy
@@ -21,7 +22,7 @@ from core_pdf.impl.capture.records import (
     TilingPattern,
 )
 from core_pdf.impl.graphics.device_profiles import cmyk_floats_to_srgb
-from core_pdf.impl.graphics.images import PreparedImage, prepare_image
+from core_pdf.impl.graphics.images import PreparedImage, prepare_cmyk_images, prepare_image
 from core_pdf.impl.graphics.shading import PreparedShading, ShadingEvaluatorCache, prepare_shading
 from core_pdf.impl.render.blend import (
     BlendOp,
@@ -46,6 +47,7 @@ from core_pdf.impl.render.model import (
     ScopeBeginItem,
     SoftMaskPlane,
 )
+from core_pdf.impl.render.raster_lookahead import Lookahead
 from core_pdf.impl.render.raster_spaces import luminosity_mask_channel
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
 from core_pdf.impl.spec.s_08_graphics.color_rendering import DEFAULT_COLOR_RENDERING, ColorRendering
@@ -102,6 +104,7 @@ class RenderResources:
         "shadings",
         "shading_evaluators",
         "active_soft_masks",
+        "lookahead",
     )
 
     def __init__(self) -> None:
@@ -111,6 +114,7 @@ class RenderResources:
         self.shadings: PreparedShadingCache = IdentityCache(SHADING_CACHE_LIMIT)
         self.shading_evaluators: ShadingEvaluatorCache = IdentityCache(SHADING_CACHE_LIMIT)
         self.active_soft_masks: set[SoftMaskKey] = set()
+        self.lookahead = Lookahead()
 
 
 def tiling_cell(
@@ -395,6 +399,15 @@ def prepared_image(resources: RenderResources, source: ImageSource) -> PreparedI
     cached = cache.get(id(source))
     if cached is not None and cached[0] is source:
         return cached[1]
+    # What a batch leaves out, or fails at, is prepared alone below.
+    with suppress(Exception):
+        batch = resources.lookahead.image_batch(source, cache)
+        if len(batch) > 1:
+            for image, ready in prepare_cmyk_images(batch):
+                cache.store(id(image), (image, ready), prepared_image_bytes(ready))
+            cached = cache.get(id(source))
+            if cached is not None and cached[0] is source:
+                return cached[1]
     try:
         prepared = prepare_image(source)
     except Exception:
