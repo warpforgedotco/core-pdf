@@ -108,6 +108,12 @@ lazy from core_pdf_cythonized._text_array import (
 lazy from core_pdf_cythonized._truetype import truetype_contours
 lazy from core_pdf_cythonized._type1 import decrypt_type1, type1_glyph_bounds, type1_glyph_contours
 lazy from core_pdf_cythonized._type2 import type2_glyph_geometry
+lazy from core_pdf_cythonized._xref_entries import (
+    pypdf_stream_entries,
+    pypdf_table_entries,
+    xref_stream_entries,
+    xref_table_entries,
+)
 lazy from core_pdf_cythonized._xref_headers import object_headers_match
 
 __all__ = (
@@ -120,6 +126,8 @@ __all__ = (
     "run_matrices",
     "PypdfGlyphs",
     "PypdfTextWalker",
+    "pypdf_stream_entries",
+    "pypdf_table_entries",
     "ObjectWriter",
     "collect_references",
     "AreaGapQueue",
@@ -210,4 +218,6 @@ __all__ = (
     "supersampled_coverage_plane",
     "truetype_contours",
     "type2_glyph_geometry",
+    "xref_stream_entries",
+    "xref_table_entries",
 )
