@@ -1,0 +1,15 @@
+tests/upstream/pdfminer.six/samples/contrib/issue-791-non-unicode-cmap.pdf	text of page 1	core is right, as pdfminer: MuPDF gives the font's codes for its characters
+tests/upstream/pdfminer.six/samples/simple3.pdf	text of page 1	core is right, as pdfminer: MuPDF does not read the Japanese
+tests/upstream/pdfplumber/tests/pdfs/from-oss-fuzz/load/4691742750474240.pdf	0 of 2 pages	fuzzed file: MuPDF counts pages whose objects it cannot read
+tests/upstream/pdfplumber/tests/pdfs/from-oss-fuzz/load/4736668896133120.pdf	text of page 1	fuzzed file: its content is cut off in a string, and MuPDF gives the text of another stream
+tests/upstream/pypdf/resources/FormTestFromOo.pdf	text of page 1	MuPDF also reads what the form's fields show; without them it has core's text
+tests/upstream/pypdf/tests/pdf_cache/BreezeMan2.pdf	text of page 1	damaged file: core has the same first page as pypdf, MuPDF the same as pdfminer
+tests/upstream/pypdf/tests/pdf_cache/UninterpretableType3Font.pdf	text of page 1	the font gives its characters no meaning: MuPDF gives their codes
+tests/upstream/pypdf/tests/pdf_cache/WS_T.483.8-2016.pdf	text of page 1 2 3 4 5	some fonts give their characters no meaning: MuPDF gives their codes
+tests/upstream/pypdf/tests/pdf_cache/ascii charset.pdf	text of page 1 2 3 4 5	core is wrong: it takes a LaTeX Type 3 font's glyph names for ZapfDingbats'
+tests/upstream/pypdf/tests/pdf_cache/iss2866.pdf	text of page 1	core is right, as pypdf: MuPDF gives the font's codes for its characters
+tests/upstream/pypdf/tests/pdf_cache/iss2877.pdf	42 of 43 pages	core is wrong: it drops a page whose dictionary lacks a closing >>, which pypdf keeps
+tests/upstream/pypdf/tests/pdf_cache/tika-930513.pdf	page 5 raises FilterParseError	the page's only content stream does not decompress, and MuPDF finds no text on it either
+tests/upstream/pypdf/tests/pdf_cache/tika-937334.pdf	text of page 1 2	the fonts give their characters no meaning: MuPDF gives their codes
+tests/upstream/pypdf/tests/pdf_cache/tika-959184.pdf	text of page 3	core is right, as pypdf: MuPDF gives private-use characters for a Symbol font
+tests/upstream/pypdf/tests/pdf_cache/tst-GBK_EUC.pdf	text of page 1 2 3 4 5	core is wrong: it does not match a Type 1 font's codes to a ToUnicode map that writes them as two bytes

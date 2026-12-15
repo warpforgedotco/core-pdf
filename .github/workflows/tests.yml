@@ -397,6 +397,11 @@ jobs:
         if: matrix.shard == 'pypdf text'
         run: uv run --locked --all-packages --group test --with "pypdf[full]==7.0.0" python scripts/check_pypdf_text.py
 
+      - name: core's pages and text against MuPDF
+        # Here because this shard has pypdf's downloaded test files, the most damaged ones.
+        if: matrix.shard == 'pypdf text'
+        run: uv run --locked --all-packages --group test --with "pymupdf==1.28.2" python scripts/check_mupdf_text.py
+
       - name: pdfminer and pdfplumber against the real libraries
         if: matrix.shard == 'pdfminer and pdfplumber'
         run: |
