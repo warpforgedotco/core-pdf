@@ -2,10 +2,10 @@
 
 """Check that a page keeps its text when something it uses cannot be read.
 
-Each case is a page of two lines of text, with something broken between them or in their font:
-an image whose dictionary has no end, a form or a font program whose data does not decompress,
-a content stream among several. The text outside what is broken must be found, once. What a
-content stream gives before the damage that stops it must be found too.
+Each case is a page of two lines of text, with something broken between them, in their font or
+in the page itself: a dictionary without an end, a form or a font program whose data does not
+decompress, a content stream among several. The text outside what is broken must be found,
+once. What a content stream gives before the damage that stops it must be found too.
 
 uv run --all-packages python scripts/check_damaged_streams.py
 """
@@ -26,6 +26,12 @@ LAST = b"\nBT /F 12 Tf 20 40 Td (Last) Tj ET"
 # Longer than the stretch core searches for the header of an object it cannot read.
 FONT = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica%b>>" % (b" " * 200)
 
+# The contents, and the >> that ends the dictionary.
+PAGE = (
+    b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents %b"
+    b"/Resources<</Font<</F 5 0 R>>/XObject<</X 6 0 R>>>>%b"
+)
+
 
 def stream(dictionary: bytes, data: bytes) -> bytes:
     return b"<<%b/Length %d>>\nstream\n%b\nendstream" % (dictionary, len(data), data)
@@ -36,10 +42,9 @@ def document(contents: bytes, bodies: dict[int, bytes]) -> bytes:
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R>>",
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents " + contents
-        + b"/Resources<</Font<</F 5 0 R>>/XObject<</X 6 0 R>>>>>>",
+        3: PAGE % (contents, b">>"),
         5: FONT,
-    } | bodies  # fmt: skip
+    } | bodies
     data = b"%PDF-1.7\n"
     rows = {}
     for number, body in sorted(objects.items()):
@@ -78,6 +83,10 @@ def cases() -> dict[str, tuple[bytes, str]]:
         ),
         "an image whose dictionary has no end": (
             document(b"4 0 R", {4: both, 6: b"<<" + image + flate + b"\nstream\n" + PIXEL}),
+            "FirstLast",
+        ),
+        "a page whose dictionary has no end": (
+            document(b"4 0 R", {3: PAGE % (b"4 0 R", b""), 4: stream(b"", FIRST + LAST)}),
             "FirstLast",
         ),
         "an image that does not decompress": (
