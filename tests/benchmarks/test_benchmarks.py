@@ -263,7 +263,10 @@ def test_pypdf(benchmark: Any, operation: str, name: str) -> None:
     benchmark(run, source)
 
 
-@pytest.mark.parametrize("name", ["rect-ordering", "whitespace-redactions", "pr-138", "da-1p"])
+# warn-report changes the colour or the graphics state around each string it shows.
+@pytest.mark.parametrize(
+    "name", ["rect-ordering", "whitespace-redactions", "pr-138", "da-1p", "warn-report"]
+)
 def test_pdfminer_extract_text(benchmark: Any, name: str) -> None:
     import core_pdf_compat.pdfminer as high_level  # noqa: PLC0415
 
@@ -418,7 +421,7 @@ def test_pypdf_document(benchmark: Any, name: str) -> None:
     benchmark(pypdf_document_text(name))
 
 
-@pytest.mark.parametrize("name", ["federal-register"])
+@pytest.mark.parametrize("name", ["federal-register", "warn-report"])
 def test_pdfminer_document(benchmark: Any, name: str) -> None:
     benchmark(pdfminer_text(name, 0))
 
