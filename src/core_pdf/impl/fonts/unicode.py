@@ -414,7 +414,11 @@ class UnicodeResolver:
         alternates: list[str] = []
         to_unicode_text = None
         if self.to_unicode is not None:
-            to_unicode_text = self.to_unicode.mappings.get(code_bytes)
+            mappings = self.to_unicode.mappings
+            to_unicode_text = mappings.get(code_bytes)
+            if to_unicode_text is None and not self.is_cid_font and len(code_bytes) == 1:
+                # Some producers write a simple font's codes as two bytes, <0041> for <41>.
+                to_unicode_text = mappings.get(b"\x00" + code_bytes)
             if to_unicode_text is not None:
                 alternates.append(to_unicode_text)
 

@@ -12,4 +12,3 @@ tests/upstream/pypdf/tests/pdf_cache/iss2877.pdf	42 of 43 pages	core is wrong: i
 tests/upstream/pypdf/tests/pdf_cache/tika-930513.pdf	page 5 raises FilterParseError	the page's only content stream does not decompress, and MuPDF finds no text on it either
 tests/upstream/pypdf/tests/pdf_cache/tika-937334.pdf	text of page 1 2	the fonts give their characters no meaning: MuPDF gives their codes
 tests/upstream/pypdf/tests/pdf_cache/tika-959184.pdf	text of page 3	core is right, as pypdf: MuPDF gives private-use characters for a Symbol font
-tests/upstream/pypdf/tests/pdf_cache/tst-GBK_EUC.pdf	text of page 1 2 3 4 5	core is wrong: it does not match a Type 1 font's codes to a ToUnicode map that writes them as two bytes
