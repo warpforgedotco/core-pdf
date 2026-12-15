@@ -7,7 +7,7 @@ Each function takes the target as self; RasterTarget lists them as its methods.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Sequence
 from copy import replace
 from typing import TYPE_CHECKING, Any
 
@@ -39,30 +39,35 @@ if TYPE_CHECKING:
 
 def paint_items(
     self: RasterTarget,
-    items: Iterable[DisplayItem],
+    items: Sequence[DisplayItem],
     *,
     translation: tuple[float, float] | None = None,
     parent_blend_mode: str | None = None,
     clip_path: CapturedPath | None = None,
 ) -> None:
-    if translation is None:
-        iterator = iter(items)
-        for item in iterator:
-            if type(item) is GroupBeginItem and self.switches_space(item):
-                self.paint_space_group(item, group_members(iterator))
-                continue
-            self.paint_item(item)
-        return
-    self.push_scope(clip_path.translated(*translation) if clip_path is not None else None)
+    lookahead = self.resources.lookahead
+    lookahead.begin_list(items)
     try:
-        translated = (item.translated(*translation, parent_blend_mode) for item in items)
-        for item in translated:
-            if type(item) is GroupBeginItem and self.switches_space(item):
-                self.paint_space_group(item, group_members(translated))
-                continue
-            self.paint_item(item)
+        if translation is None:
+            iterator = iter(items)
+            for item in iterator:
+                if type(item) is GroupBeginItem and self.switches_space(item):
+                    self.paint_space_group(item, group_members(iterator))
+                    continue
+                self.paint_item(item)
+            return
+        self.push_scope(clip_path.translated(*translation) if clip_path is not None else None)
+        try:
+            translated = (item.translated(*translation, parent_blend_mode) for item in items)
+            for item in translated:
+                if type(item) is GroupBeginItem and self.switches_space(item):
+                    self.paint_space_group(item, group_members(translated))
+                    continue
+                self.paint_item(item)
+        finally:
+            self.pop_scope()
     finally:
-        self.pop_scope()
+        lookahead.end_list()
 
 
 def paint_item(self: RasterTarget, item: DisplayItem) -> None:

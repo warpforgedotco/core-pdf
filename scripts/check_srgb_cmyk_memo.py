@@ -6,7 +6,8 @@ Converting an sRGB colour to a CMYK group's colour builds a littlecms transform,
 milliseconds; device_profiles.srgb_colors_to_cmyk, which converts the colours painted one
 by one, keeps the colours it converted in SRGB_CMYK_MEMO, per destination profile (by its
 SHA-256), intent and flags, and a shading in a CMYK group converts its colours together
-(raster_spaces.shading_space_colors). Neither may change a byte. Four parts:
+(raster_shading.device_palette, and where it gives none, raster_spaces.shading_space_colors).
+Neither may change a byte. Four parts:
 
 - Conversions: random sRGB colours, the corners of the cube, and the bytes color_rgba gives
   components of 0, 1 and out of range (NaN and infinity have none), converted through
@@ -27,7 +28,8 @@ SHA-256), intent and flags, and a shading in a CMYK group converts its colours t
   way srgb_cmyk converted every colour before: the same pixels.
 - Failures: the RGB shading pages again, with one of the shading's colours made to raise,
   once in its sRGB conversion (which fails the whole batch it is in) and once in
-  shading_space_color: the pixels the target holds when the error is raised, and the error,
+  shading_space_color, which takes the colours to the space where device_palette gives
+  none: the pixels the target holds when the error is raised, and the error,
   must be those of converting each colour alone, which paints the colours before it.
 
 uv run --all-packages python scripts/check_srgb_cmyk_memo.py
@@ -55,7 +57,7 @@ from core_pdf.impl.graphics.device_profiles import (  # noqa: E402
     srgb_bytes_to_cmyk,
     srgb_colors_to_cmyk,
 )
-from core_pdf.impl.render import raster_spaces  # noqa: E402
+from core_pdf.impl.render import raster_shading, raster_spaces  # noqa: E402
 from core_pdf.impl.render.blend import convert_color_rgba  # noqa: E402
 from core_pdf.impl.render.target import RasterTarget  # noqa: E402
 from core_pdf.impl.spec.s_08_graphics.color_rendering import ColorRendering  # noqa: E402
@@ -234,20 +236,25 @@ def render(data: bytes) -> bytes:
 
 
 @contextmanager
-def converting(convert: Convert, *, alone: bool) -> Generator[None]:
+def converting(convert: Convert, *, alone: bool, palette: bool = True) -> Generator[None]:
     """Colours painted one by one converted through convert in place of
     srgb_colors_to_cmyk; with alone, a shading's colours each on their own too, as
-    srgb_cmyk converted every colour before the memo and batches."""
+    srgb_cmyk converted every colour before the memo and batches. Without palette, or
+    alone, device_palette gives none, as where a colour fails."""
     prefetch = RasterTarget.prefetch_srgb_cmyk
     original = raster_spaces.srgb_colors_to_cmyk
+    device_palette = raster_shading.device_palette
     if alone:
         RasterTarget.prefetch_srgb_cmyk = lambda self, colors: None
+    if alone or not palette:
+        raster_shading.device_palette = lambda *args: None  # ty: ignore[invalid-assignment]
     raster_spaces.srgb_colors_to_cmyk = convert  # ty: ignore[invalid-assignment]
     try:
         yield
     finally:
         RasterTarget.prefetch_srgb_cmyk = prefetch
         raster_spaces.srgb_colors_to_cmyk = original
+        raster_shading.device_palette = device_palette
 
 
 @contextmanager
@@ -346,7 +353,7 @@ def failing_render(
     if kind == "space colour":
         RasterTarget.shading_space_color = failing_space_color  # ty: ignore[invalid-assignment]
     try:
-        with converting(convert, alone=alone):
+        with converting(convert, alone=alone, palette=kind == "sRGB conversion"):
             return render_failing(data)
     finally:
         RasterTarget.shading_space_color = space_color

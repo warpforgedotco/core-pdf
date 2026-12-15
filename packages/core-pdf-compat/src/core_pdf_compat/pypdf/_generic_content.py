@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import suppress
 from io import BytesIO
 from typing import IO, Any, cast
 
-from core_pdf.impl.base.types import PdfString
+from core_pdf.impl.base.types import PdfName, PdfString
+from core_pdf.impl.capture.recovery import KEYWORD_TOKENS
 from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_content.inline_images import InlineImage, parse_inline_image_dictionary
 from core_pdf.impl.spec.s_07_content.operations import (
@@ -20,6 +23,7 @@ from core_pdf.impl.spec.s_07_content.operations import (
 )
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf_compat.pypdf._configuration import get_configuration
+from core_pdf_compat.pypdf._generic_read import read_array
 from core_pdf_compat.pypdf._image_inline import read_inline_image_data
 from core_pdf_compat.pypdf.errors import LimitReachedError, PdfReadError
 from core_pdf_compat.pypdf.generic import (
@@ -27,7 +31,9 @@ from core_pdf_compat.pypdf.generic import (
     ByteStringObject,
     DecodedStreamObject,
     DictionaryObject,
+    FloatObject,
     NullObject,
+    NumberObject,
     StreamObject,
     TextStringObject,
     _generic_key,
@@ -35,6 +41,7 @@ from core_pdf_compat.pypdf.generic import (
     to_core,
     to_generic,
 )
+lazy from core_pdf_cythonized import ContentScanner
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +151,19 @@ class _ParsingWork:
                 self._nested(2)
                 self.value(item)
 
+    def tokens(self, operands: Sequence[Any], operator: bool) -> None:
+        """Charge for top-level operands, and for an operator after them."""
+        for operand in operands:
+            if isinstance(operand, (list, dict)):
+                break
+        else:
+            self.top_level(len(operands) + operator)
+            return
+        for operand in operands:
+            self.top_level(1)
+            self.value(operand)
+        self.top_level(operator)
+
     def inline_image_settings(self, settings: Mapping[Any, Any]) -> None:
         for index, item in enumerate(settings.values()):
             if index >= self.dictionary_limit:
@@ -188,6 +208,124 @@ def _inline_image(
     return {"settings": settings, "data": data}
 
 
+# core-pdf's scanner keeps this many of an operation's operands, and drops the rest.
+SCANNED_OPERANDS = 16
+MALFORMED_NUMBER = re.compile(rb"[+.0-9-][+,.0-9-]*")
+
+
+class _ArrayBudget:
+    """The work left to an array that read_array reads."""
+
+    def __init__(self, remaining: int) -> None:
+        self.remaining_budget = remaining
+
+
+class _ImageScanLexer(PdfLexer):
+    """ContentStream's lexer, but a malformed number in an array or dictionary is pypdf's."""
+
+    __slots__ = ()
+
+    def parse_keyword(self, value: memoryview | bytes) -> Any:
+        if MALFORMED_NUMBER.fullmatch(value):
+            number = bytes(value)
+            return FloatObject(number) if b"." in number else NumberObject(number)
+        return super().parse_keyword(value)
+
+
+def _operands_between(lexer: PdfLexer, start: int, end: int, most: int) -> list[Any]:
+    """Every operand from ``start`` to ``end``, the ones the scanner dropped included, but no
+    further than one past ``most``, the work left to charge them to."""
+    operands: list[Any] = []
+    lexer.pos = start
+    while len(operands) <= most and lexer.skip_ignored_at(lexer.pos) < end:
+        token = parse_content_token(lexer)
+        if token is not None and not token.is_operator:
+            operands.append(token.value)
+    return operands
+
+
+def _scanned_operations(
+    data: bytes, work: _ParsingWork | None = None
+) -> Iterator[tuple[str, tuple[Any, ...]]]:
+    """What ContentStream.operations parses, read by core-pdf's compiled scanner.
+
+    The parser ContentStream uses takes each token the scanner hands back. Operands are
+    core-pdf's, SCANNED_OPERANDS of them at most. The operands of an inline image's BI are
+    its start, its end after the EI, its dictionary as written and as pypdf's, and its data.
+    """
+    stream = BytesIO(data)
+    lexer = PdfLexer(data) if work is None else _ImageScanLexer(data)
+    # No word is one of core-pdf's object keywords, which its scanner drops with their
+    # operands: pypdf reads R or obj in a content stream as an operator, and charges for it.
+    scanner = ContentScanner(lexer.raw_data, KEYWORD_TOKENS, frozenset(), PdfName.of)
+    scanner.enable_strings(PdfString)
+    operands = scanner.operands
+    limit = ContentStream._OPERATOR_LENGTH_LIMIT
+    # A unit of work is at least a byte of the stream, so a stream shorter than the budget
+    # needs only its longest arrays counted.
+    uncounted = 0
+    if work is not None and len(data) <= work.remaining:
+        uncounted = min(work.array_limit, work.dictionary_limit)
+    while True:
+        start = scanner.pos = lexer.pos
+        charged = len(operands)
+        result = scanner.next_operation()
+        operation = result if isinstance(result, tuple) else None
+        if work is not None and scanner.pos - start > uncounted:
+            values: Sequence[Any] = operands if operation is None else operation[1]
+            if len(values) == SCANNED_OPERANDS:
+                values = _operands_between(lexer, start, scanner.pos, work.remaining)
+            elif charged:
+                values = values[charged:]
+            work.tokens(values, operation is not None)
+        lexer.pos = scanner.pos
+        if operation is not None:
+            length = len(operation[0])
+            if length >= limit and work is not None:
+                raise _operator_limit_error(lexer.data_len - lexer.pos + length, limit)
+            yield operation
+            continue
+        start = lexer.pos
+        if _at_inline_image(lexer):
+            lexer.advance(2)
+            if work is not None:
+                work.top_level(2)
+            image = _inline_image_parts(lexer, stream, 0, work)
+            yield "BI", (start, lexer.pos, *image)
+            continue
+        try:
+            token = parse_content_token(lexer)
+        except PdfParseError as error:
+            if str(error) == "unterminated array" and b"<<" not in data[start:]:
+                # pypdf ends an array where the data ends, and limits it like any other.
+                if work is not None and len(data) - start > uncounted:
+                    work.top_level(1)
+                    stream.seek(start)
+                    read_array(stream, None, parsing_budget=_ArrayBudget(work.remaining))
+                return
+            if data[start] in b")]>":
+                before = max(0, start - 20)
+                raise PdfParseError(
+                    f"Invalid Elementary Object starting with {data[start : start + 1]!r} "
+                    f"@{start}: {data[before : before + 80]!r}"
+                ) from error
+            raise
+        if token is None:
+            return
+        if token.is_operator:
+            # A malformed number, which core-pdf reads as an operator.
+            operands.clear()
+            if work is not None:
+                work.tokens((), True)
+                if lexer.pos - start >= limit:
+                    raise _operator_limit_error(lexer.data_len - start, limit)
+            continue
+        if work is not None and lexer.pos - start > uncounted:
+            work.tokens((token.value,), False)
+        if len(operands) < SCANNED_OPERANDS:
+            operands.append(token.value)
+
+
 def inline_image_spans(data: bytes) -> list[tuple[int, int, InlineImage]]:
     """Each inline image's start at its BI and end after its EI, with its dictionary as
     written and its data, found as ContentStream.operations finds them.
@@ -195,25 +333,30 @@ def inline_image_spans(data: bytes) -> list[tuple[int, int, InlineImage]]:
     An image pypdf cannot read raises its error. A malformed token before the next image
     ends the search, leaving the rest to core-pdf's tolerant parser.
     """
-    stream = BytesIO(data)
-    lexer = PdfLexer(data)
     spans: list[tuple[int, int, InlineImage]] = []
+    with suppress(PdfParseError):
+        for operator, operands in _scanned_operations(data):
+            if operator == "BI":
+                start, end, settings, _, image_data = operands
+                spans.append((start, end, InlineImage(settings, image_data)))
+    return spans
+
+
+def image_operations(content: ContentStream) -> Iterator[tuple[Any, bytes]]:
+    """The Do and INLINE IMAGE entries of ``content.operations``, without parsing the rest
+    for pypdf. A Do keeps its first operand only.
+    """
+    if content._operations:
+        yield from content.operations  # Parsed or set already, so there is no data.
+        return
     try:
-        while True:
-            lexer.skip_ignored()
-            if _at_inline_image(lexer):
-                start = lexer.pos
-                lexer.advance(2)
-                settings, _, image_data = _inline_image_parts(lexer, stream, 0)
-                spans.append((start, lexer.pos, InlineImage(settings, image_data)))
-                continue
-            try:
-                if parse_content_token(lexer) is None:
-                    return spans
-            except PdfParseError:
-                return spans
-    finally:
-        lexer.close()
+        for operator, operands in _scanned_operations(content.get_data(), _ParsingWork()):
+            if operator == "Do":
+                yield [_generic_operand(operand) for operand in operands[:1]], b"Do"
+            elif operator == "BI":
+                yield {"settings": operands[3], "data": operands[4]}, INLINE_IMAGE
+    except PdfParseError as error:
+        raise PdfReadError(str(error)) from error
 
 
 class ContentStream(DecodedStreamObject):

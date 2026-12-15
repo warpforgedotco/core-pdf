@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from functools import cache, lru_cache
+from functools import cache
 lazy from importlib import resources
 
 lazy import imagecodecs
@@ -349,7 +349,29 @@ def cmyk_floats_to_srgb(
     )
 
 
-@lru_cache(maxsize=8192)
+# DeviceCMYK colours cmyk_byte_tuple_to_srgb has converted, per rendering (which has few
+# values: four intents by three black point compensations): as with SRGB_CMYK_MEMO, one
+# conversion builds a littlecms transform, so one colour costs nearly what thousands do.
+# A table maps packed 0xCCMMYYKK colours to sRGB bytes, at most CMYK_SRGB_MEMO_LIMIT of them,
+# and is dropped whole when full, as BoundedDict does.
+CMYK_SRGB_MEMO_LIMIT = 16384
+# The colours convert_cmyk_colors takes at a time: a quarter of a table, so that a batch, and
+# the few after it, stay there until they are painted.
+CMYK_SRGB_MEMO_BATCH = 4096
+CMYK_SRGB_MEMO: dict[ColorRendering, BoundedDict[int, tuple[int, int, int]]] = {}
+
+
+def cmyk_srgb_memo(rendering: ColorRendering) -> BoundedDict[int, tuple[int, int, int]]:
+    memo = CMYK_SRGB_MEMO.get(rendering)
+    if memo is None:
+        memo = CMYK_SRGB_MEMO.setdefault(rendering, BoundedDict(CMYK_SRGB_MEMO_LIMIT))
+    return memo
+
+
+def pack_cmyk(cyan: int, magenta: int, yellow: int, black: int) -> int:
+    return cyan << 24 | magenta << 16 | yellow << 8 | black
+
+
 def cmyk_byte_tuple_to_srgb(
     cyan: int,
     magenta: int,
@@ -357,10 +379,33 @@ def cmyk_byte_tuple_to_srgb(
     black: int,
     rendering: ColorRendering = DEFAULT_COLOR_RENDERING,
 ) -> tuple[int, int, int]:
-    sample = numpy.asarray([[cyan, magenta, yellow, black]], dtype=numpy.uint8)
-    components = sample.astype(numpy.float64) / 255
-    red, green, blue = cmyk_components_to_srgb(components, rendering=rendering)[0]
-    return int(red), int(green), int(blue)
+    packed = pack_cmyk(cyan, magenta, yellow, black)
+    memo = cmyk_srgb_memo(rendering)
+    found = memo.get(packed)
+    if found is None:
+        found = memo.put(packed, convert_packed_cmyk([packed], rendering)[0])
+    return found
+
+
+def convert_packed_cmyk(colors: list[int], rendering: ColorRendering) -> list[tuple[int, int, int]]:
+    """Packed 0xCCMMYYKK DeviceCMYK colours as sRGB bytes, in one transform."""
+    samples = numpy.array(colors, dtype=">u4").view(numpy.uint8).reshape(-1, 4)
+    converted = cmyk_components_to_srgb(samples.astype(numpy.float64) / 255, rendering=rendering)
+    return [(red, green, blue) for red, green, blue in converted.tolist()]
+
+
+def convert_cmyk_colors(colors: list[int]) -> None:
+    """Convert distinct packed 0xCCMMYYKK colours, at most CMYK_SRGB_MEMO_BATCH of them, in
+    one transform, for cmyk_byte_tuple_to_srgb to find by the default rendering."""
+    memo = cmyk_srgb_memo(DEFAULT_COLOR_RENDERING)
+    missing = [color for color in colors if color not in memo]
+    if not missing:
+        return
+    if len(memo) + len(missing) > memo.limit:
+        # Emptying the table drops the batch's colours it held too: find them again.
+        memo.clear()
+        missing = colors
+    memo.update(zip(missing, convert_packed_cmyk(missing, DEFAULT_COLOR_RENDERING), strict=True))
 
 
 def component_byte(value: float) -> int:

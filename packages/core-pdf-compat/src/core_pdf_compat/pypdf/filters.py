@@ -21,6 +21,7 @@ lazy import subprocess
 lazy from base64 import a85decode
 lazy from tempfile import TemporaryDirectory
 
+from core_pdf.impl.graphics.stream_decoding import png_predict_codec
 from core_pdf.impl.spec.s_07_filters.codecs import (
     IncompleteLzwError,
     LzwOutputLimitError,
@@ -227,6 +228,10 @@ def _undo_predictor(data: bytes, parameters: Any) -> bytes:
             data += bytes(row_length - remainder)
         if bits not in _CORE_PREDICTOR_BITS or pypdf_bpp != max(1, (colors * bits + 7) // 8):
             return _pypdf_png_prediction(data, row_length, pypdf_bpp)
+        decoded = png_predict_codec(data, columns=columns, colors=colors, bits_per_component=bits)
+        if decoded is not None:
+            return decoded
+        # A layout or a damaged row the codec does not take.
         return png_predict(data, columns=columns, colors=colors, bits_per_component=bits)
     except UnsupportedPngFilterError as error:
         raise PdfReadError(str(error).replace("predictor filter", "filter")) from error

@@ -29,7 +29,7 @@ from core_pdf.impl.capture.records import (
     StrokeMatrix,
     TilingPattern,
 )
-from core_pdf.impl.render.blend import color_rgba, declared_blend, scale_rgba_alpha
+from core_pdf.impl.render.blend import declared_blend
 from core_pdf.impl.render.paths import stroke_reach, translate_rect
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
 from core_pdf.impl.spec.s_08_graphics.color_rendering import DEFAULT_COLOR_RENDERING, ColorRendering
@@ -226,12 +226,6 @@ class PaintItemBase:
     soft_mask_alpha: float | None
     alpha_is_shape: bool
     graphics_soft_mask: CapturedSoftMask | None
-
-    def fill_rgba(self) -> tuple[int, int, int, int]:
-        rgba = color_rgba(self.fill, self.fill_opacity)
-        if is_pdf_number(self.soft_mask_alpha):
-            rgba = scale_rgba_alpha(rgba, self.soft_mask_alpha)
-        return rgba
 
     def page_box(self, scale: float = 1.0) -> tuple[float, float, float, float] | None:  # noqa: ARG002
         return rect_tuple(self.bbox)

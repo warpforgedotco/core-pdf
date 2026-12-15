@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import IntEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 lazy import numpy
 
@@ -19,6 +19,9 @@ from core_pdf.impl.spec.s_11_transparency.blend import (
 )
 from core_pdf.impl.spec.standards import PdfVersion, SemanticContext
 lazy from core_pdf_cythonized import blend_visible_rgba
+
+if TYPE_CHECKING:
+    from core_pdf.impl.render.raster_lookahead import Lookahead
 
 RASTER_NUMPY_SPAN_MIN_PIXELS = 32
 
@@ -315,26 +318,34 @@ COLOR_RGBA_CACHE: BoundedDict[tuple[tuple[float, ...], object, type], tuple[int,
 )
 
 
-def color_rgba(color: Any, opacity: Any) -> tuple[int, int, int, int]:
+def color_rgba(
+    color: Any, opacity: Any, ahead: Lookahead | None = None
+) -> tuple[int, int, int, int]:
+    """The sRGB bytes and alpha color paints as. ahead: the raster painting it, which converts
+    the DeviceCMYK colours it is yet to paint along with one that is not converted yet."""
     if type(color) is not tuple:
-        return convert_color_rgba(color, opacity)
+        return convert_color_rgba(color, opacity, ahead)
     for component in color:
         if type(component) is not float:
-            return convert_color_rgba(color, opacity)
+            return convert_color_rgba(color, opacity, ahead)
     key = (color, opacity, type(opacity))
     try:
         return COLOR_RGBA_CACHE[key]
     except KeyError:
         pass
     except TypeError:
-        return convert_color_rgba(color, opacity)
-    return COLOR_RGBA_CACHE.put(key, convert_color_rgba(color, opacity))
+        return convert_color_rgba(color, opacity, ahead)
+    return COLOR_RGBA_CACHE.put(key, convert_color_rgba(color, opacity, ahead))
 
 
-def convert_color_rgba(color: Any, opacity: Any) -> tuple[int, int, int, int]:
-    alpha = 255
-    if is_pdf_number(opacity):
-        alpha = color_component(opacity, 255)
+def opacity_alpha(opacity: Any) -> int:
+    return color_component(opacity, 255) if is_pdf_number(opacity) else 255
+
+
+def convert_color_rgba(
+    color: Any, opacity: Any, ahead: Lookahead | None = None
+) -> tuple[int, int, int, int]:
+    alpha = opacity_alpha(opacity)
     if isinstance(color, (list, tuple)) and color:
         if len(color) == 1:
             gray = color_component(color[0])
@@ -344,6 +355,8 @@ def convert_color_rgba(color: Any, opacity: Any) -> tuple[int, int, int, int]:
                 cyan, magenta, yellow, black = (clamp01(float(c)) for c in color)
             except TypeError, ValueError:
                 return 0, 0, 0, alpha
+            if ahead is not None:
+                ahead.convert_color(cyan, magenta, yellow, black)
             red, green, blue = cmyk_floats_to_srgb(cyan, magenta, yellow, black)
             return red, green, blue, alpha
         rgb = [color_component(c) for c in color[:3]]

@@ -164,7 +164,7 @@ def record_plane(
 
 def glyph_fill_rgba(self: RasterTarget, item: PathPaintItem) -> tuple[int, int, int, int]:
     """item_fill_rgba, kept for the next item: consecutive glyphs of one style share the
-    objects fill_rgba reads."""
+    objects it reads."""
     fill = item.fill
     fill_opacity = item.fill_opacity
     soft_mask_alpha = item.soft_mask_alpha

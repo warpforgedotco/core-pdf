@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator, Sequence
 from io import BytesIO
 from typing import Any
 
+from core_pdf_compat.pypdf._generic_content import image_operations
 from core_pdf_compat.pypdf.constants import _INLINE_IMAGE_KEY_MAPPING, _INLINE_IMAGE_VALUE_MAPPING
 from core_pdf_compat.pypdf.errors import PdfReadError
 from core_pdf_compat.pypdf.generic import (
@@ -166,7 +167,7 @@ def content_stream_images(page: Any) -> dict[str, ImageFile | None]:
         return {}
     inline: list[dict[str, Any]] = []
     files: dict[str, ImageFile | None] = {}
-    for operands, operator in content.operations:
+    for operands, operator in image_operations(content):
         if operator == b"INLINE IMAGE":
             inline.append(operands)
         elif operator == b"Do" and operands:
@@ -216,7 +217,8 @@ def image_ids(
             ids.append(name if not ancestors else [*ancestors, name])
         else:
             ids.extend(image_ids(page, x_object, [*ancestors, name], call_stack))
-    return [*ids, *(name for name in inline if name not in ids)]
+    known = {name for name in ids if isinstance(name, str)}
+    return [*ids, *(name for name in inline if name not in known)]
 
 
 def page_image(page: Any, key: Any, node: DictionaryObject | None = None) -> ImageFile:
