@@ -27,6 +27,7 @@ from cython.cimports.core_pdf_cythonized._stroke import (
 from cython.cimports.core_pdf_cythonized._stroke_segment import segment_samples
 from cython.cimports.cpython.bytes import PyBytes_FromStringAndSize
 from cython.cimports.libc.math import (
+    INFINITY,
     ceil,
     cos,
     fabs,
@@ -635,6 +636,19 @@ def line_raster(
     ix1: cython.Py_ssize_t,
     iy1: cython.Py_ssize_t,
 ) -> cython.int:
+    """Paint a segment off the axes, butt-capped, by the 4 x 4 samples of each pixel of the box
+    inside its rectangle. Each pixel row tests only the columns between the limits of the
+    sixteen samples, so that the cost follows the length of the segment, not its box.
+
+    A row's cross product and projection are a constant plus x_offset[j] times a delta.
+    x_offset never decreases with j, and rounded multiplication and addition keep order, so
+    as computed, rounding included, each crosses each limit at most once along the row: the
+    columns short of some limit are a run at the row's left, those past one a run at its
+    right, and no column of either holds a covered sample. first and end are moved to where
+    those runs stop by that test itself, not by solving for the column, so no margin is
+    needed. From one row to the next they carry on from where they were: every limit moves
+    one way down the rows, so over the box they take steps in proportion to its width and
+    height."""
     x_delta: cython.double = x1 - x0
     y_delta: cython.double = y1 - y0
     segment_length_squared: cython.double = x_delta * x_delta + y_delta * y_delta
@@ -652,11 +666,6 @@ def line_raster(
         p.error = FAILED_MEMORY
         return -1
     y_offset: cython.p_double = x_offset + width
-    covered: cython.p_uchar = cython.cast(cython.p_uchar, malloc(width * height))
-    if covered == cython.NULL:
-        free(x_offset)
-        p.error = FAILED_MEMORY
-        return -1
     i: cython.Py_ssize_t
     j: cython.Py_ssize_t
     sx: cython.Py_ssize_t
@@ -675,6 +684,16 @@ def line_raster(
     high_cross = cython.declare(cython.double[16])
     projection_shift: cython.double
     cross_shift: cython.double
+    # The widest limits of the sixteen, which a covered sample's pixel is within, and the
+    # narrowest, within which a pixel has every sample covered.
+    least_projection: cython.double = INFINITY
+    greatest_projection: cython.double = -INFINITY
+    least_cross: cython.double = INFINITY
+    greatest_cross: cython.double = -INFINITY
+    whole_low_projection: cython.double = -INFINITY
+    whole_high_projection: cython.double = INFINITY
+    whole_low_cross: cython.double = -INFINITY
+    whole_high_cross: cython.double = INFINITY
     for sy in range(4):
         for sx in range(4):
             projection_shift = sample_step * (
@@ -689,26 +708,50 @@ def line_raster(
             )
             low_cross[4 * sy + sx] = -cross_limit - cross_shift
             high_cross[4 * sy + sx] = cross_limit - cross_shift
+    for c in range(16):
+        least_projection = py_min(least_projection, low_projection[c])
+        greatest_projection = py_max(greatest_projection, high_projection[c])
+        least_cross = py_min(least_cross, low_cross[c])
+        greatest_cross = py_max(greatest_cross, high_cross[c])
+        whole_low_projection = py_max(whole_low_projection, low_projection[c])
+        whole_high_projection = py_min(whole_high_projection, high_projection[c])
+        whole_low_cross = py_max(whole_low_cross, low_cross[c])
+        whole_high_cross = py_min(whole_high_cross, high_cross[c])
+    # Both bases with the signs turned, exactly, so that they rise along the row.
+    projection_sign: cython.double = -1.0 if x_delta < 0.0 else 1.0
+    cross_sign: cython.double = -1.0 if y_delta < 0.0 else 1.0
+    projection_rise: cython.double = fabs(x_delta)
+    cross_rise: cython.double = fabs(y_delta)
+    left_projection: cython.double = least_projection
+    right_projection: cython.double = greatest_projection
+    if x_delta < 0.0:
+        left_projection = -greatest_projection
+        right_projection = -least_projection
+    left_cross: cython.double = least_cross
+    right_cross: cython.double = greatest_cross
+    if y_delta < 0.0:
+        left_cross = -greatest_cross
+        right_cross = -least_cross
+    # Where coordinates are so large that a product may overflow, a base or a limit may be
+    # NaN, which has no order: every sample of the box is then tested.
+    reach: cython.double = (
+        fabs(x_offset[0])
+        + fabs(x_offset[width - 1])
+        + fabs(y_offset[0])
+        + fabs(y_offset[height - 1])
+    )
+    ordered: cython.bint = (reach + 3.0 + 3.0 * sample_step) * (
+        projection_rise + cross_rise
+    ) + segment_length_squared + cross_limit < INFINITY
+    first: cython.Py_ssize_t = 0
+    end: cython.Py_ssize_t = width
+    row_projection: cython.double
+    row_cross: cython.double
+    rising_projection: cython.double
+    rising_cross: cython.double
     projection_base: cython.double
     cross_base: cython.double
     count: cython.int
-    any_covered: cython.bint = False
-    for i in range(height):
-        for j in range(width):
-            projection_base = y_offset[i] * y_delta + x_offset[j] * x_delta
-            cross_base = -y_offset[i] * x_delta + x_offset[j] * y_delta
-            count = 0
-            for c in range(16):
-                if (
-                    projection_base >= low_projection[c]
-                    and projection_base <= high_projection[c]
-                    and cross_base >= low_cross[c]
-                    and cross_base <= high_cross[c]
-                ):
-                    count += 1
-            covered[i * width + j] = cython.cast(cython.uchar, count)
-            if count:
-                any_covered = True
     alpha: cython.int
     pixel: cython.p_uchar
     SCALE: cython.float = 255.0
@@ -722,38 +765,81 @@ def line_raster(
     colour[0] = cython.cast(cython.float, p.red)
     colour[1] = cython.cast(cython.float, p.green)
     colour[2] = cython.cast(cython.float, p.blue)
-    if any_covered:
-        for i in range(height):
-            for j in range(width):
-                alpha = coverage_alpha(p.alpha, covered[i * width + j])
-                if alpha <= 0:
-                    continue
-                pixel = p.pixels + (iy0 + i) * p.row_stride + (ix0 + j) * 4
-                if alpha >= 255:
-                    pixel[0] = cython.cast(cython.uchar, p.red)
-                    pixel[1] = cython.cast(cython.uchar, p.green)
-                    pixel[2] = cython.cast(cython.uchar, p.blue)
-                    pixel[3] = 255
-                    continue
-                source_fraction = cython.cast(cython.float, alpha) / SCALE
-                destination_alpha = cython.cast(cython.float, pixel[3]) / SCALE
-                remaining = ONE - source_fraction
-                output_alpha = source_fraction + destination_alpha * remaining
-                safe = output_alpha if output_alpha > 0.0 else ONE
-                for c in range(3):
-                    pixel[c] = float_to_byte(
-                        rintf(
-                            (
-                                colour[c] * source_fraction
-                                + cython.cast(cython.float, pixel[c])
-                                * destination_alpha
-                                * remaining
-                            )
-                            / safe
+    for i in range(height):
+        row_projection = y_offset[i] * y_delta
+        row_cross = -y_offset[i] * x_delta
+        if ordered:
+            rising_projection = row_projection * projection_sign
+            rising_cross = row_cross * cross_sign
+            while (
+                first > 0
+                and rising_projection + x_offset[first - 1] * projection_rise >= left_projection
+                and rising_cross + x_offset[first - 1] * cross_rise >= left_cross
+            ):
+                first -= 1
+            while first < width and (
+                rising_projection + x_offset[first] * projection_rise < left_projection
+                or rising_cross + x_offset[first] * cross_rise < left_cross
+            ):
+                first += 1
+            while (
+                end < width
+                and rising_projection + x_offset[end] * projection_rise <= right_projection
+                and rising_cross + x_offset[end] * cross_rise <= right_cross
+            ):
+                end += 1
+            while end > 0 and (
+                rising_projection + x_offset[end - 1] * projection_rise > right_projection
+                or rising_cross + x_offset[end - 1] * cross_rise > right_cross
+            ):
+                end -= 1
+        for j in range(first, end):
+            projection_base = row_projection + x_offset[j] * x_delta
+            cross_base = row_cross + x_offset[j] * y_delta
+            count = 0
+            if (
+                ordered
+                and projection_base >= whole_low_projection
+                and projection_base <= whole_high_projection
+                and cross_base >= whole_low_cross
+                and cross_base <= whole_high_cross
+            ):
+                count = 16
+            else:
+                for c in range(16):
+                    if (
+                        projection_base >= low_projection[c]
+                        and projection_base <= high_projection[c]
+                        and cross_base >= low_cross[c]
+                        and cross_base <= high_cross[c]
+                    ):
+                        count += 1
+            alpha = coverage_alpha(p.alpha, count)
+            if alpha <= 0:
+                continue
+            pixel = p.pixels + (iy0 + i) * p.row_stride + (ix0 + j) * 4
+            if alpha >= 255:
+                pixel[0] = cython.cast(cython.uchar, p.red)
+                pixel[1] = cython.cast(cython.uchar, p.green)
+                pixel[2] = cython.cast(cython.uchar, p.blue)
+                pixel[3] = 255
+                continue
+            source_fraction = cython.cast(cython.float, alpha) / SCALE
+            destination_alpha = cython.cast(cython.float, pixel[3]) / SCALE
+            remaining = ONE - source_fraction
+            output_alpha = source_fraction + destination_alpha * remaining
+            safe = output_alpha if output_alpha > 0.0 else ONE
+            for c in range(3):
+                pixel[c] = float_to_byte(
+                    rintf(
+                        (
+                            colour[c] * source_fraction
+                            + cython.cast(cython.float, pixel[c]) * destination_alpha * remaining
                         )
+                        / safe
                     )
-                pixel[3] = float_to_byte(rintf(output_alpha * SCALE))
-    free(covered)
+                )
+            pixel[3] = float_to_byte(rintf(output_alpha * SCALE))
     free(x_offset)
     return 0
 
@@ -1047,28 +1133,164 @@ def cover_window(
 
 
 @cython.cfunc
+@cython.inline
+@cython.nogil
+@cython.exceptval(check=False)
+def page_edges(
+    c: cython.pointer[Cover],
+    a: cython.p_double,
+    b: cython.p_double,
+    n: cython.int,
+    step: cython.double,
+    edge_x: cython.p_double,
+    edge_y: cython.p_double,
+    across: cython.p_double,
+    down: cython.p_double,
+) -> cython.void:
+    """The edges as functions of the page point, and their change from one sample to the
+    next, step away, across and down."""
+    k: cython.int
+    for k in range(n):
+        if c.transformed:
+            edge_x[k] = a[k] * c.inverse[0] + b[k] * c.inverse[1]
+            edge_y[k] = a[k] * c.inverse[2] + b[k] * c.inverse[3]
+        else:
+            edge_x[k] = a[k]
+            edge_y[k] = b[k]
+        across[k] = edge_x[k] * step
+        down[k] = -edge_y[k] * step
+
+
+@cython.cfunc
+@cython.nogil
+@cython.exceptval(check=False)
+def values_ordered(
+    c: cython.pointer[Cover],
+    n: cython.int,
+    edge_x: cython.p_double,
+    edge_y: cython.p_double,
+    offset: cython.p_double,
+    across: cython.p_double,
+    down: cython.p_double,
+) -> cython.bint:
+    """Whether no value cover_samples works out for an edge at a sample of the window can
+    overflow, and so be NaN, which has no order."""
+    reach_x: cython.double = (
+        fabs(c.crop_x0) + (fabs(cython.cast(cython.double, c.left)) + c.width) / c.scale
+    )
+    reach_y: cython.double = (
+        fabs(c.crop_y1) + (fabs(cython.cast(cython.double, c.top)) + c.height) / c.scale
+    )
+    k: cython.int
+    total: cython.double
+    for k in range(n):
+        total = fabs(edge_x[k]) * reach_x + fabs(edge_y[k]) * reach_y + fabs(offset[k])
+        total += 3.0 * fabs(across[k]) + 3.0 * fabs(down[k])
+        # Doubled, as the value's rounded sums may pass this one by a little.
+        if not 2.0 * total < INFINITY:
+            return False
+    return True
+
+
+@cython.cfunc
+@cython.inline
+@cython.nogil
+@cython.exceptval(check=False)
+def settled_outside(
+    c: cython.pointer[Cover],
+    n: cython.int,
+    edge_x: cython.p_double,
+    edge_y: cython.p_double,
+    offset: cython.p_double,
+    across: cython.p_double,
+    down: cython.p_double,
+    top_y: cython.double,
+    j: cython.Py_ssize_t,
+    rising: cython.bint,
+) -> cython.bint:
+    """Whether the corner samples of the pixel at column j are all outside one of the edges
+    whose value rises along the row, or one of the others, as cover_samples works out their
+    values: the greatest of the four is at the corner that gains the most each way."""
+    left_x: cython.double = c.crop_x0 + (cython.cast(cython.double, c.left + j) + 0.125) / c.scale
+    k: cython.int
+    for k in range(n):
+        if (edge_x[k] > 0.0) == rising and (
+            edge_x[k] * left_x
+            + edge_y[k] * top_y
+            + offset[k]
+            + (3 if across[k] > 0.0 else 0) * across[k]
+            + (3 if down[k] > 0.0 else 0) * down[k]
+            < 0.0
+        ):
+            return True
+    return False
+
+
+@cython.cfunc
+@cython.nogil
+@cython.exceptval(check=False)
+def polygon_columns(
+    c: cython.pointer[Cover],
+    n: cython.int,
+    edge_x: cython.p_double,
+    edge_y: cython.p_double,
+    offset: cython.p_double,
+    across: cython.p_double,
+    down: cython.p_double,
+    top_y: cython.double,
+    low: cython.Py_ssize_t,
+    high: cython.Py_ssize_t,
+    first: cython.p_Py_ssize_t,
+    end: cython.p_Py_ssize_t,
+) -> cython.void:
+    """Move first and end, from where the last row left them, to the columns of low to high
+    that no edge settles as outside in the row at top_y: first[0] to end[0], or none when
+    end[0] is not past first[0].
+
+    An edge's value at a corner sample is made from left_x, which never decreases with the
+    column, by one rounded multiplication and rounded additions, which keep order. So as
+    computed, rounding included, an edge that rises along the row settles as outside a run
+    of columns at its left, and one that falls, or is level, a run at its right; where the
+    runs stop is found by that test itself, not by solving for the column, so no margin is
+    needed. Down the rows each edge's run only grows or only shrinks, so over the window
+    the steps taken are in proportion to its width and height."""
+    while first[0] > low and not settled_outside(
+        c, n, edge_x, edge_y, offset, across, down, top_y, first[0] - 1, True
+    ):
+        first[0] -= 1
+    while first[0] < high and settled_outside(
+        c, n, edge_x, edge_y, offset, across, down, top_y, first[0], True
+    ):
+        first[0] += 1
+    while end[0] < high and not settled_outside(
+        c, n, edge_x, edge_y, offset, across, down, top_y, end[0], False
+    ):
+        end[0] += 1
+    while end[0] > low and settled_outside(
+        c, n, edge_x, edge_y, offset, across, down, top_y, end[0] - 1, False
+    ):
+        end[0] -= 1
+
+
+@cython.cfunc
 @cython.nogil
 @cython.exceptval(check=False)
 def cover_samples(
-    p: cython.pointer[Paint],
     c: cython.pointer[Cover],
     kind: cython.int,
-    box: cython.p_double,
+    window: cython.p_Py_ssize_t,
     a: cython.p_double,
     b: cython.p_double,
     offset: cython.p_double,
     n: cython.int,
-) -> cython.int:
-    """Set the bit of each sample inside a convex polygon, where
+) -> cython.void:
+    """Set the bit of each sample of the window's pixels, columns window[0] to window[2] of
+    rows window[1] to window[3], inside a convex polygon, where
     a[k] x + b[k] y + offset[k] >= 0 for every edge k < n, or inside the disc around
-    (a[0], b[0]) whose radius squared is offset[0]; box bounds the shape in stroke space.
-    The samples sit where fill_convex and line_raster put them, a quarter of a pixel apart
-    from an eighth of one in. A pixel whose corner samples are all inside every edge, or
-    all outside one, is settled from them."""
-    window = cython.declare(cython.Py_ssize_t[4])
-    found: cython.int = cover_window(p, c, box[0], box[1], box[2], box[3], window)
-    if found <= 0:
-        return found
+    (a[0], b[0]) whose radius squared is offset[0]. The samples sit where fill_convex and
+    line_raster put them, a quarter of a pixel apart from an eighth of one in. A pixel
+    whose corner samples are all inside every edge, or all outside one, is settled from
+    them."""
     i: cython.Py_ssize_t
     j: cython.Py_ssize_t
     sx: cython.int
@@ -1088,8 +1310,6 @@ def cover_samples(
     step: cython.double = 0.25 / c.scale
     left_x: cython.double
     top_y: cython.double
-    # The edges as functions of the page point, and their change from one sample to the
-    # next across and down.
     edge_x = cython.declare(cython.double[4])
     edge_y = cython.declare(cython.double[4])
     across = cython.declare(cython.double[4])
@@ -1098,15 +1318,7 @@ def cover_samples(
     page_x = cython.declare(cython.double[4])
     page_y = cython.declare(cython.double[4])
     if kind == COVER_POLYGON:
-        for k in range(n):
-            if c.transformed:
-                edge_x[k] = a[k] * c.inverse[0] + b[k] * c.inverse[1]
-                edge_y[k] = a[k] * c.inverse[2] + b[k] * c.inverse[3]
-            else:
-                edge_x[k] = a[k]
-                edge_y[k] = b[k]
-            across[k] = edge_x[k] * step
-            down[k] = -edge_y[k] * step
+        page_edges(c, a, b, n, step, edge_x, edge_y, across, down)
     for i in range(window[1], window[3]):
         top_y = c.crop_y1 - (cython.cast(cython.double, c.top + i) + 0.125) / c.scale
         for j in range(window[0], window[2]):
@@ -1175,6 +1387,62 @@ def cover_samples(
                             bits |= cython.cast(cython.uint, 1) << (4 * sy + sx)
             if bits:
                 c.masks[i * c.width + j] |= cython.cast(cython.ushort, bits)
+
+
+@cython.cfunc
+@cython.nogil
+@cython.exceptval(check=False)
+def cover_polygon(
+    p: cython.pointer[Paint],
+    c: cython.pointer[Cover],
+    box: cython.p_double,
+    a: cython.p_double,
+    b: cython.p_double,
+    offset: cython.p_double,
+    n: cython.int,
+) -> cython.int:
+    """Cover the convex polygon of the n edges cover_samples takes, which box bounds in
+    stroke space. Each row is sampled only at the columns no edge settles as outside, but
+    in a window of a few columns, which cost less to sample than to bound."""
+    window = cython.declare(cython.Py_ssize_t[4])
+    found: cython.int = cover_window(p, c, box[0], box[1], box[2], box[3], window)
+    if found <= 0:
+        return found
+    if window[2] - window[0] <= 8:
+        cover_samples(c, COVER_POLYGON, window, a, b, offset, n)
+        return 0
+    edge_x = cython.declare(cython.double[4])
+    edge_y = cython.declare(cython.double[4])
+    across = cython.declare(cython.double[4])
+    down = cython.declare(cython.double[4])
+    page_edges(c, a, b, n, 0.25 / c.scale, edge_x, edge_y, across, down)
+    if not values_ordered(c, n, edge_x, edge_y, offset, across, down):
+        cover_samples(c, COVER_POLYGON, window, a, b, offset, n)
+        return 0
+    row = cython.declare(cython.Py_ssize_t[4])
+    row[0] = window[0]
+    row[2] = window[2]
+    i: cython.Py_ssize_t
+    top_y: cython.double
+    for i in range(window[1], window[3]):
+        top_y = c.crop_y1 - (cython.cast(cython.double, c.top + i) + 0.125) / c.scale
+        polygon_columns(
+            c,
+            n,
+            edge_x,
+            edge_y,
+            offset,
+            across,
+            down,
+            top_y,
+            window[0],
+            window[2],
+            cython.address(row[0]),
+            cython.address(row[2]),
+        )
+        row[1] = i
+        row[3] = i + 1
+        cover_samples(c, COVER_POLYGON, row, a, b, offset, n)
     return 0
 
 
@@ -1266,7 +1534,7 @@ def cover_convex(
         a[k] = -(ys[(k + 1) % n] - ys[k]) * orientation
         b[k] = (xs[(k + 1) % n] - xs[k]) * orientation
         offset[k] = -(a[k] * xs[k] + b[k] * ys[k])
-    return cover_samples(p, c, COVER_POLYGON, box, a, b, offset, n)
+    return cover_polygon(p, c, box, a, b, offset, n)
 
 
 @cython.cfunc
@@ -1288,9 +1556,14 @@ def cover_disc(
     a: cython.double = cx
     b: cython.double = cy
     radius2: cython.double = radius * radius
-    return cover_samples(
-        p, c, COVER_DISC, box, cython.address(a), cython.address(b), cython.address(radius2), 1
+    window = cython.declare(cython.Py_ssize_t[4])
+    found: cython.int = cover_window(p, c, box[0], box[1], box[2], box[3], window)
+    if found <= 0:
+        return found
+    cover_samples(
+        c, COVER_DISC, window, cython.address(a), cython.address(b), cython.address(radius2), 1
     )
+    return 0
 
 
 @cython.cfunc
@@ -1400,6 +1673,26 @@ def sample_count(bits: cython.uint) -> cython.uchar:
     bits = (bits & 0x3333) + ((bits >> 2) & 0x3333)
     bits = (bits + (bits >> 4)) & 0x0F0F
     return cython.cast(cython.uchar, (bits + (bits >> 8)) & 0x1F)
+
+
+@cython.cfunc
+@cython.inline
+@cython.nogil
+@cython.exceptval(check=False)
+def next_mask(
+    row: cython.p_const_ushort, column: cython.Py_ssize_t, width: cython.Py_ssize_t
+) -> cython.Py_ssize_t:
+    """The first column from column on whose mask in the row is not zero, or width: most of
+    the box of a long slanted stroke is zero, which is passed over four masks at a time."""
+    four: cython.ulonglong = 0
+    while column < width and not row[column]:
+        if column + 4 <= width:
+            memcpy(cython.address(four), row + column, 8)
+            if four == 0:
+                column += 4
+                continue
+        column += 1
+    return column
 
 
 Walk = cython.struct(
@@ -2351,6 +2644,7 @@ def paint_once(
     j: cython.Py_ssize_t
     py: cython.Py_ssize_t
     px: cython.Py_ssize_t
+    row: cython.p_const_ushort
     bits: cython.ushort
     alpha: cython.int
     span_count: cython.Py_ssize_t = 0
@@ -2361,11 +2655,15 @@ def paint_once(
         py = c.top + i
         if p.clip_mode == CLIP_ROWS:
             span_count = row_spans(p, py, cython.address(spans))
-        for j in range(c.width):
-            bits = c.masks[i * c.width + j]
+        row = c.masks + i * c.width
+        j = 0
+        while j < c.width:
+            bits = row[j]
             if not bits:
+                j = next_mask(row, j + 1, c.width)
                 continue
             px = c.left + j
+            j += 1
             if p.clip_mode == CLIP_ROWS and not pixel_in_row(spans, span_count, px):
                 continue
             alpha = coverage_alpha(p.alpha, sample_count(bits))
@@ -3207,7 +3505,7 @@ def stroke_coverage(
     end: cython.Py_ssize_t
     found: cython.int = 0
     covered: cython.bint = False
-    number: cython.uchar
+    row: cython.p_const_ushort
     p = cython.declare(Paint)
     w = cython.declare(Walk)
     w.collect = False
@@ -3264,11 +3562,13 @@ def stroke_coverage(
         if found < 0:
             failed(cython.address(p), no_calls)
         for i in range(height):
-            for j in range(width):
-                number = sample_count(c.masks[i * width + j])
-                counts[i, j] = number
-                if number:
-                    covered = True
+            memset(cython.address(counts[i, 0]), 0, width)
+            row = c.masks + i * width
+            j = next_mask(row, 0, width)
+            while j < width:
+                counts[i, j] = sample_count(row[j])
+                covered = True
+                j = next_mask(row, j + 1, width)
     finally:
         free(c.masks)
         free(bounds)
