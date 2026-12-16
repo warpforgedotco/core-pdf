@@ -10,6 +10,8 @@ from cython.cimports.core_pdf_cythonized._glyphs import (
 )
 from cython.cimports.core_pdf_cythonized._pymath import py_max, py_min
 from cython.cimports.cpython.object import PyObject
+from cython.cimports.cpython.ref import Py_INCREF
+from cython.cimports.libc.math import fabs
 
 DECLINE = cython.declare(object, object())
 ANNOTATION = cython.declare(tuple, ("source", "annotation_appearance"))
@@ -1003,6 +1005,58 @@ def provenance_entry(cache: dict, provenance: object, is_clipped: object) -> obj
     return entry
 
 
+@cython.cfunc
+@cython.inline
+def member(obj: object, offset: cython.Py_ssize_t, name: str) -> object:
+    # getattr(obj, name), read from the slot at offset when the name is one (offset >= 0).
+    if offset >= 0:
+        return slot(obj, offset, name)
+    return getattr(obj, name)
+
+
+@cython.cfunc
+@cython.inline
+@cython.exceptval(check=False)
+def slot_set(obj: object, offset: cython.Py_ssize_t, value: object) -> cython.void:
+    # Write value into the empty slot at offset of an object just allocated.
+    Py_INCREF(value)
+    cython.cast(
+        cython.pointer[cython.pointer[PyObject]],
+        cython.cast(cython.p_char, cython.cast(cython.pointer[PyObject], obj)) + offset,
+    )[0] = cython.cast(cython.pointer[PyObject], value)
+
+
+# The slots an LTChar's __init__ writes, in this order: bbox, text, fontname and size, then
+# what LTComponent._post_init derives from the box.
+CHAR_SLOTS = cython.declare(
+    tuple, ("bbox", "text", "fontname", "size", "x0", "y0", "x1", "y1", "width", "height")
+)
+# The GlyphObservation and GlyphStyle fields pdfminer_chars reads.
+OBSERVATION_READS = cython.declare(
+    tuple,
+    (
+        "style", "text", "advance_bbox", "baseline", "char_code", "cid", "code_bytes",
+        "unicode_source", "alternates",
+    ),
+)  # fmt: skip
+STYLE_READS = cython.declare(
+    tuple, ("font_decoder", "provenance", "font_size", "effective_font_size")
+)
+
+
+@cython.cfunc
+def slot_offsets(cls: type, names: tuple, out: cython.p_Py_ssize_t) -> cython.bint:
+    # Each name's slot offset into out (-1 for a name that is not an object slot); whether
+    # every name is one.
+    every: cython.bint = True
+    index: cython.Py_ssize_t
+    for index in range(len(names)):
+        out[index] = slot_offset(cls, names[index])
+        if out[index] < 0:
+            every = False
+    return every
+
+
 def pdfminer_chars(
     glyphs,
     glyph_matrices: dict,
@@ -1026,13 +1080,20 @@ def pdfminer_chars(
     vertical text, one the centring rule for a lone wide flat glyph moves, a provenance
     that does not convert, or a number that is not a float. The arithmetic is the loop's,
     in its order.
+
+    A char_type whose fields (CHAR_SLOTS) are all slots, as LTChar's are, is made without
+    its __init__, which only assigns them: the slots are written directly, as __init__ and
+    LTComponent._post_init would write them. The glyphs' fields are read from their slots
+    in the same way, and a decoder's is_vertical and is_cid_font once while glyphs repeat it.
     """
     glyph_items: tuple = glyphs if type(glyphs) is tuple else tuple(glyphs)
     count: cython.Py_ssize_t = len(glyph_items)
     results: list = [LEFT] * count
     glyph_index: cython.Py_ssize_t
-    glyph_texts: dict = {}
-    widths: dict = {}
+    # Per glyph key (decoder and decoded fields): [its pdfminer text, its widths or None
+    # until needed]; a ligature's widths, keyed the same, apart.
+    glyph_entries: dict = {}
+    ligature_widths: dict = {}
     descents: dict = {}
     font_names: dict = {}
     unusable: dict = {}
@@ -1060,15 +1121,44 @@ def pdfminer_chars(
     y0: cython.double
     x1: cython.double
     y1: cython.double
+    char_slots = cython.declare(cython.Py_ssize_t[10])
+    glyph_slots = cython.declare(cython.Py_ssize_t[9])
+    style_slots = cython.declare(cython.Py_ssize_t[4])
+    char_cls: type = None
+    direct_chars: cython.bint = False
+    if isinstance(char_type, type):
+        char_cls = char_type
+        # Only a class whose __new__ is object's, which takes no part in making the char.
+        direct_chars = char_cls.__new__ is object.__new__ and slot_offsets(
+            char_cls, CHAR_SLOTS, char_slots
+        )
+    glyph_cls: type = None
+    style_cls: type = None
+    # The decoder whose flags were read last, and the previous glyph's decoder.
+    flags_decoder: object = DECLINE
+    has_vertical: cython.bint = False
+    is_vertical: cython.bint = False
+    is_cid_font: cython.bint = False
+    previous_decoder: object = None
     for glyph_index in range(count):
         glyph = glyph_items[glyph_index]
+        if type(glyph) is not glyph_cls:
+            glyph_cls = type(glyph)
+            slot_offsets(glyph_cls, OBSERVATION_READS, glyph_slots)
         # The style fields are properties reading glyph.style; read the style once.
-        style = glyph.style
-        decoder = style.font_decoder
+        style = member(glyph, glyph_slots[0], "style")
+        if type(style) is not style_cls:
+            style_cls = type(style)
+            slot_offsets(style_cls, STYLE_READS, style_slots)
+        decoder = member(style, style_slots[0], "font_decoder")
+        # The previous glyph's decoder, which a check below reads, and this one's for the
+        # next glyph.
+        prior_decoder = previous_decoder
+        previous_decoder = decoder
         if strict_resources and cached_by_identity(unusable, decoder, embedded_unusable, glyph):
             results[glyph_index] = NO_CHAR
             continue
-        provenance = style.provenance
+        provenance = member(style, style_slots[1], "provenance")
         if not provenance:
             continue
         entry = provenance_entry(provenances, provenance, is_clipped)
@@ -1080,46 +1170,68 @@ def pdfminer_chars(
         if id(glyph) in skipped:
             results[glyph_index] = NO_CHAR
             continue
-        if not glyph.text:
+        observed_text = member(glyph, glyph_slots[1], "text")
+        if not observed_text:
             results[glyph_index] = NO_CHAR
             continue
         ligature = ligatures.get(id(glyph))
-        box = item(ligature, 1) if ligature is not None else glyph.advance_bbox
+        observed_baseline = member(glyph, glyph_slots[3], "baseline")
+        box = (
+            item(ligature, 1)
+            if ligature is not None
+            else member(glyph, glyph_slots[2], "advance_bbox")
+        )
         if len(box) != 4:
             continue
-        baseline = item(ligature, 2) if ligature is not None else glyph.baseline
+        baseline = item(ligature, 2) if ligature is not None else observed_baseline
         key = (
             decoder,
-            glyph.char_code,
-            glyph.cid,
-            glyph.code_bytes,
-            glyph.unicode_source,
-            glyph.text,
-            glyph.alternates,
+            member(glyph, glyph_slots[4], "char_code"),
+            member(glyph, glyph_slots[5], "cid"),
+            member(glyph, glyph_slots[6], "code_bytes"),
+            member(glyph, glyph_slots[7], "unicode_source"),
+            observed_text,
+            member(glyph, glyph_slots[8], "alternates"),
         )
         text_of_glyph = None
+        glyph_entry: list = None
         if ligature is None:
-            text_of_glyph = glyph_texts.get(key)
-            if text_of_glyph is None:
-                text_of_glyph = glyph_texts[key] = glyph_text(glyph)
+            known_entry = glyph_entries.get(key)
+            if known_entry is None:
+                glyph_entry = [glyph_text(glyph), None]
+                glyph_entries[key] = glyph_entry
+            else:
+                glyph_entry = known_entry
+            text_of_glyph = glyph_entry[0]
         text = (item(ligature, 0) if ligature is not None else text_of_glyph) or ""
-        if not text and glyph.text != empty_glyph_text:
+        if not text and observed_text != empty_glyph_text:
             results[glyph_index] = NO_CHAR
             continue
-        if getattr(decoder, "is_vertical", False) or baseline is None:
+        if decoder is not flags_decoder:
+            flags_decoder = decoder
+            has_vertical = hasattr(decoder, "is_vertical")
+            is_vertical = has_vertical and bool(decoder.is_vertical)
+            is_cid_font = bool(getattr(decoder, "is_cid_font", False))
+        if is_vertical or baseline is None:
             continue
         floats = cython.cast(tuple, entry)[1]
         if floats is None:
             continue
-        if glyph_index and glyph_items[glyph_index - 1].style.font_decoder.is_vertical:
+        # The previous glyph's decoder.is_vertical: known false when it is this decoder,
+        # which has the attribute; otherwise read, raising as the read would.
+        if (
+            glyph_index
+            and not (prior_decoder is decoder and has_vertical)
+            and prior_decoder.is_vertical
+        ):
             continue
-        if not exact_float(style.font_size, cython.address(font_size)):
+        if not exact_float(member(style, style_slots[2], "font_size"), cython.address(font_size)):
             continue
         # The centring rule for a lone wide flat glyph keeps a count the loop must update.
         if (
-            glyph.baseline is not None
+            observed_baseline is not None
             and font_size > 0
-            and not style.effective_font_size
+            and not member(style, style_slots[3], "effective_font_size")
             and exact_float(item(box, 0), cython.address(box_x0))
             and exact_float(item(box, 1), cython.address(box_y0))
             and exact_float(item(box, 2), cython.address(box_x1))
@@ -1147,17 +1259,19 @@ def pdfminer_chars(
             and exact_float(item(exact_matrix, 5), cython.address(char_f))
         ):
             continue
-        width_code = (
-            glyph.cid
-            if getattr(decoder, "is_cid_font", False)
-            else glyph.char_code
-            if glyph.char_code is not None
-            else glyph.cid
-        )
-        widths_key = (*key, text_of_glyph is None)
-        known_widths = widths.get(widths_key)
+        if glyph_entry is not None:
+            known_widths = glyph_entry[1]
+        else:
+            known_widths = ligature_widths.get(key)
         if known_widths is None:
-            known_widths = widths[widths_key] = projected_widths(glyph, width_code, text_of_glyph)
+            char_code = item(key, 1)
+            cid = item(key, 2)
+            width_code = cid if is_cid_font else char_code if char_code is not None else cid
+            known_widths = projected_widths(glyph, width_code, text_of_glyph)
+            if glyph_entry is not None:
+                glyph_entry[1] = known_widths
+            else:
+                ligature_widths[key] = known_widths
         if not exact_float(item(known_widths, 1), cython.address(width)):
             continue
         if not exact_float(
@@ -1195,10 +1309,253 @@ def pdfminer_chars(
                    char_b * advance + char_d * high + char_f),
             char_b * 0.0 + char_d * high + char_f,
         )  # fmt: skip
-        results[glyph_index] = char_type(
-            (x0, y0, x1, y1),
-            text,
-            cached_by_identity(font_names, decoder, font_name, glyph),
-            y1 - y0,
-        )
+        name = cached_by_identity(font_names, decoder, font_name, glyph)
+        if not direct_chars:
+            results[glyph_index] = char_type((x0, y0, x1, y1), text, name, y1 - y0)
+            continue
+        # LTChar((x0, y0, x1, y1), text, name, y1 - y0): its size is its height, y1 - y0.
+        bx0 = cython.declare(object, x0)
+        by0 = cython.declare(object, y0)
+        bx1 = cython.declare(object, x1)
+        by1 = cython.declare(object, y1)
+        height = cython.declare(object, y1 - y0)
+        character = char_cls.__new__(char_cls)
+        slot_set(character, char_slots[0], (bx0, by0, bx1, by1))
+        slot_set(character, char_slots[1], text)
+        slot_set(character, char_slots[2], name)
+        slot_set(character, char_slots[3], height)
+        slot_set(character, char_slots[4], bx0)
+        slot_set(character, char_slots[5], by0)
+        slot_set(character, char_slots[6], bx1)
+        slot_set(character, char_slots[7], by1)
+        slot_set(character, char_slots[8], x1 - x0)
+        slot_set(character, char_slots[9], height)
+        results[glyph_index] = character
     return results
+
+
+# The LTChar fields pdfminer_line_breaks reads.
+GROUP_READS = cython.declare(tuple, ("x0", "y0", "x1", "y1", "width", "height"))
+
+
+@cython.cfunc
+@cython.inline
+def exact_parameter(value: object, out: cython.p_double) -> cython.bint:
+    # A layout parameter as Python's float arithmetic meets it beside a float: a float, or
+    # an int a double holds exactly.
+    return exact_operand(value, out)
+
+
+def pdfminer_line_breaks(chars: list, line_overlap, char_margin, detect_vertical):
+    """Where core_pdf_compat.pdfminer's _group_objects ends each line of chars.
+
+    The index after each line's last char, in order, the last being len(chars); or None
+    when a char's x0, y0, x1, y1, width or height, or line_overlap or char_margin, is not a
+    float (or, for the parameters, an int a double holds exactly), which leaves the chars
+    to the Python loop. Each comparison is the loop's, on the same doubles: min and max
+    take the second value only when it compares smaller or greater, as Python's do.
+    """
+    count: cython.Py_ssize_t = len(chars)
+    breaks: list = []
+    if count == 0:
+        return breaks
+    overlap = cython.declare(cython.double)
+    margin = cython.declare(cython.double)
+    if not (
+        exact_parameter(line_overlap, cython.address(overlap))
+        and exact_parameter(char_margin, cython.address(margin))
+    ):
+        return None
+    vertical_lines: cython.bint = bool(detect_vertical)
+    offsets = cython.declare(cython.Py_ssize_t[6])
+    cls: type = None
+    ix0 = cython.declare(cython.double)
+    iy0 = cython.declare(cython.double)
+    ix1 = cython.declare(cython.double)
+    iy1 = cython.declare(cython.double)
+    iw = cython.declare(cython.double)
+    ih = cython.declare(cython.double)
+    px0: cython.double = 0.0
+    py0: cython.double = 0.0
+    px1: cython.double = 0.0
+    py1: cython.double = 0.0
+    pw: cython.double = 0.0
+    ph: cython.double = 0.0
+    voverlaps: cython.bint
+    hoverlaps: cython.bint
+    horizontal: cython.bint
+    vertical: cython.bint
+    continues: cython.bint
+    current_vertical: cython.bint = False
+    # The length of the line being gathered.
+    current: cython.Py_ssize_t = 0
+    index: cython.Py_ssize_t
+    for index in range(count):
+        character = chars[index]
+        if type(character) is not cls:
+            cls = type(character)
+            slot_offsets(cls, GROUP_READS, offsets)
+        if not (
+            exact_float(member(character, offsets[0], "x0"), cython.address(ix0))
+            and exact_float(member(character, offsets[1], "y0"), cython.address(iy0))
+            and exact_float(member(character, offsets[2], "x1"), cython.address(ix1))
+            and exact_float(member(character, offsets[3], "y1"), cython.address(iy1))
+            and exact_float(member(character, offsets[4], "width"), cython.address(iw))
+            and exact_float(member(character, offsets[5], "height"), cython.address(ih))
+        ):
+            return None
+        if index == 0:
+            current = 1
+        else:
+            # _group_objects' tests, in its order: see the proof of its inlining there.
+            voverlaps = iy0 <= py1 and py0 <= iy1
+            hoverlaps = ix0 <= px1 and px0 <= ix1
+            horizontal = (
+                voverlaps
+                and py_min(ph, ih) * overlap < py_min(iy1 - py0, py1 - iy0)
+                and (0.0 if hoverlaps else py_min(fabs(px0 - ix1), fabs(px1 - ix0)))
+                < py_max(pw, iw) * margin
+            )
+            vertical = (
+                vertical_lines
+                and hoverlaps
+                and py_min(pw, iw) * overlap < py_min(ix1 - px0, px1 - ix0)
+                and (0.0 if voverlaps else py_min(fabs(py0 - iy1), fabs(py1 - iy0)))
+                < py_max(ph, ih) * margin
+            )
+            continues = (horizontal and not current_vertical) or (vertical and current_vertical)
+            if current > 1 and continues:
+                current += 1
+            elif current > 1:
+                breaks.append(index)
+                current = 1
+            elif vertical and not horizontal:
+                current += 1
+                current_vertical = True
+            elif horizontal and not vertical:
+                current += 1
+                current_vertical = False
+            else:
+                breaks.append(index)
+                current = 1
+                current_vertical = False
+        px0 = ix0
+        py0 = iy0
+        px1 = ix1
+        py1 = iy1
+        pw = iw
+        ph = ih
+    breaks.append(count)
+    return breaks
+
+
+# The LTChar fields pdfminer_line_items reads.
+LINE_READS = cython.declare(tuple, ("x0", "y0", "x1", "y1", "width", "height", "bbox"))
+
+
+def pdfminer_line_items(chars: list, word_margin, detect_vertical, anno):
+    """core_pdf_compat.pdfminer's _make_line for a line of chars, but for the line itself:
+    whether it is vertical, its items (the chars, with anno(" ") between two chars a word
+    margin apart and anno("\\n") at the end) and its box, the union of the chars' boxes as
+    bbox_union folds it.
+
+    None when a char's x0, y0, x1, y1, width, height or any value of its bbox is not a
+    float, or word_margin is neither a float nor an int a double holds exactly, which
+    leaves the line to the Python loop. Each comparison and product is the loop's, on the
+    same doubles.
+    """
+    count: cython.Py_ssize_t = len(chars)
+    if count == 0:
+        return None
+    margin_scale = cython.declare(cython.double)
+    if not exact_parameter(word_margin, cython.address(margin_scale)):
+        return None
+    # The loop tests params.word_margin's truth: a NaN is true, either zero false.
+    spaced: cython.bint = margin_scale != 0.0 or margin_scale != margin_scale
+    offsets = cython.declare(cython.Py_ssize_t[7])
+    cls: type = None
+    xs0 = cython.declare(cython.double[2])
+    xs1 = cython.declare(cython.double[2])
+    index: cython.Py_ssize_t
+    for index in range(2):
+        character = chars[0 if index == 0 else count - 1]
+        if type(character) is not cls:
+            cls = type(character)
+            slot_offsets(cls, LINE_READS, offsets)
+        if not (
+            exact_float(member(character, offsets[0], "x0"), cython.address(xs0[index]))
+            and exact_float(member(character, offsets[2], "x1"), cython.address(xs1[index]))
+        ):
+            return None
+    # items[0].is_hoverlap(items[-1]).
+    vertical: cython.bint = (
+        bool(detect_vertical) and count > 1 and xs0[1] <= xs1[0] and xs0[0] <= xs1[1]
+    )
+    ix0 = cython.declare(cython.double)
+    iy0 = cython.declare(cython.double)
+    ix1 = cython.declare(cython.double)
+    iy1 = cython.declare(cython.double)
+    iw = cython.declare(cython.double)
+    ih = cython.declare(cython.double)
+    left = cython.declare(cython.double)
+    bottom = cython.declare(cython.double)
+    right = cython.declare(cython.double)
+    top = cython.declare(cython.double)
+    px1: cython.double = 0.0
+    py0: cython.double = 0.0
+    margin: cython.double
+    separated: cython.bint
+    ux0: cython.double = 0.0
+    uy0: cython.double = 0.0
+    ux1: cython.double = 0.0
+    uy1: cython.double = 0.0
+    output: list = []
+    for index in range(count):
+        character = chars[index]
+        if type(character) is not cls:
+            cls = type(character)
+            slot_offsets(cls, LINE_READS, offsets)
+        box = member(character, offsets[6], "bbox")
+        if not (
+            exact_float(member(character, offsets[0], "x0"), cython.address(ix0))
+            and exact_float(member(character, offsets[1], "y0"), cython.address(iy0))
+            and exact_float(member(character, offsets[2], "x1"), cython.address(ix1))
+            and exact_float(member(character, offsets[3], "y1"), cython.address(iy1))
+            and exact_float(member(character, offsets[4], "width"), cython.address(iw))
+            and exact_float(member(character, offsets[5], "height"), cython.address(ih))
+            and type(box) is tuple
+            and len(cython.cast(tuple, box)) == 4
+            and exact_float(cython.cast(tuple, box)[0], cython.address(left))
+            and exact_float(cython.cast(tuple, box)[1], cython.address(bottom))
+            and exact_float(cython.cast(tuple, box)[2], cython.address(right))
+            and exact_float(cython.cast(tuple, box)[3], cython.address(top))
+        ):
+            return None
+        if index == 0:
+            ux0 = left
+            uy0 = bottom
+            ux1 = right
+            uy1 = top
+        else:
+            if spaced:
+                margin = margin_scale * py_max(iw, ih)
+                if vertical:
+                    separated = iy1 + margin < py0
+                else:
+                    separated = px1 < ix0 - margin
+                if separated:
+                    output.append(anno(" "))
+            # bbox_union's fold.
+            if left < ux0:
+                ux0 = left
+            if bottom < uy0:
+                uy0 = bottom
+            if right > ux1:
+                ux1 = right
+            if top > uy1:
+                uy1 = top
+        output.append(character)
+        px1 = ix1
+        py0 = iy0
+    output.append(anno("\n"))
+    return vertical, output, (ux0, uy0, ux1, uy1)

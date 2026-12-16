@@ -31,6 +31,7 @@ from ._fonts import (
 )
 from ._layout import (
     LAParams,
+    LTAnno,
     LTChar,
     LTFigure,
     LTImage,
@@ -194,9 +195,9 @@ def project_page(
         LTChar,
         EMPTY_GLYPH_TEXT,
     )
-    for glyph_index, glyph in enumerate(projected_glyphs):
-        if chars[glyph_index] is not None:
-            continue
+    # The glyphs the kernel leaves, which are few or none.
+    for glyph_index in [index for index, character in enumerate(chars) if character is None]:
+        glyph = projected_glyphs[glyph_index]
         if strict_resources:
             cmap_decoder = glyph.font_decoder
             unusable = unusable_cmaps.get(id(cmap_decoder))
@@ -493,12 +494,9 @@ def project_page(
             x1 - x0 if is_vertical else y1 - y0,
         )
         chars[glyph_index] = character
+    # Each glyph's char, or None for a glyph that makes none.
     no_glyph_char = no_char()
-    chars_by_glyph = {
-        index: character
-        for index, character in enumerate(chars)
-        if character is not None and character is not no_glyph_char
-    }
+    chars = [None if character is no_glyph_char else character for character in chars]
     events = getattr(products, "layout_events", ())
     painted_paths = getattr(products, "painted_paths", ())
     rotation = page_rotation
@@ -533,14 +531,13 @@ def project_page(
     figure_count = 0
     if not events:
         # Without the layout walk, glyphs are all the page has.
-        page_items.extend(chars_by_glyph.values())
+        page_items.extend([character for character in chars if character is not None])
     for event in events:
         kind = event[0]
         if kind == "glyphs":
-            for glyph_index in range(event[1], event[2]):
-                placed_char = chars_by_glyph.get(glyph_index)
-                if placed_char is not None:
-                    current.append(placed_char)
+            current.extend(
+                [character for character in chars[event[1] : event[2]] if character is not None]
+            )
         elif kind == "path":
             current.extend(pdfminer_path_items(painted_paths[event[1]], layout_point))
         elif kind == "begin":
@@ -610,7 +607,13 @@ def analyze_layout(
 def _line_is_empty(line: LTTextLine) -> bool:
     # pdfminer asks before it appends the line's closing newline, so a line of characters
     # that map to no text is not empty.
-    text = "".join(item.get_text() for item in line._objs[:-1])
+    # An LTChar's or LTAnno's get_text is its text, read directly as _LTTextGroup does.
+    text = "".join(
+        [
+            item.text if isinstance(item, (LTChar, LTAnno)) else item.get_text()
+            for item in line._objs[:-1]
+        ]
+    )
     return line.width <= 0 or line.height <= 0 or text.isspace()
 
 
