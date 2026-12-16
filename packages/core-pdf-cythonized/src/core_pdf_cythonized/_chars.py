@@ -833,6 +833,7 @@ def place_glyphs(
     width_of,
     show_run,
     show_alone,
+    decoded_strings: dict = None,
 ):
     """core_pdf_compat.pdfminer's append_glyphs: where pdfminer's render_string places the
     glyphs of a horizontal TJ array, and the cursor after them.
@@ -851,6 +852,10 @@ def place_glyphs(
     after those before it, to show_alone(glyph, text, e, f, cursor), which returns its
     width or None for a glyph that moves nothing. Every product and sum is the double
     Python's float arithmetic gives, in the same order.
+
+    decoded_strings, when given, keeps what decode_glyphs returns for each string's bytes,
+    which depends on the bytes alone for one decoder, so a string a page repeats is
+    decoded once.
     """
     cursor: cython.double = as_double(item(places, 0))
     adjustment_scale: cython.double = as_double(item(places, 1))
@@ -883,7 +888,15 @@ def place_glyphs(
             continue
         if not isinstance(value, string_type):
             continue
-        for decoded in decode_glyphs(value.data):
+        data = value.data
+        if decoded_strings is not None and type(data) is bytes:
+            decoded_run = decoded_strings.get(data)
+            if decoded_run is None:
+                decoded_run = decode_glyphs(data)
+                decoded_strings[data] = decoded_run
+        else:
+            decoded_run = decode_glyphs(data)
+        for decoded in decoded_run:
             if type(decoded) is not cls:
                 cls = type(decoded)
                 o_unicode = slot_offset(cls, "unicode")

@@ -217,8 +217,12 @@ def new_text_layout(
     layout.ascent = metrics_decoder.ascent * font_scale if metrics_decoder is not None else 0.0
     layout.descent = metrics_decoder.descent * font_scale if metrics_decoder is not None else 0.0
     layout.advance_scale = fs * graphics.horizontal_scale / 100000.0
+    # The space width and run provenance are read only for text runs.
+    text_runs = self.options.text_runs
     layout.space_width = (
-        metrics_decoder.glyph_width(32) * fs * 0.001 if metrics_decoder is not None else 0.0
+        metrics_decoder.glyph_width(32) * fs * 0.001
+        if text_runs and metrics_decoder is not None
+        else 0.0
     )
     layout.rotation = detect_rotation_from_linear(A, B, C, D)
     if font_decoder.is_vertical:
@@ -234,6 +238,9 @@ def new_text_layout(
     layout.actual_text_span = self.current_capture_actual_text_span()
     layout.style = None
     layout.width_source = glyph_width_source(font_decoder.glyph_width)
+    if not text_runs:
+        layout.run_provenance = ()
+        return layout
     mcid = self.current_marked_content_mcid()
     expansion = None
     for entry in reversed(self.marked_content_stack):
