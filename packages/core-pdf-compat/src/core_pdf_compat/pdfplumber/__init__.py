@@ -1217,9 +1217,15 @@ class PageImage:
             from PIL import Image
         except ImportError:
             return _ImageOriginal(*self._original_size)
-        mode = "RGBA" if self.raster.channels == 4 else "RGB"
-        image = Image.frombytes(mode, (self.width, self.height), bytes(self.raster.data))
-        return image.convert("RGB")
+        size = (self.width, self.height)
+        if self.raster.channels != 4:
+            return Image.frombytes("RGB", size, bytes(self.raster.data))
+        # The page renders onto a transparent backdrop; pdfplumber's is white, so a
+        # translucent fill shows over white rather than losing its alpha.
+        image = Image.frombytes("RGBA", size, bytes(self.raster.data))
+        return Image.alpha_composite(Image.new("RGBA", size, (255, 255, 255, 255)), image).convert(
+            "RGB"
+        )
 
     def reset(self) -> PageImage:
         self._drawings.clear()
