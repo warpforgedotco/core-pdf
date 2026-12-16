@@ -1637,16 +1637,19 @@ class PDF(ClosingMixin, Container):
     def close(self) -> None:
         # pdfplumber's flush_cache drops the pages it has read, so close() reads them again
         # and raises where reading them raises.
-        self.flush_cache()
-        if self._document.closed:
-            return
-        self._pages = None
         try:
-            for page in self.pages:
-                page.close()
+            self.flush_cache()
+            if self._document.closed:
+                return
+            self._pages = None
+            try:
+                for page in self.pages:
+                    page.close()
+            finally:
+                self._document.close()
         finally:
-            self._document.close()
-            # The memo's keys hold the document's decoders.
+            # The memo's keys hold the document's decoders: drop them however close() ends,
+            # including when the caller closed the document first.
             for memo in self._char_memo:
                 memo.clear()
 
