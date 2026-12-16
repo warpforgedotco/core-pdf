@@ -46,6 +46,7 @@ def place_glyphs(
     width_of: Callable[[tuple[Any, ...]], float],
     show_run: Callable[[list[Any], list[str], list[float], list[float]], None],
     show_alone: Callable[[Any, str, float, float, float], float | None],
+    decoded_strings: dict[bytes, Any] | None = None,
 ) -> float: ...
 def pdfminer_chars(
     glyphs: Sequence[Any],

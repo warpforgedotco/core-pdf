@@ -226,6 +226,8 @@ class PdfminerTextState(TextState):
         # A glyph's pdfminer advance depends only on its decoder and these fields.
         self.glyph_widths: dict[tuple[Any, ...], float] = {}
         self.decoder_glyph_widths: dict[int, tuple[Any, dict[int, tuple[Any, float]]]] = {}
+        # Per decoder: what decode_glyphs returns for each string's bytes on this page.
+        self.decoder_strings: dict[int, tuple[Any, dict[bytes, Any]]] = {}
         # Flattening loses the operators pdfminer classifies paths by.
         self.painted_paths: list[PaintedPath] = []
         self.vertical_line: Any = None
@@ -479,6 +481,28 @@ class PdfminerTextState(TextState):
         return None
 
     def text_boundary(self, state: object, kind: str) -> None:
+        if self.layout_only and kind not in {"type3-glyph-begin", "type3-glyph-end"}:
+            # This runs about six times a string. text_painting.text_boundary without the
+            # CapturedTextBoundary records, which the layout never reads; the state moves
+            # as it does there.
+            if kind == "shown":
+                self.pending_line_break = False
+                return
+            if kind in {"begin", "move", "matrix"}:
+                self.cursor = 0.0
+                self.vertical_cursor = 0.0
+            if kind == "begin":
+                self.capture_text_open = True
+                self.text_object_id += 1
+                self.run_accumulator.flush()
+            elif kind == "end":
+                self.capture_text_open = False
+                self.run_accumulator.flush()
+            elif kind == "quoted":
+                self.pending_line_break = True
+            else:
+                self.run_accumulator.flush()
+            return
         if kind in {"begin", "move", "matrix"}:
             self.cursor = 0.0
             self.vertical_cursor = 0.0
@@ -588,6 +612,9 @@ class PdfminerTextState(TextState):
         known_decoder_widths = self.decoder_glyph_widths.get(id(decoder))
         if known_decoder_widths is None or known_decoder_widths[0] is not decoder:
             known_decoder_widths = self.decoder_glyph_widths[id(decoder)] = (decoder, {})
+        known_strings = self.decoder_strings.get(id(decoder))
+        if known_strings is None or known_strings[0] is not decoder:
+            known_strings = self.decoder_strings[id(decoder)] = (decoder, {})
 
         def show_run(
             run: list[Any], texts: list[str], origins: list[float], cursors: list[float]
@@ -636,6 +663,7 @@ class PdfminerTextState(TextState):
             self.pdfminer_width,
             show_run,
             show_alone,
+            known_strings[1],
         )
 
     def show_run(
