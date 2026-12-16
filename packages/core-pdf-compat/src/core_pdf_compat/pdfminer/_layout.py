@@ -7,6 +7,7 @@ from typing import Any, ClassVar
 from core_pdf.impl.base.geometry import bbox_union
 from core_pdf.impl.base.spatial import AreaGapQueue
 from core_pdf.impl.base.types import RecordType, ReplaceFields, ReprFields
+lazy from core_pdf_cythonized import pdfminer_line_breaks, pdfminer_line_items
 
 
 class LAParams(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
@@ -25,9 +26,17 @@ class LTItem:
 
 
 class LTComponent(ReprFields, ReplaceFields, LTItem):
-    __slots__ = ("bbox",)
+    # The coordinates _post_init derives from the box are slots too, so a component keeps
+    # no attribute dictionary and pdfminer_chars can write an LTChar's fields directly.
+    __slots__ = ("bbox", "x0", "y0", "x1", "y1", "width", "height")
 
     bbox: tuple[float, float, float, float]
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    width: float
+    height: float
 
     __fields__: ClassVar[tuple[str, ...]] = ("bbox",)
     __match_args__ = ("bbox",)
@@ -327,6 +336,13 @@ class LTPage(LTComponent):
 
 
 def _make_line(items: list[LTChar], params: LAParams) -> LTTextLine:
+    # The kernel runs the loop below on the same doubles; it declines (None) chars or a
+    # margin that are not floats.
+    made = pdfminer_line_items(items, params.word_margin, params.detect_vertical, LTAnno)
+    if made is not None:
+        line_vertical, line_items, line_box = made
+        line_class = LTTextLineVertical if line_vertical else LTTextLineHorizontal
+        return line_class(line_box, line_items)
     vertical = params.detect_vertical and len(items) > 1 and items[0].is_hoverlap(items[-1])
     line_type = LTTextLineVertical if vertical else LTTextLineHorizontal
     output: list[LTText | LTChar] = []
@@ -348,6 +364,18 @@ def _make_line(items: list[LTChar], params: LAParams) -> LTTextLine:
 
 
 def _group_objects(chars: list[LTChar], params: LAParams) -> list[LTTextLine]:
+    # The kernel finds where the loop below ends each line, with its comparisons on the
+    # same doubles; it declines (None) chars or parameters that are not floats.
+    breaks = pdfminer_line_breaks(
+        chars, params.line_overlap, params.char_margin, params.detect_vertical
+    )
+    if breaks is not None:
+        start = 0
+        lines_found: list[LTTextLine] = []
+        for end in breaks:
+            lines_found.append(_make_line(chars[start:end], params))
+            start = end
+        return lines_found
     lines: list[LTTextLine] = []
     current: list[LTChar] = []
     previous: LTChar | None = None

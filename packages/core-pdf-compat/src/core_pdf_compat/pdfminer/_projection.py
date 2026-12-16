@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from core_pdf import PdfPage
 from core_pdf.impl.base.collector import pauses_collector
@@ -16,10 +16,17 @@ from core_pdf.impl.spec.s_07_content.model import (
     PATH_RECT,
 )
 
-from ._capture import pdfminer_media_box, pdfminer_page_program, pdfminer_validate_page_resources
+from ._capture import (
+    PdfminerGlyphProbe,
+    PlacedRun,
+    pdfminer_media_box,
+    pdfminer_page_program,
+    pdfminer_validate_page_resources,
+)
 from ._fonts import (
     EMPTY_GLYPH_TEXT,
     _font_value,
+    _ligature_plan,
     _pdfminer_builtin_width,
     decoder_encoding_differences,
     pdfminer_descent,
@@ -31,6 +38,7 @@ from ._fonts import (
 )
 from ._layout import (
     LAParams,
+    LTAnno,
     LTChar,
     LTFigure,
     LTImage,
@@ -155,7 +163,15 @@ def project_page(
     if products is None:
         products = pdfminer_page_program(page, strict_cmaps=policy.strict_resources)
     projected_glyphs: tuple[Any, ...] = products.glyphs
-    ligatures, skipped_ligature_parts = pdfminer_ligature_overrides(projected_glyphs)
+    # A run kept as placed stands in the glyphs once for each of its glyphs. Its glyphs are
+    # each in a cluster of their own, under a sequence number of their own, so no ligature
+    # takes them in, nor do they hold a neighbour's: the overrides are the observations'.
+    observed = (
+        tuple(glyph for glyph in projected_glyphs if type(glyph) is not PlacedRun)
+        if any(type(glyph) is PlacedRun for glyph in projected_glyphs)
+        else projected_glyphs
+    )
+    ligatures, skipped_ligature_parts = pdfminer_ligature_overrides(observed)
     glyph_matrices: dict[int, Any] = getattr(products, "glyph_matrices", {})
     vertical_positions: dict[tuple[str | None, int], tuple[float, int]] = {}
     # Per provenance: [source, its dict, then what the loop derives from that dict alone,
@@ -193,10 +209,13 @@ def project_page(
         pdfminer_font_name,
         LTChar,
         EMPTY_GLYPH_TEXT,
+        PlacedRun,
+        PdfminerGlyphProbe._make,
+        _ligature_plan,
     )
-    for glyph_index, glyph in enumerate(projected_glyphs):
-        if chars[glyph_index] is not None:
-            continue
+    # The glyphs the kernel leaves, which are few or none.
+    for glyph_index in [index for index, character in enumerate(chars) if character is None]:
+        glyph = projected_glyphs[glyph_index]
         if strict_resources:
             cmap_decoder = glyph.font_decoder
             unusable = unusable_cmaps.get(id(cmap_decoder))
@@ -493,12 +512,9 @@ def project_page(
             x1 - x0 if is_vertical else y1 - y0,
         )
         chars[glyph_index] = character
+    # Each glyph's char, or None for a glyph that makes none.
     no_glyph_char = no_char()
-    chars_by_glyph = {
-        index: character
-        for index, character in enumerate(chars)
-        if character is not None and character is not no_glyph_char
-    }
+    chars = [None if character is no_glyph_char else character for character in chars]
     events = getattr(products, "layout_events", ())
     painted_paths = getattr(products, "painted_paths", ())
     rotation = page_rotation
@@ -533,14 +549,13 @@ def project_page(
     figure_count = 0
     if not events:
         # Without the layout walk, glyphs are all the page has.
-        page_items.extend(chars_by_glyph.values())
+        page_items.extend([character for character in chars if character is not None])
     for event in events:
         kind = event[0]
         if kind == "glyphs":
-            for glyph_index in range(event[1], event[2]):
-                placed_char = chars_by_glyph.get(glyph_index)
-                if placed_char is not None:
-                    current.append(placed_char)
+            current.extend(
+                [character for character in chars[event[1] : event[2]] if character is not None]
+            )
         elif kind == "path":
             current.extend(pdfminer_path_items(painted_paths[event[1]], layout_point))
         elif kind == "begin":
@@ -610,7 +625,9 @@ def analyze_layout(
 def _line_is_empty(line: LTTextLine) -> bool:
     # pdfminer asks before it appends the line's closing newline, so a line of characters
     # that map to no text is not empty.
-    text = "".join(item.get_text() for item in line._objs[:-1])
+    # The line is _make_line's, of LTChar and LTAnno items only, whose get_text is their text.
+    items = cast("list[LTChar | LTAnno]", line._objs)
+    text = "".join([item.text for item in items[:-1]])
     return line.width <= 0 or line.height <= 0 or text.isspace()
 
 
