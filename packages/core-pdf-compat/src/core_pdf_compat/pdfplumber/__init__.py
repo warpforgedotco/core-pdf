@@ -115,10 +115,13 @@ class EnginePageAdapter:
         page: Any,
         unicode_norm: str | None = None,
         latest_capture: LatestCapture | None = None,
+        char_memo: tuple[dict[Any, Any], dict[Any, Any], dict[Any, Any]] | None = None,
     ) -> None:
         self.page = page
         self.unicode_norm = unicode_norm
         self.latest_capture = latest_capture
+        # What plumber_char_dicts works out for a glyph, shared by the document's pages.
+        self.char_memo = char_memo
         self._program: Any | None = None
         self._pdfminer_program: CapturedProgram | None = None
         self._painted_paths: tuple[Any, ...] = ()
@@ -219,10 +222,13 @@ class EnginePageAdapter:
             rotation=int(page.rotation),
         )
 
-    def char_objects(self, doctop: float, *, direct: bool = False) -> list[ObjectDict]:
+    def char_objects(
+        self, doctop: float, *, direct: bool = False, least_seqno: list[int] | None = None
+    ) -> list[ObjectDict]:
         # pdfplumber's char objects, as process_object makes them from pdfminer.six's LTChar.
         # direct: nothing else will read this page's glyphs, so its runs may be kept as
-        # placed rather than observed glyph by glyph.
+        # placed rather than observed glyph by glyph. least_seqno: the chars leave out their
+        # seqno, and the least of them is appended to it instead (see plumber_char_dicts).
         from ..pdfminer._capture import PdfminerGlyphProbe, pdfminer_validate_page_resources
         from ..pdfminer._fonts import (
             _ligature_plan,
@@ -268,6 +274,8 @@ class EnginePageAdapter:
             self._direct_runs,
             _ligature_plan,
             PdfminerGlyphProbe._make,
+            self.char_memo,
+            least_seqno,
         )
 
     def page_program(self) -> Any:
@@ -562,6 +570,7 @@ class Page(Container):
             pdf._document.pages[index] if engine_page is None else engine_page,
             pdf._unicode_norm,
             pdf._latest_capture,
+            pdf._char_memo,
         )
         self.rotation = self._adapter.info.rotation % 360
         self.mediabox = self._box_from_page("media_box") or (0.0, 0.0, self.width, self.height)
@@ -657,9 +666,11 @@ class Page(Container):
 
     @pauses_collector
     def _parse_objects(self) -> dict[str, list[ObjectDict]]:
+        # The chars come without the seqno the others drop below, and the least of theirs.
+        least_seqno: list[int] = []
         objects: dict[str, list[ObjectDict]] = {
             "char": self._adapter.char_objects(
-                self.initial_doctop, direct=self.pdf.laparams is None
+                self.initial_doctop, direct=self.pdf.laparams is None, least_seqno=least_seqno
             )
         }
         for path_object in _path_objects(self._adapter, self.initial_doctop):
@@ -672,15 +683,17 @@ class Page(Container):
         if self.pdf.laparams is not None and objects.get("char"):
             objects["char"] = self._chars_in_layout_order(objects["char"])
         # pdfplumber keeps each type where it first appears in the content stream.
-        ordered = dict(
-            sorted(
-                ((kind, values) for kind, values in objects.items() if values),
-                key=lambda item: min(obj["seqno"] for obj in item[1]),
-            )
-        )
-        for values in ordered.values():
-            for value in values:
-                del value["seqno"]
+        seqno = itemgetter("seqno")
+        first = {
+            kind: least_seqno[0] if kind == "char" else min(map(seqno, values))
+            for kind, values in objects.items()
+            if values
+        }
+        ordered = {kind: objects[kind] for kind in sorted(first, key=first.__getitem__)}
+        for kind, values in ordered.items():
+            if kind != "char":
+                for value in values:
+                    del value["seqno"]
         return ordered
 
     def _chars_in_layout_order(self, chars: list[ObjectDict]) -> list[ObjectDict]:
@@ -1481,6 +1494,9 @@ class PDF(ClosingMixin, Container):
         self._unicode_norm = unicode_norm
         self.raise_unicode_errors = raise_unicode_errors
         self._latest_capture = LatestCapture()
+        # plumber_char_dicts' memo of each glyph's text and width: a function of the glyph's
+        # key, which holds its decoder, so the pages share it.
+        self._char_memo: tuple[dict[Any, Any], dict[Any, Any], dict[Any, Any]] = ({}, {}, {})
         opened_here = source is None
         if source is None:
             source = cast(PdfInput, document)
@@ -1621,15 +1637,21 @@ class PDF(ClosingMixin, Container):
     def close(self) -> None:
         # pdfplumber's flush_cache drops the pages it has read, so close() reads them again
         # and raises where reading them raises.
-        self.flush_cache()
-        if self._document.closed:
-            return
-        self._pages = None
         try:
-            for page in self.pages:
-                page.close()
+            self.flush_cache()
+            if self._document.closed:
+                return
+            self._pages = None
+            try:
+                for page in self.pages:
+                    page.close()
+            finally:
+                self._document.close()
         finally:
-            self._document.close()
+            # The memo's keys hold the document's decoders: drop them however close() ends,
+            # including when the caller closed the document first.
+            for memo in self._char_memo:
+                memo.clear()
 
     def flush_cache(self, *_: Any) -> None:
         for page in self._pages or ():

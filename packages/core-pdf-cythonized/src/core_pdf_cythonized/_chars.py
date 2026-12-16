@@ -10,12 +10,73 @@ from cython.cimports.core_pdf_cythonized._glyphs import (
 )
 from cython.cimports.core_pdf_cythonized._pymath import py_max, py_min
 from cython.cimports.cpython.object import PyObject
-from cython.cimports.cpython.ref import Py_INCREF
+from cython.cimports.cpython.ref import Py_INCREF, Py_XDECREF
 from cython.cimports.libc.math import fabs, isfinite
-from cython.cimports.libc.stdlib import free, malloc
+from cython.cimports.libc.stdlib import calloc, free, malloc
+from cython.cimports.libc.string import memcpy
 
 DECLINE = cython.declare(object, object())
 ANNOTATION = cython.declare(tuple, ("source", "annotation_appearance"))
+# The slots of a FloatTable, a power of two.
+FLOAT_TABLE_SIZE = cython.declare(cython.Py_ssize_t, 1024)
+
+
+@cython.final
+@cython.cclass
+class FloatTable:
+    """The float objects a page's char dicts hold, so equal values share one.
+
+    A char's numbers repeat: every char of a line has the same top, bottom, doctop, height,
+    y0, y1 and size, a glyph's width and advance recur, and a char's x1 is often its
+    neighbour's x0. Each value written goes through float_of, which hands back the float
+    last made with the same bits in its slot, or makes one and keeps it there. Floats are
+    immutable, so sharing one is seen only through identity; a value and its type are as a
+    new float would have them, and two values that compare equal but differ in their bits
+    (0.0 and -0.0, NaNs with different payloads) never share.
+    """
+
+    bits: cython.pointer[cython.ulonglong]
+    values: cython.pointer[cython.pointer[PyObject]]
+
+    def __cinit__(self) -> None:
+        self.bits = cython.cast(
+            cython.pointer[cython.ulonglong],
+            calloc(FLOAT_TABLE_SIZE, cython.sizeof(cython.ulonglong)),
+        )
+        self.values = cython.cast(
+            cython.pointer[cython.pointer[PyObject]],
+            calloc(FLOAT_TABLE_SIZE, cython.sizeof(cython.pointer[PyObject])),
+        )
+        if self.bits is cython.NULL or self.values is cython.NULL:
+            raise MemoryError
+
+    def __dealloc__(self) -> None:
+        index: cython.Py_ssize_t
+        if self.values is not cython.NULL:
+            for index in range(FLOAT_TABLE_SIZE):
+                Py_XDECREF(self.values[index])
+            free(self.values)
+        free(self.bits)
+
+
+@cython.cfunc
+@cython.inline
+def float_of(table: FloatTable, value: cython.double) -> object:
+    # value as a float object: the one table holds with the same bits, or a new one it keeps.
+    bits: cython.ulonglong = 0
+    memcpy(cython.address(bits), cython.address(value), cython.sizeof(cython.double))
+    index: cython.Py_ssize_t = cython.cast(
+        cython.Py_ssize_t, (bits ^ (bits >> 21) ^ (bits >> 42)) & (FLOAT_TABLE_SIZE - 1)
+    )
+    held: cython.pointer[PyObject] = table.values[index]
+    if held is not cython.NULL and table.bits[index] == bits:
+        return cython.cast(object, held)
+    made: object = value
+    Py_INCREF(made)
+    table.values[index] = cython.cast(cython.pointer[PyObject], made)
+    table.bits[index] = bits
+    Py_XDECREF(held)
+    return made
 
 
 @cython.cfunc
@@ -78,6 +139,85 @@ def cached_by_identity(cache: dict, key: object, compute: object, argument: obje
     return cython.cast(tuple, known)[1]
 
 
+@cython.cfunc
+def char_dict(
+    page_number,
+    x0,
+    x1,
+    top,
+    bottom,
+    doctop,
+    width,
+    height,
+    text,
+    y0,
+    y1,
+    fontname,
+    size,
+    stroking_color,
+    non_stroking_color,
+    upright,
+    adv,
+    seqno,
+    matrix,
+    ncs,
+    mcid,
+    tag,
+    with_seqno: cython.bint,
+) -> dict:
+    # One char's dict, its keys in pdfplumber's order; seqno is left out unless with_seqno.
+    if with_seqno:
+        return {
+            "object_type": "char",
+            "page_number": page_number,
+            "x0": x0,
+            "x1": x1,
+            "top": top,
+            "bottom": bottom,
+            "doctop": doctop,
+            "width": width,
+            "height": height,
+            "text": text,
+            "y0": y0,
+            "y1": y1,
+            "fontname": fontname,
+            "size": size,
+            "stroking_color": stroking_color,
+            "non_stroking_color": non_stroking_color,
+            "upright": upright,
+            "adv": adv,
+            "seqno": seqno,
+            "matrix": matrix,
+            "ncs": ncs,
+            "mcid": mcid,
+            "tag": tag,
+        }
+    return {
+        "object_type": "char",
+        "page_number": page_number,
+        "x0": x0,
+        "x1": x1,
+        "top": top,
+        "bottom": bottom,
+        "doctop": doctop,
+        "width": width,
+        "height": height,
+        "text": text,
+        "y0": y0,
+        "y1": y1,
+        "fontname": fontname,
+        "size": size,
+        "stroking_color": stroking_color,
+        "non_stroking_color": non_stroking_color,
+        "upright": upright,
+        "adv": adv,
+        "matrix": matrix,
+        "ncs": ncs,
+        "mcid": mcid,
+        "tag": tag,
+    }
+
+
 def plumber_char_dicts(
     glyphs,
     marks,
@@ -98,6 +238,8 @@ def plumber_char_dicts(
     runs: list = None,
     plan_of=None,
     probe_of=None,
+    memo: tuple = None,
+    least_seqno: list = None,
 ):
     """core_pdf_compat.pdfplumber's char_objects: each glyph's char dict, as pdfplumber
     writes it from pdfminer.six's LTChar.
@@ -107,6 +249,16 @@ def plumber_char_dicts(
     chars stay in content order. plan_of is pdfminer's ligature plan of a glyph and
     probe_of makes the record the callbacks read from a glyph's key; both are needed
     with runs.
+
+    memo is three dicts a document's pages share: a glyph's text by its key, its width by
+    its key and projected text, and a placed glyph's text and width by its key. Each is a
+    function of the key alone, which holds the glyph's decoder, so a page reuses what an
+    earlier page of the document worked out for the same glyph rather than calling back
+    again. Without memo, the call keeps its own.
+
+    With least_seqno, a list, the dicts leave out seqno, which pdfplumber's objects drop
+    once they are ordered by it, and the least seqno of the chars written is appended to
+    the list, unless no char is.
 
     Calls back for what it caches: whether a decoder's embedded CMap is unusable, a glyph's
     text, width and descent, a decoder's font name and vertical metrics. Numbers are read
@@ -152,8 +304,11 @@ def plumber_char_dicts(
     disp_x: cython.double
     disp_y: cython.double
     objects: list = []
-    glyph_texts: dict = {}
-    widths: dict = {}
+    if memo is None:
+        memo = ({}, {}, {})
+    glyph_texts: dict = memo[0]
+    widths: dict = memo[1]
+    placed_glyphs: dict = memo[2]
     descents: dict = {}
     font_names: dict = {}
     unusable: dict = {}
@@ -193,19 +348,25 @@ def plumber_char_dicts(
     run_count: cython.Py_ssize_t = len(runs) if runs is not None else 0
     run_position: cython.Py_ssize_t = 0
     direct: dict = {}
+    floats: FloatTable = FloatTable()
+    with_seqno: cython.bint = least_seqno is None
+    least: object = None
     for glyph_index in range(count + 1):
         while run_position < run_count and (
             glyph_index == count
             or cython.cast(cython.Py_ssize_t, cython.cast(tuple, runs[run_position])[0])
             <= glyph_index
         ):
-            run_char_dicts(
-                cython.cast(tuple, runs[run_position]), objects, direct, glyph_texts, widths,
+            first = run_char_dicts(
+                cython.cast(tuple, runs[run_position]), objects, direct, floats, placed_glyphs,
+                with_seqno, glyph_texts, widths,
                 descents, font_names, unusable, embedded_unusable, glyph_text, normalized_width,
                 descent_of, font_name, plan_of, probe_of, page_number,
                 pa, pb, pc, pd, pe, pf, media_x0, media_top, page_height, doctop, nfc,
             )  # fmt: skip
             run_position += 1
+            if not with_seqno and first is not None and (least is None or first < least):
+                least = first
         if glyph_index == count:
             break
         glyph = glyph_items[glyph_index]
@@ -344,33 +505,45 @@ def plumber_char_dicts(
         char_top = page_height - y1 + media_top
         char_x1 = x1 + media_x0
         char_bottom = page_height - y0 + media_top
+        seqno = glyph.seqno
+        if not with_seqno and (least is None or seqno < least):
+            least = seqno
         objects.append(
-            {
-                "object_type": "char",
-                "page_number": page_number,
-                "x0": char_x0,
-                "x1": char_x1,
-                "top": char_top,
-                "bottom": char_bottom,
-                "doctop": doctop + char_top,
-                "width": char_x1 - char_x0,
-                "height": char_bottom - char_top,
-                "text": text,
-                "y0": y0,
-                "y1": y1,
-                "fontname": cached_by_identity(font_names, decoder, font_name, decoder),
-                "size": x1 - x0 if is_vertical else y1 - y0,
-                "stroking_color": field(mark, 4),
-                "non_stroking_color": field(mark, 5),
-                "upright": ma * md * scaling > 0 and mb * mc <= 0,
-                "adv": advance,
-                "seqno": glyph.seqno,
-                "matrix": (ma, mb, mc, md, me, mf),
-                "ncs": field(mark, 3),
-                "mcid": field(mark, 1),
-                "tag": field(mark, 2),
-            }
+            char_dict(
+                page_number,
+                float_of(floats, char_x0),
+                float_of(floats, char_x1),
+                float_of(floats, char_top),
+                float_of(floats, char_bottom),
+                float_of(floats, doctop + char_top),
+                float_of(floats, char_x1 - char_x0),
+                float_of(floats, char_bottom - char_top),
+                text,
+                float_of(floats, y0),
+                float_of(floats, y1),
+                cached_by_identity(font_names, decoder, font_name, decoder),
+                float_of(floats, x1 - x0 if is_vertical else y1 - y0),
+                field(mark, 4),
+                field(mark, 5),
+                ma * md * scaling > 0 and mb * mc <= 0,
+                float_of(floats, advance),
+                seqno,
+                (
+                    float_of(floats, ma),
+                    float_of(floats, mb),
+                    float_of(floats, mc),
+                    float_of(floats, md),
+                    float_of(floats, me),
+                    float_of(floats, mf),
+                ),
+                field(mark, 3),
+                field(mark, 1),
+                field(mark, 2),
+                with_seqno,
+            )
         )
+    if least is not None:
+        least_seqno.append(least)
     return objects
 
 
@@ -431,6 +604,9 @@ def run_char_dicts(
     record: tuple,
     objects: list,
     direct: dict,
+    floats: FloatTable,
+    placed_glyphs: dict,
+    with_seqno: cython.bint,
     glyph_texts: dict,
     widths: dict,
     descents: dict,
@@ -465,6 +641,8 @@ def run_char_dicts(
     text each is shown with, the run's first sequence number, and the fields of its
     PlumberMark. Every glyph of a run is the mark's own, horizontal, and alone in its
     cluster, so of pdfminer's ligature plans only a /ToUnicode mapping changes its text.
+    Returns the seqno of the first char written, or None if it writes none; with_seqno
+    says whether the dicts hold their seqno.
     What a decoded glyph gives -- its text and width -- is kept in direct under its id,
     beside the glyph, its decoder and its shown text.
     """
@@ -530,10 +708,10 @@ def run_char_dicts(
     me: cython.double
     mf: cython.double
     # One float object for each of the run's shared values.
-    ma_value: object = ma
-    mb_value: object = mb
-    mc_value: object = mc
-    md_value: object = md
+    ma_value: object = float_of(floats, ma)
+    mb_value: object = float_of(floats, mb)
+    mc_value: object = float_of(floats, mc)
+    md_value: object = float_of(floats, md)
     upright: object = ma * md * scaling > 0 and mb * mc <= 0
     font_name_value: object = None
     descent: cython.double = 0.0
@@ -555,6 +733,7 @@ def run_char_dicts(
     index: cython.Py_ssize_t
     key: tuple = None
     projected: object = None
+    placed: object = None
     for index in range(count):
         decoded = glyphs[index]
         shown = texts[index]
@@ -589,18 +768,23 @@ def run_char_dicts(
                     shown,
                     decoded.alternates,
                 )
-            probe = probe_of(key)
-            # ligature_overrides: a glyph /ToUnicode maps, alone in its cluster, takes the
-            # mapped text; no other plan finds a run's glyph the neighbours it needs.
-            plan = plan_of(probe)
-            if plan is not None and item(plan, 0) == "mapped":
-                text = item(plan, 1)
-                projected = None
+            placed = placed_glyphs.get(key)
+            if placed is not None:
+                text = cython.cast(tuple, placed)[0]
+                width_value = cython.cast(tuple, placed)[1]
             else:
-                text = glyph_texts.get(key)
-                if text is None:
-                    text = glyph_texts[key] = glyph_text(probe)
-                projected = text
+                probe = probe_of(key)
+                # ligature_overrides: a glyph /ToUnicode maps, alone in its cluster, takes
+                # the mapped text; no other plan finds a run's glyph the neighbours it needs.
+                plan = plan_of(probe)
+                if plan is not None and item(plan, 0) == "mapped":
+                    text = item(plan, 1)
+                    projected = None
+                else:
+                    text = glyph_texts.get(key)
+                    if text is None:
+                        text = glyph_texts[key] = glyph_text(probe)
+                    projected = text
         if index == 0:
             known = descents.get(id(decoder))
             if known is None or cython.cast(tuple, known)[0] is not decoder:
@@ -622,10 +806,12 @@ def run_char_dicts(
             bottom = descent + rise
             top = descent + rise + font_size
         if not hit:
-            width_key = (*key, projected)
-            width_value = widths.get(width_key)
-            if width_value is None:
-                width_value = widths[width_key] = normalized_width(probe, projected)
+            if placed is None:
+                width_key = (*key, projected)
+                width_value = widths.get(width_key)
+                if width_value is None:
+                    width_value = widths[width_key] = normalized_width(probe, projected)
+                placed_glyphs[key] = (text, width_value)
             direct[id(decoded)] = (decoded, decoder, shown, text, width_value)
         e = as_double(item(origins, 2 * index))
         f = as_double(item(origins, 2 * index + 1))
@@ -664,33 +850,40 @@ def run_char_dicts(
         if index == 0:
             font_name_value = cached_by_identity(font_names, decoder, font_name, decoder)
         objects.append(
-            {
-                "object_type": "char",
-                "page_number": page_number,
-                "x0": char_x0,
-                "x1": char_x1,
-                "top": char_top,
-                "bottom": char_bottom,
-                "doctop": doctop + char_top,
-                "width": char_x1 - char_x0,
-                "height": char_bottom - char_top,
-                "text": text,
-                "y0": y0,
-                "y1": y1,
-                "fontname": font_name_value,
-                "size": y1 - y0,
-                "stroking_color": stroke_color,
-                "non_stroking_color": fill_color,
-                "upright": upright,
-                "adv": advance,
-                "seqno": seqno + index,
-                "matrix": (ma_value, mb_value, mc_value, md_value, me, mf),
-                "ncs": color_space,
-                "mcid": mcid,
-                "tag": tag,
-            }
+            char_dict(
+                page_number,
+                float_of(floats, char_x0),
+                float_of(floats, char_x1),
+                float_of(floats, char_top),
+                float_of(floats, char_bottom),
+                float_of(floats, doctop + char_top),
+                float_of(floats, char_x1 - char_x0),
+                float_of(floats, char_bottom - char_top),
+                text,
+                float_of(floats, y0),
+                float_of(floats, y1),
+                font_name_value,
+                float_of(floats, y1 - y0),
+                stroke_color,
+                fill_color,
+                upright,
+                float_of(floats, advance),
+                seqno + index if with_seqno else None,
+                (
+                    ma_value,
+                    mb_value,
+                    mc_value,
+                    md_value,
+                    float_of(floats, me),
+                    float_of(floats, mf),
+                ),
+                color_space,
+                mcid,
+                tag,
+                with_seqno,
+            )
         )
-    return None
+    return seqno
 
 
 def ligature_overrides(glyphs, plan_of, override_at):

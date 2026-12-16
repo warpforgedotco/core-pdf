@@ -11,6 +11,15 @@ every key and value, floats to the bit, and then checks that a capture asked for
 chars observes as many glyphs as one made first. It fails on the first file that differs,
 or if no run was kept as placed.
 
+plumber_char_dicts keeps what it works out for a glyph in a memo the document's pages
+share. Each way here keeps its own: the placed chars use one memo across a file's pages, as
+the facade does, and the observed chars use a new memo for each page, so they are worked
+out from the glyphs alone, as before there was a memo. A third way, observed with a memo
+across the file's pages, covers the observed path's use of it. The dicts are compared in
+their key order, so a key out of place differs too. pdfplumber's objects ask for the chars
+without their seqno and for the least of them instead; each way also makes them so, and
+fails unless they are the chars made with it, less that key, and the least is theirs.
+
 uv run --all-packages python scripts/check_plumber_direct_chars.py [pages per file]
 """
 
@@ -41,41 +50,68 @@ def exact(value: object) -> object:
     return (type(value).__name__, repr(value))
 
 
-def chars(page: Any, *, direct: bool) -> tuple[object, int, int]:
-    """The page's chars made one way, how many glyphs its runs kept as placed hold, and how
-    many glyphs a capture asked for afterwards observes."""
+# The pages whose chars made without their seqno are not the chars made with it.
+SEQNO_DIFFERENCES: list[str] = []
+
+
+def without_seqno(
+    made: list[dict[str, Any]], unseq: list[dict[str, Any]], least: list[int]
+) -> bool:
+    """Whether unseq, the chars made asking for their least seqno, are made without their
+    seqno and otherwise as they are, and the least seqno is theirs."""
+    expected = [{key: value for key, value in char.items() if key != "seqno"} for char in made]
+    shown = [[(key, exact(value)) for key, value in char.items()] for char in unseq]
+    wanted = [[(key, exact(value)) for key, value in char.items()] for char in expected]
+    return shown == wanted and least == ([min(char["seqno"] for char in made)] if made else [])
+
+
+def chars(page: Any, memo: tuple[dict[Any, Any], ...], *, direct: bool) -> tuple[object, int, int]:
+    """The page's chars made one way with memo, how many glyphs its runs kept as placed
+    hold, and how many glyphs a capture asked for afterwards observes. The chars made
+    without their seqno, as pdfplumber's objects ask for them, must be the same chars."""
     adapter = page._adapter  # noqa: SLF001
     adapter.drop_capture()
+    adapter.char_memo = memo
     made = adapter.char_objects(page.initial_doctop, direct=direct)
+    least: list[int] = []
+    unseq = adapter.char_objects(page.initial_doctop, direct=direct, least_seqno=least)
+    if not without_seqno(made, unseq, least):
+        SEQNO_DIFFERENCES.append(f"{page.pdf.path} page {page.page_number}")
     placed = sum(len(run[2]) for run in adapter._direct_runs or ())  # noqa: SLF001
     observed = len(adapter.pdfminer_program().glyphs)
     adapter.drop_capture()
     return (
-        tuple(tuple(sorted((key, exact(value)) for key, value in char.items())) for char in made),
+        tuple(tuple((key, exact(value)) for key, value in char.items()) for char in made),
         placed,
         observed,
     )
 
 
-def both_ways(path: str, pages: int) -> tuple[list[object], list[object], int]:
-    as_placed: list[object] = []
-    as_observed: list[object] = []
+def all_ways(path: str, pages: int) -> tuple[list[list[object]], int]:
+    """The chars of each page as placed with a memo for the file, as observed with a new
+    memo for each page, and as observed with a memo for the file."""
+    ways: list[list[object]] = [[], [], []]
     placed = 0
+    file_memos: tuple[tuple[dict[Any, Any], ...], ...] = (({}, {}, {}), ({}, {}, {}))
     try:
         with pdfplumber.open(path) as pdf:
             for page in pdf.pages[:pages]:
-                for direct, results in ((True, as_placed), (False, as_observed)):
+                for direct, memo, results in (
+                    (True, file_memos[0], ways[0]),
+                    (False, ({}, {}, {}), ways[1]),
+                    (False, file_memos[1], ways[2]),
+                ):
                     try:
-                        made, kept, observed = chars(page, direct=direct)
+                        made, kept, observed = chars(page, memo, direct=direct)
                     except Exception as error:  # noqa: BLE001
                         results.append(("raised", type(error).__name__, str(error)))
                     else:
                         results.append((made, observed))
                         placed += kept
     except Exception as error:  # noqa: BLE001
-        as_placed.append(("raised opening", type(error).__name__, str(error)))
-        as_observed.append(("raised opening", type(error).__name__, str(error)))
-    return as_placed, as_observed, placed
+        for results in ways:
+            results.append(("raised opening", type(error).__name__, str(error)))
+    return ways, placed
 
 
 def main(argv: list[str]) -> int:
@@ -87,10 +123,10 @@ def main(argv: list[str]) -> int:
     pages = 0
     placed = 0
     for path in paths:
-        as_placed, as_observed, kept = both_ways(path, pages_per_file)
-        pages += len(as_placed)
+        ways, kept = all_ways(path, pages_per_file)
+        pages += len(ways[0])
         placed += kept
-        if as_placed != as_observed:
+        if ways[0] != ways[1] or ways[2] != ways[1]:
             differences.append(path)
     print(
         f"{pages} pages of {len(paths)} files, {placed} chars' glyphs kept as placed:",
@@ -98,7 +134,10 @@ def main(argv: list[str]) -> int:
     )
     for difference in differences[:10]:
         print(difference)
-    return 1 if differences or not placed else 0
+    print(f"{len(SEQNO_DIFFERENCES)} pages' chars differ made without their seqno")
+    for difference in SEQNO_DIFFERENCES[:10]:
+        print(difference)
+    return 1 if differences or SEQNO_DIFFERENCES or not placed else 0
 
 
 if __name__ == "__main__":
