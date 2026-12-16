@@ -1,6 +1,6 @@
 """Check that the pdfplumber facade reads pages as pdfplumber does, on the upstream PDFs.
 
-uv run --all-packages --with "pdfplumber==0.11.10" python scripts/check_pdfplumber_output.py
+uv run --all-packages --with "pdfplumber==0.11.11" python scripts/check_pdfplumber_output.py
 
 The files are every PDF under tests/upstream but pypdf's downloads in pdf_cache, which CI
 does not fetch for this check; symbolic links are left out, as each names a file covered

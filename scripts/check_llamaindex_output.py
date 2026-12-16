@@ -1,6 +1,6 @@
 """Check that the llama_index facade returns the same Documents as llama-index-readers-file.
 
-uv run --all-packages --with llama-index-readers-file==0.7.0 \
+uv run --all-packages --with llama-index-readers-file==0.8.0 \
     --with llama-index-core==0.14.25 --with "pypdf[full]==6.21.4" \
     python scripts/check_llamaindex_output.py [--limit N]
 
@@ -15,7 +15,7 @@ full: PDFReader(return_full_document=True).load_data(path), one Document for the
 extra: PDFReader().load_data(path, extra_info), with extra_info overriding file_name.
 
 pypdf is pinned, since llama_index's text is pypdf's extract_text(). The pypdf facade follows
-pypdf 7.0.0, but llama-index-readers-file 0.7.0 requires pypdf<7, so the real reader runs on
+pypdf 7.0.0, but llama-index-readers-file 0.8.0 requires pypdf<7, so the real reader runs on
 pypdf 6.21.4, the newest it accepts. The facade's PDFReader calls the pypdf facade, so its text
 is pypdf 7.0.0's, and the files where 7.0.0's text differs from 6.21.4's are DEPARTURES.
 

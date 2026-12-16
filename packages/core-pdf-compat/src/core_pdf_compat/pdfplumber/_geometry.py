@@ -1,5 +1,5 @@
 # Parts ported from pdfplumber, Copyright (c) 2015 Jeremy Singer-Vine, under the MIT License.
-"""What pdfplumber 0.11.10's PDF.pages raises on a file whose page boxes it cannot read.
+"""What pdfplumber 0.11.11's PDF.pages raises on a file whose page boxes it cannot read.
 
 PDF.pages wraps an error of pdfminer's PDFPage.create_pages in PdfminerException, then
 builds each Page from the entries pdfminer read: Page.__init__ resolves /Rotate and the page
