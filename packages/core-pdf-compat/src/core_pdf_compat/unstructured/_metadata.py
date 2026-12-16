@@ -36,7 +36,8 @@ def assign_element_ids(elements: Iterable[Element], *, unique: bool) -> None:
 
 
 # Ported from unstructured.partition.common.metadata (Apache-2.0): the categories an
-# element of each category may parent.
+# element of each category may parent. Since 0.27.39 a title keeps parenting the text after
+# an image, page break or footer.
 _TITLE_CHILDREN = (
     "Text",
     "UncategorizedText",
@@ -46,6 +47,14 @@ _TITLE_CHILDREN = (
     "Table",
     "FigureCaption",
     "CheckBox",
+    "Image",
+    "PageBreak",
+    "Formula",
+    "CodeSnippet",
+    "Address",
+    "EmailAddress",
+    "PageNumber",
+    "Footer",
 )
 HIERARCHY_RULE_SET: dict[str, frozenset[str]] = {
     "Title": frozenset(_TITLE_CHILDREN),

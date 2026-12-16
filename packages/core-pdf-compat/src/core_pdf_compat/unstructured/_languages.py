@@ -36,7 +36,7 @@ def check_languages_argument(languages: object) -> None:
         )
 
 
-# unstructured 0.27.37's Tesseract language names (Apache-2.0), from
+# unstructured 0.27.39's Tesseract language names (Apache-2.0), from
 # unstructured.partition.utils.constants: a caller's language is looked up here first.
 TESSERACT_LANGUAGES_AND_CODES = {
     "afrikaans": "afr",
@@ -283,10 +283,15 @@ def apply_languages(
     document_languages = text_languages(
         " ".join(element.text for element in elements if element.text), requested, fallback
     )
-    single_language = document_languages is not None and len(document_languages) == 1
+    shared = (
+        document_languages
+        if document_languages is not None and len(document_languages) == 1 and not per_element
+        else None
+    )
     for element in elements:
+        # Since 0.27.39 each element gets its own list, so a change to one leaves the rest.
         element.metadata["languages"] = (
-            document_languages
-            if single_language and not per_element
+            list(shared)
+            if shared is not None
             else text_languages(element.text, requested, fallback)
         )

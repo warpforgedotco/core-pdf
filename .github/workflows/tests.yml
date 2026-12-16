@@ -424,7 +424,7 @@ jobs:
         run: |
           mkdir -p .upstream-results
           uv run --locked --all-packages --group test python scripts/check_unstructured_output.py --list .upstream-results/unstructured-files.txt
-          uv run --python 3.14 --isolated --no-project --with "unstructured[pdf]==0.27.37" python scripts/check_unstructured_output.py --record .upstream-results/unstructured-files.txt .upstream-results/unstructured-real.json
+          uv run --python 3.14 --isolated --no-project --with "unstructured[pdf]==0.27.39" python scripts/check_unstructured_output.py --record .upstream-results/unstructured-files.txt .upstream-results/unstructured-real.json
           uv run --locked --all-packages --group test --extra unstructured python scripts/check_unstructured_output.py --compare .upstream-results/unstructured-files.txt .upstream-results/unstructured-real.json
 
       - name: llama_index against the real library

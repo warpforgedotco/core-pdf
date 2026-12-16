@@ -4,7 +4,7 @@ unstructured[pdf] needs onnxruntime, which has no CPython 3.15 wheels, and the w
 3.15, so the real library and the facade run in separate interpreters, in three steps:
 
 uv run --all-packages python scripts/check_unstructured_output.py --list files.txt
-uv run --python 3.14 --isolated --no-project --with "unstructured[pdf]==0.27.37" \
+uv run --python 3.14 --isolated --no-project --with "unstructured[pdf]==0.27.39" \
     python scripts/check_unstructured_output.py --record files.txt real.json
 uv run --all-packages --extra unstructured python scripts/check_unstructured_output.py \
     --compare files.txt real.json

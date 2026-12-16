@@ -1,4 +1,4 @@
-"""unstructured.errors, ported from unstructured 0.27.37 (Apache-2.0).
+"""unstructured.errors, ported from unstructured 0.27.39 (Apache-2.0).
 
 partition_pdf raises UnprocessableEntityError, and callers catch it by this module's name.
 """
