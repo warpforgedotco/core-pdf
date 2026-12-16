@@ -61,6 +61,9 @@ def pdfminer_chars(
     font_name: Callable[[Any], Any],
     char_type: Callable[..., Any],
     empty_glyph_text: str,
+    placed_type: type | None = None,
+    probe_of: Callable[[tuple[Any, ...]], Any] | None = None,
+    plan_of: Callable[[Any], tuple[str, str] | None] | None = None,
 ) -> list[Any]: ...
 def pdfminer_line_breaks(
     chars: list[Any], line_overlap: float, char_margin: float, detect_vertical: object

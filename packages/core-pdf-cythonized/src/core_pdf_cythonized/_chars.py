@@ -1057,6 +1057,259 @@ def slot_offsets(cls: type, names: tuple, out: cython.p_Py_ssize_t) -> cython.bi
     return every
 
 
+@cython.cfunc
+def pdfminer_char(
+    char_a: cython.double,
+    char_b: cython.double,
+    char_c: cython.double,
+    char_d: cython.double,
+    char_e: cython.double,
+    char_f: cython.double,
+    width: cython.double,
+    descent_unit: cython.double,
+    font_size: cython.double,
+    horizontal_scale: cython.double,
+    rise: cython.double,
+    text: object,
+    name: object,
+    char_type: object,
+    char_cls: type,
+    char_slots: cython.p_Py_ssize_t,
+) -> object:
+    # The LTChar of a glyph under pdfminer's char matrix (char_a .. char_f), written in its
+    # slots when char_cls is given (see pdfminer_chars), else made by char_type.
+    descent: cython.double
+    advance: cython.double
+    low: cython.double
+    high: cython.double
+    x0: cython.double
+    y0: cython.double
+    x1: cython.double
+    y1: cython.double
+    # pdfminer's own arithmetic, from LTChar: its rounding decides which boxes touch.
+    descent = descent_unit * font_size
+    advance = width * font_size * horizontal_scale
+    low = descent + rise
+    high = descent + rise + font_size
+    x0 = py_min(
+        py_min(py_min(char_a * 0.0 + char_c * low + char_e,
+                      char_a * advance + char_c * low + char_e),
+               char_a * advance + char_c * high + char_e),
+        char_a * 0.0 + char_c * high + char_e,
+    )  # fmt: skip
+    x1 = py_max(
+        py_max(py_max(char_a * 0.0 + char_c * low + char_e,
+                      char_a * advance + char_c * low + char_e),
+               char_a * advance + char_c * high + char_e),
+        char_a * 0.0 + char_c * high + char_e,
+    )  # fmt: skip
+    y0 = py_min(
+        py_min(py_min(char_b * 0.0 + char_d * low + char_f,
+                      char_b * advance + char_d * low + char_f),
+               char_b * advance + char_d * high + char_f),
+        char_b * 0.0 + char_d * high + char_f,
+    )  # fmt: skip
+    y1 = py_max(
+        py_max(py_max(char_b * 0.0 + char_d * low + char_f,
+                      char_b * advance + char_d * low + char_f),
+               char_b * advance + char_d * high + char_f),
+        char_b * 0.0 + char_d * high + char_f,
+    )  # fmt: skip
+    if char_cls is None:
+        return char_type((x0, y0, x1, y1), text, name, y1 - y0)
+    # LTChar((x0, y0, x1, y1), text, name, y1 - y0): its size is its height, y1 - y0.
+    bx0 = cython.declare(object, x0)
+    by0 = cython.declare(object, y0)
+    bx1 = cython.declare(object, x1)
+    by1 = cython.declare(object, y1)
+    height = cython.declare(object, y1 - y0)
+    character = char_cls.__new__(char_cls)
+    slot_set(character, char_slots[0], (bx0, by0, bx1, by1))
+    slot_set(character, char_slots[1], text)
+    slot_set(character, char_slots[2], name)
+    slot_set(character, char_slots[3], height)
+    slot_set(character, char_slots[4], bx0)
+    slot_set(character, char_slots[5], by0)
+    slot_set(character, char_slots[6], bx1)
+    slot_set(character, char_slots[7], by1)
+    slot_set(character, char_slots[8], x1 - x0)
+    slot_set(character, char_slots[9], height)
+    return character
+
+
+@cython.cfunc
+def placed_run_length(
+    run: object, index: cython.Py_ssize_t, count: cython.Py_ssize_t
+) -> cython.Py_ssize_t:
+    # How many glyphs a placed run stands for, checking that it starts at index and they fit.
+    length: cython.Py_ssize_t = len(run.glyphs)
+    if run.start != index or length < 1 or index + length > count:
+        raise ValueError("a placed run stands in the glyphs from its start on")
+    return length
+
+
+@cython.cfunc
+def placed_run_chars(
+    run: object,
+    start: cython.Py_ssize_t,
+    results: list,
+    strict_resources: cython.bint,
+    unusable: dict,
+    provenances: dict,
+    entries: dict,
+    glyph_texts: dict,
+    plans: dict,
+    descents: dict,
+    font_names: dict,
+    embedded_unusable: object,
+    is_clipped: object,
+    glyph_text: object,
+    projected_widths: object,
+    descent_of: object,
+    font_name: object,
+    probe_of: object,
+    plan_of: object,
+    char_type: object,
+    char_cls: type,
+    char_slots: cython.p_Py_ssize_t,
+    empty_glyph_text: object,
+) -> object:
+    """pdfminer_chars for the glyphs of a placed run, written to results from start on:
+    what it writes for the observations the run stands for. Returns the run's decoder.
+
+    Every glyph would be observed with its decoder, style, shown text, a baseline, a float
+    box and a sequence number and cluster of its own, which leaves pdfminer_chars none of
+    its observations to the Python loop, given what PdfminerTextState.place_run asks of a
+    run: so no check of those is made here. Of pdfminer's ligature overrides only a mapped
+    /ToUnicode text reaches such a glyph, with its own box and baseline. Its char matrix is
+    run_matrices', from the run's line matrix and the glyph's cursor. A glyph's text, plan
+    and widths are kept in entries under the decoded glyph's id, beside the glyph, its
+    decoder and its shown text, and computed from the probe of its key, which holds every
+    field the callbacks read of an observation.
+    """
+    style = run.style
+    decoder = style.font_decoder
+    glyphs: tuple = run.glyphs
+    texts: list = run.texts
+    cursors: list = run.cursors
+    line_ctm: tuple = run.line_ctm
+    count: cython.Py_ssize_t = len(glyphs)
+    index: cython.Py_ssize_t
+    if strict_resources and cached_by_identity(unusable, decoder, embedded_unusable, run):
+        for index in range(count):
+            results[start + index] = NO_CHAR
+        return decoder
+    entry = provenance_entry(provenances, style.provenance, is_clipped)
+    if entry is None or cython.cast(tuple, entry)[1] is None:
+        raise TypeError("a placed run's provenance does not convert")
+    if cython.cast(tuple, entry)[0]:
+        for index in range(count):
+            results[start + index] = NO_CHAR
+        return decoder
+    horizontal_scale: cython.double = cython.cast(tuple, entry)[2]
+    rise: cython.double = cython.cast(tuple, entry)[3]
+    font_size: cython.double = as_double(style.font_size)
+    is_cid_font: cython.bint = bool(getattr(decoder, "is_cid_font", False))
+    # run_matrices' char matrix: the line matrix times the ctm, moved along x by the cursor.
+    a = item(line_ctm, 0)
+    b = item(line_ctm, 1)
+    c = item(line_ctm, 2)
+    d = item(line_ctm, 3)
+    char_a: cython.double = as_double(a)
+    char_b: cython.double = as_double(b)
+    char_c: cython.double = as_double(c)
+    char_d: cython.double = as_double(d)
+    zc: cython.double = 0.0 * char_c
+    zd: cython.double = 0.0 * char_d
+    me: cython.double = as_double(item(line_ctm, 4))
+    mf: cython.double = as_double(item(line_ctm, 5))
+    x: cython.double
+    descent_unit: cython.double = 0.0
+    descent_known: cython.bint = False
+    name: object = None
+    glyph_entry: list
+    for index in range(count):
+        shown = texts[index]
+        if not shown:
+            results[start + index] = NO_CHAR
+            continue
+        decoded = glyphs[index]
+        known = entries.get(id(decoded))
+        if (
+            known is not None
+            and cython.cast(list, known)[0] is decoded
+            and cython.cast(list, known)[1] is decoder
+            and (cython.cast(list, known)[2] is shown or cython.cast(list, known)[2] == shown)
+        ):
+            glyph_entry = known
+        else:
+            key = (
+                decoder,
+                decoded.char_code,
+                decoded.cid,
+                decoded.code_bytes,
+                decoded.unicode_source,
+                shown,
+                decoded.alternates,
+            )
+            probe = probe_of(key)
+            plan = plans.get(key, DECLINE)
+            if plan is DECLINE:
+                plan = plans[key] = plan_of(probe)
+            # [decoded, decoder, shown, key, probe, ligature text or None, pdfminer text or
+            # None for a ligature, widths or None until needed]
+            if plan is not None and item(plan, 0) == "mapped":
+                glyph_entry = [decoded, decoder, shown, key, probe, item(plan, 1), None, None]
+            else:
+                glyph_entry = [decoded, decoder, shown, key, probe, None, None, None]
+                text_of_glyph = glyph_texts.get(key, DECLINE)
+                if text_of_glyph is DECLINE:
+                    text_of_glyph = glyph_texts[key] = glyph_text(probe)
+                glyph_entry[6] = text_of_glyph
+            entries[id(decoded)] = glyph_entry
+        ligature_text = glyph_entry[5]
+        text_of_glyph = glyph_entry[6]
+        is_ligature: cython.bint = ligature_text is not None
+        text = (ligature_text if is_ligature else text_of_glyph) or ""
+        if not text and shown != empty_glyph_text:
+            results[start + index] = NO_CHAR
+            continue
+        known_widths = glyph_entry[7]
+        if known_widths is None:
+            key = glyph_entry[3]
+            char_code = item(key, 1)
+            cid = item(key, 2)
+            width_code = cid if is_cid_font else char_code if char_code is not None else cid
+            known_widths = glyph_entry[7] = projected_widths(
+                glyph_entry[4], width_code, None if is_ligature else text_of_glyph
+            )
+        width: cython.double = as_double(item(known_widths, 1))
+        if not descent_known:
+            descent_unit = as_double(cached_by_identity(descents, decoder, descent_of, run))
+            name = cached_by_identity(font_names, decoder, font_name, run)
+            descent_known = True
+        x = as_double(cursors[index])
+        results[start + index] = pdfminer_char(
+            char_a,
+            char_b,
+            char_c,
+            char_d,
+            x * char_a + zc + me,
+            x * char_b + zd + mf,
+            width,
+            descent_unit,
+            font_size,
+            horizontal_scale,
+            rise,
+            text,
+            name,
+            char_type,
+            char_cls,
+            char_slots,
+        )
+    return decoder
+
+
 def pdfminer_chars(
     glyphs,
     glyph_matrices: dict,
@@ -1071,6 +1324,9 @@ def pdfminer_chars(
     font_name,
     char_type,
     empty_glyph_text,
+    placed_type=None,
+    probe_of=None,
+    plan_of=None,
 ) -> list:
     """core_pdf_compat.pdfminer's project_page chars for plain horizontal text.
 
@@ -1085,6 +1341,12 @@ def pdfminer_chars(
     its __init__, which only assigns them: the slots are written directly, as __init__ and
     LTComponent._post_init would write them. The glyphs' fields are read from their slots
     in the same way, and a decoder's is_vertical and is_cid_font once while glyphs repeat it.
+
+    A glyph that is a placed_type (core_pdf_compat.pdfminer's PlacedRun) stands for a glyph
+    of a run kept as placed, and the run's chars are written where it starts, as they
+    would be from the observations it stands for: see placed_run_chars. probe_of makes the
+    record the callbacks read from a glyph's key, and plan_of is pdfminer's ligature plan of
+    one; both are needed with placed runs.
     """
     glyph_items: tuple = glyphs if type(glyphs) is tuple else tuple(glyphs)
     count: cython.Py_ssize_t = len(glyph_items)
@@ -1111,16 +1373,6 @@ def pdfminer_chars(
     box_y0 = cython.declare(cython.double)
     box_x1 = cython.declare(cython.double)
     box_y1 = cython.declare(cython.double)
-    horizontal_scale: cython.double
-    rise: cython.double
-    descent: cython.double
-    advance: cython.double
-    low: cython.double
-    high: cython.double
-    x0: cython.double
-    y0: cython.double
-    x1: cython.double
-    y1: cython.double
     char_slots = cython.declare(cython.Py_ssize_t[10])
     glyph_slots = cython.declare(cython.Py_ssize_t[9])
     style_slots = cython.declare(cython.Py_ssize_t[4])
@@ -1140,8 +1392,45 @@ def pdfminer_chars(
     is_vertical: cython.bint = False
     is_cid_font: cython.bint = False
     previous_decoder: object = None
-    for glyph_index in range(count):
-        glyph = glyph_items[glyph_index]
+    # A placed run's glyph entries by the decoded glyph's id, and texts and plans by key.
+    run_entries: dict = {}
+    run_texts: dict = {}
+    run_plans: dict = {}
+    index: cython.Py_ssize_t
+    glyph_index = 0
+    while glyph_index < count:
+        index = glyph_index
+        glyph = glyph_items[index]
+        glyph_index += 1
+        if placed_type is not None and type(glyph) is placed_type:
+            # The run's glyphs stand from its start on: write them all, and go past them.
+            glyph_index = index + placed_run_length(glyph, index, count)
+            previous_decoder = placed_run_chars(
+                glyph,
+                index,
+                results,
+                strict_resources,
+                unusable,
+                provenances,
+                run_entries,
+                run_texts,
+                run_plans,
+                descents,
+                font_names,
+                embedded_unusable,
+                is_clipped,
+                glyph_text,
+                projected_widths,
+                descent_of,
+                font_name,
+                probe_of,
+                plan_of,
+                char_type,
+                char_cls if direct_chars else None,
+                char_slots,
+                empty_glyph_text,
+            )
+            continue
         if type(glyph) is not glyph_cls:
             glyph_cls = type(glyph)
             slot_offsets(glyph_cls, OBSERVATION_READS, glyph_slots)
@@ -1156,7 +1445,7 @@ def pdfminer_chars(
         prior_decoder = previous_decoder
         previous_decoder = decoder
         if strict_resources and cached_by_identity(unusable, decoder, embedded_unusable, glyph):
-            results[glyph_index] = NO_CHAR
+            results[index] = NO_CHAR
             continue
         provenance = member(style, style_slots[1], "provenance")
         if not provenance:
@@ -1165,14 +1454,14 @@ def pdfminer_chars(
         if entry is None:
             continue
         if cython.cast(tuple, entry)[0]:
-            results[glyph_index] = NO_CHAR
+            results[index] = NO_CHAR
             continue
         if id(glyph) in skipped:
-            results[glyph_index] = NO_CHAR
+            results[index] = NO_CHAR
             continue
         observed_text = member(glyph, glyph_slots[1], "text")
         if not observed_text:
-            results[glyph_index] = NO_CHAR
+            results[index] = NO_CHAR
             continue
         ligature = ligatures.get(id(glyph))
         observed_baseline = member(glyph, glyph_slots[3], "baseline")
@@ -1205,7 +1494,7 @@ def pdfminer_chars(
             text_of_glyph = glyph_entry[0]
         text = (item(ligature, 0) if ligature is not None else text_of_glyph) or ""
         if not text and observed_text != empty_glyph_text:
-            results[glyph_index] = NO_CHAR
+            results[index] = NO_CHAR
             continue
         if decoder is not flags_decoder:
             flags_decoder = decoder
@@ -1219,11 +1508,7 @@ def pdfminer_chars(
             continue
         # The previous glyph's decoder.is_vertical: known false when it is this decoder,
         # which has the attribute; otherwise read, raising as the read would.
-        if (
-            glyph_index
-            and not (prior_decoder is decoder and has_vertical)
-            and prior_decoder.is_vertical
-        ):
+        if index and not (prior_decoder is decoder and has_vertical) and prior_decoder.is_vertical:
             continue
         if not exact_float(member(style, style_slots[2], "font_size"), cython.address(font_size)):
             continue
@@ -1247,7 +1532,7 @@ def pdfminer_chars(
             and exact_float(item(box, 3), cython.address(box_y1))
         ):
             continue
-        exact_matrix = glyph_matrices.get(glyph_index)
+        exact_matrix = glyph_matrices.get(index)
         if exact_matrix is None or len(exact_matrix) != 6:
             continue
         if not (
@@ -1278,59 +1563,24 @@ def pdfminer_chars(
             cached_by_identity(descents, decoder, descent_of, glyph), cython.address(descent_unit)
         ):
             continue
-        horizontal_scale = cython.cast(tuple, entry)[2]
-        rise = cython.cast(tuple, entry)[3]
-        # pdfminer's own arithmetic, from LTChar: its rounding decides which boxes touch.
-        descent = descent_unit * font_size
-        advance = width * font_size * horizontal_scale
-        low = descent + rise
-        high = descent + rise + font_size
-        x0 = py_min(
-            py_min(py_min(char_a * 0.0 + char_c * low + char_e,
-                          char_a * advance + char_c * low + char_e),
-                   char_a * advance + char_c * high + char_e),
-            char_a * 0.0 + char_c * high + char_e,
-        )  # fmt: skip
-        x1 = py_max(
-            py_max(py_max(char_a * 0.0 + char_c * low + char_e,
-                          char_a * advance + char_c * low + char_e),
-                   char_a * advance + char_c * high + char_e),
-            char_a * 0.0 + char_c * high + char_e,
-        )  # fmt: skip
-        y0 = py_min(
-            py_min(py_min(char_b * 0.0 + char_d * low + char_f,
-                          char_b * advance + char_d * low + char_f),
-                   char_b * advance + char_d * high + char_f),
-            char_b * 0.0 + char_d * high + char_f,
-        )  # fmt: skip
-        y1 = py_max(
-            py_max(py_max(char_b * 0.0 + char_d * low + char_f,
-                          char_b * advance + char_d * low + char_f),
-                   char_b * advance + char_d * high + char_f),
-            char_b * 0.0 + char_d * high + char_f,
-        )  # fmt: skip
-        name = cached_by_identity(font_names, decoder, font_name, glyph)
-        if not direct_chars:
-            results[glyph_index] = char_type((x0, y0, x1, y1), text, name, y1 - y0)
-            continue
-        # LTChar((x0, y0, x1, y1), text, name, y1 - y0): its size is its height, y1 - y0.
-        bx0 = cython.declare(object, x0)
-        by0 = cython.declare(object, y0)
-        bx1 = cython.declare(object, x1)
-        by1 = cython.declare(object, y1)
-        height = cython.declare(object, y1 - y0)
-        character = char_cls.__new__(char_cls)
-        slot_set(character, char_slots[0], (bx0, by0, bx1, by1))
-        slot_set(character, char_slots[1], text)
-        slot_set(character, char_slots[2], name)
-        slot_set(character, char_slots[3], height)
-        slot_set(character, char_slots[4], bx0)
-        slot_set(character, char_slots[5], by0)
-        slot_set(character, char_slots[6], bx1)
-        slot_set(character, char_slots[7], by1)
-        slot_set(character, char_slots[8], x1 - x0)
-        slot_set(character, char_slots[9], height)
-        results[glyph_index] = character
+        results[index] = pdfminer_char(
+            char_a,
+            char_b,
+            char_c,
+            char_d,
+            char_e,
+            char_f,
+            width,
+            descent_unit,
+            font_size,
+            cython.cast(tuple, entry)[2],
+            cython.cast(tuple, entry)[3],
+            text,
+            cached_by_identity(font_names, decoder, font_name, glyph),
+            char_type,
+            char_cls if direct_chars else None,
+            char_slots,
+        )
     return results
 
 

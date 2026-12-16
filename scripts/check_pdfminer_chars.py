@@ -3,11 +3,13 @@
 """Check that the compiled LTChars are exactly what pdfminer's Python projection makes.
 
 core_pdf_compat.pdfminer's project_page makes the chars of plain horizontal text with
-core-pdf-cythonized's pdfminer_chars, and the Python loop beside it makes the rest. This
-lays out every page of the upstream test PDFs both ways, the second with the kernel leaving
-every glyph to the loop, and compares the whole layout tree: each item's type, its box to
-the bit, and a char's text, font name and size. It fails on the first page that differs, or
-if the kernel made no char.
+core-pdf-cythonized's pdfminer_chars, and the Python loop beside it makes the rest; the
+capture for the layout alone keeps the runs it can as placed (PlacedRun), whose chars only
+the kernel writes. This lays out every page of the upstream test PDFs both ways, the second
+with a full capture, every glyph observed, and the kernel leaving every glyph to the loop,
+and compares the whole layout tree: each item's type, its box to the bit, and a char's
+text, font name and size. It fails on the first page that differs, or if the kernel made
+no char or no run was kept as placed.
 
 uv run --all-packages python scripts/check_pdfminer_chars.py [pages per file]
 """
@@ -21,7 +23,7 @@ import sys
 import warnings
 from typing import Any
 
-from core_pdf_compat.pdfminer import _projection
+from core_pdf_compat.pdfminer import _capture, _projection
 from core_pdf_compat.pdfminer.high_level import extract_pages
 
 CORPUS = (
@@ -63,12 +65,14 @@ def main(argv: list[str]) -> int:
     paths = sorted({path for pattern in CORPUS for path in glob.glob(pattern, recursive=True)})
     compiled = _projection.pdfminer_chars
     written = 0
+    placed = 0
     marker = _projection.no_char()
 
     def counted(glyphs: Any, *args: Any) -> list[Any]:
-        nonlocal written
+        nonlocal written, placed
         chars = compiled(glyphs, *args)
         written += sum(1 for char in chars if char is not None and char is not marker)
+        placed += sum(1 for glyph in glyphs if type(glyph) is _capture.PlacedRun)
         return chars
 
     def leaving(glyphs: Any, *_args: Any) -> list[Any]:
@@ -82,20 +86,22 @@ def main(argv: list[str]) -> int:
             as_compiled = layouts(path, pages_per_file)
         finally:
             _projection.pdfminer_chars = leaving  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
+            _capture.LAYOUT_ONLY = False
         try:
             by_python = layouts(path, pages_per_file)
         finally:
             _projection.pdfminer_chars = compiled
+            _capture.LAYOUT_ONLY = True
         pages += len(as_compiled)
         if as_compiled != by_python:
             differences.append(path)
     print(
-        f"{pages} pages of {len(paths)} files, {written} chars made by the kernel:",
-        f"{len(differences)} differ",
+        f"{pages} pages of {len(paths)} files, {written} chars made by the kernel",
+        f"({placed} glyphs of runs kept as placed): {len(differences)} differ",
     )
     for difference in differences[:10]:
         print(difference)
-    return 1 if differences or not written else 0
+    return 1 if differences or not written or not placed else 0
 
 
 if __name__ == "__main__":

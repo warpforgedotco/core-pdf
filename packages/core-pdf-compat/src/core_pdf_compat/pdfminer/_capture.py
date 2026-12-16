@@ -2,17 +2,26 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field  # noqa: TID251
+from itertools import repeat
 from typing import Any, NamedTuple
 
 import core_pdf.impl.spec.s_07_syntax.lexer
 from core_pdf import PdfPage
 from core_pdf.impl.base.collector import pauses_collector
 from core_pdf.impl.base.exceptions import PdfError, PdfParseError
+from core_pdf.impl.base.geometry import intersect_bbox
 from core_pdf.impl.base.types import PdfReference, PdfString, Rectangle
 from core_pdf.impl.base.values import recover_pdf_name
-from core_pdf.impl.capture.glyphs import GlyphPaint, place_glyphs, run_matrices
+from core_pdf.impl.capture.glyphs import (
+    DECODED_GLYPH_LAYOUT,
+    GlyphPaint,
+    direct_run_fits,
+    place_glyphs,
+    run_matrices,
+)
 from core_pdf.impl.capture.program import CapturedProgram, CaptureOptions
 from core_pdf.impl.capture.recording import TextState
+from core_pdf.impl.capture.recording_support import flatten_path
 from core_pdf.impl.capture.recovery import CaptureRecovery
 from core_pdf.impl.recovery.lexer import PdfLexer
 from core_pdf.impl.spec.s_07_content.inline_images import InlineImage
@@ -147,6 +156,45 @@ def pdfminer_base_ctm(page: PdfPage) -> PdfminerMatrix:
     return (1, 0, 0, 1, -x0, -y0)
 
 
+# Whether pdfminer_page_program captures only what pdfminer's layout reads
+# (PdfminerTextState.layout_only); scripts/check_pdfminer_chars.py turns it off to compare.
+LAYOUT_ONLY: bool = True
+
+
+class PlacedRun:
+    """A run of horizontal glyphs show_glyph_run would have captured, kept as placed.
+
+    It stands in the program's glyphs once for each of its glyphs, from start on, so every
+    other glyph keeps its index; core-pdf-cythonized's pdfminer_chars writes its chars
+    from it, as it would from the observations. glyphs are the decoded glyphs, texts the
+    text each is shown with, cursors each one's cursor on the line, and line_ctm pdfminer's
+    line matrix times the ctm, of which run_matrices makes each glyph's char matrix.
+    """
+
+    __slots__ = ("cursors", "glyphs", "line_ctm", "start", "style", "texts")
+
+    def __init__(
+        self,
+        start: int,
+        style: Any,
+        glyphs: tuple[Any, ...],
+        texts: list[str],
+        cursors: list[float],
+        line_ctm: PdfminerMatrix,
+    ) -> None:
+        self.start = start
+        self.style = style
+        self.glyphs = glyphs
+        self.texts = texts
+        self.cursors = cursors
+        self.line_ctm = line_ctm
+
+    @property
+    def font_decoder(self) -> Any:
+        # As a GlyphObservation's: the decoder of its style.
+        return self.style.font_decoder
+
+
 class PdfminerGlyphProbe(NamedTuple):
     """The fields of a glyph observation pdfminer's width depends on."""
 
@@ -195,6 +243,14 @@ class PdfminerTextState(TextState):
         self.base_ctm: PdfminerMatrix = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
         self.pdfminer_ctms: dict[int, tuple[Any, PdfminerMatrix]] = {}
         self.glyph_matrices: dict[int, PdfminerMatrix] = {}
+        # Whether the program is for project_page alone, which reads no CapturedDrawing
+        # and no observation of a run it can keep as placed (PlacedRun); and what place_run
+        # needs of the run show_glyph_run offers it, beyond what it is given.
+        self.layout_only = False
+        self.placing_cursors: list[float] = []
+        self.placing_line_ctm: PdfminerMatrix | None = None
+        self.placing_style: Any = None
+        self.placing_style_fits = False
 
     def apply_extgstate_font(self, value: object) -> None:
         # pdfminer.six's do_gs applies nothing, so a parameter dictionary's Font leaves the
@@ -294,6 +350,44 @@ class PdfminerTextState(TextState):
                 )
             )
         super().paint_path(state, source, kind, fill_rule)
+
+    def clip_path(self, state: object, source: PdfPath, fill_rule: str) -> None:
+        if not self.layout_only:
+            super().clip_path(state, source, fill_rule)
+            return
+        # path_painting.clip_path without its CapturedDrawing, which the layout never reads:
+        # the clip box and the sequence move as they would.
+        path = flatten_path(source, self.graphics.ctm)
+        if not path.has_segments():
+            return
+        clip_bbox = path.bbox()
+        if clip_bbox is not None:
+            self.clip_bbox = intersect_bbox(self.clip_bbox, clip_bbox)
+        if self.is_graphics_visible():
+            self.emit_clip_scope_push()
+            self.sequence += 1
+
+    def emit_clip_scope_push(self) -> None:
+        if not self.layout_only:
+            super().emit_clip_scope_push()
+            return
+        # Without its marker drawing.
+        stack = self.capture_graphics_stack
+        if not stack or stack[-1].clip_scope_emitted:
+            return
+        stack[-1].clip_scope_emitted = True
+        self.sequence += 1
+
+    def restore_graphics(self, state: object) -> None:
+        if not self.layout_only:
+            super().restore_graphics(state)
+            return
+        # Without its marker drawing.
+        saved = self.capture_graphics_stack.pop()
+        self.clip_bbox = saved.clip_bbox
+        self.group_alpha = saved.group_alpha
+        if saved.clip_scope_emitted:
+            self.sequence += 1
 
     def pdfminer_ctm(self, ctm: Any) -> PdfminerMatrix:
         known = self.pdfminer_ctms.get(id(ctm))
@@ -558,8 +652,15 @@ class PdfminerTextState(TextState):
             return
         captured = self.glyphs
         start = len(captured)
+        sink = None
+        if self.layout_only and line_ctm is not None:
+            self.placing_cursors = cursors
+            self.placing_line_ctm = line_ctm
+            sink = self.place_run
         if (
-            self.show_glyph_run(tuple(run), texts, origins, decoder, glyph_paint=self.one_paint())
+            self.show_glyph_run(
+                tuple(run), texts, origins, decoder, glyph_paint=self.one_paint(), sink=sink
+            )
             is None
         ):
             for index, decoded in enumerate(run):
@@ -576,8 +677,58 @@ class PdfminerTextState(TextState):
         if not self.hidden_depth:
             # One event for the run, which the layout walk reads glyph by glyph.
             self.layout_events.append(("glyphs", start, len(captured)))
-        if line_ctm is not None:
+        if line_ctm is not None and not (
+            len(captured) > start and type(captured[start]) is PlacedRun
+        ):
             run_matrices(self.glyph_matrices, start, cursors, line_ctm)
+
+    def place_run(
+        self,
+        glyphs: tuple[Any, ...],
+        texts: list[str],
+        style: Any,
+        seqno: int,
+        linear: tuple[float, float, float, float],
+        placed: list[float],
+    ) -> bool:
+        """show_glyph_run's sink: keep the run as placed (PlacedRun) when pdfminer_chars
+        would write the chars of its observations itself, in its own arithmetic.
+
+        That needs what capture_glyph_run could decline to be absent (direct_run_fits), a
+        float font size, a nonzero effective font size (else the centring rule for a lone
+        wide flat glyph may move it), a line matrix of floats, and a glyph before it, if
+        any, that is not vertical. Each glyph would be observed with its text, a baseline
+        and sequence number seqno + i, in a cluster of its own: no ligature but a mapped
+        /ToUnicode text reaches it, which pdfminer_chars asks for.
+        """
+        del seqno, linear
+        line_ctm = self.placing_line_ctm
+        if line_ctm is None or not placed:
+            return False
+        if style is not self.placing_style:
+            self.placing_style = style
+            self.placing_style_fits = type(style.font_size) is float and bool(
+                style.effective_font_size
+            )
+        # The program's glyphs, where a placed run stands in for its observations.
+        captured: list[Any] = self.glyphs
+        if (
+            not self.placing_style_fits
+            or type(line_ctm[0]) is not float
+            or type(line_ctm[1]) is not float
+            or type(line_ctm[2]) is not float
+            or type(line_ctm[3]) is not float
+            or (captured and getattr(captured[-1].style.font_decoder, "is_vertical", False))
+            or not direct_run_fits(glyphs, texts, DECODED_GLYPH_LAYOUT.cls)
+        ):
+            return False
+        start = len(captured)
+        captured.extend(
+            repeat(
+                PlacedRun(start, style, glyphs, texts, self.placing_cursors, line_ctm), len(glyphs)
+            )
+        )
+        return True
 
     def show_alone(
         self,
@@ -641,6 +792,7 @@ def pdfminer_page_program(page: PdfPage, *, strict_cmaps: bool = True) -> Pdfmin
     advance nothing, as in pdfminer; unstructured parses those CMaps itself."""
     state = PdfminerTextState(page.document, page_clip=page.effective_page_clip())
     state.strict_cmaps = strict_cmaps
+    state.layout_only = LAYOUT_ONLY
     state.lexer_factory = PdfminerContentLexer
     state.content_recovery = PdfminerRecovery()
     state.base_ctm = pdfminer_base_ctm(page)
