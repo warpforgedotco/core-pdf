@@ -384,8 +384,31 @@ jobs:
           $run/check_spec_keys.py
           $run/check_styled_spans.py
           uv run --locked --all-packages --group test --with "pypdf[full]==7.0.0" python scripts/check_encrypt_readers.py
-          # core reads font programs itself, matching fontTools 4.63.0, which it replaced.
-          uv run --locked --all-packages --group test --with "fonttools==4.63.0" python scripts/check_font_programs.py
+
+      # check_font_programs reads every PDF under tests/upstream, like a local run, so the
+      # core shard adds the other checkouts and pypdf's downloaded test files for it alone,
+      # after the checks above, which keep the files they read and their time. The restore
+      # uses the pypdf shards' key and never saves, for the reason given with theirs.
+      - name: Check out the upstream checkouts the font check also reads
+        if: matrix.shard == 'core' && !cancelled()
+        run: git submodule update --init --recursive --depth 1
+
+      - name: Restore pypdf's downloaded test files for the font check
+        if: matrix.shard == 'core' && !cancelled()
+        uses: actions/cache/restore@v6
+        with:
+          path: tests/upstream/pypdf/tests/pdf_cache
+          key: pypdf-test-files-${{ hashFiles('tests/upstream/pypdf/tests/**/*.py', 'tests/upstream/pypdf/tests/example_files.yaml', 'tests/compat/pypdf_test_files.tsv') }}-v3
+          restore-keys: pypdf-test-files-
+
+      - name: Download the pypdf test files the cache lacks, for the font check
+        if: matrix.shard == 'core' && !cancelled()
+        run: uv run --locked --all-packages --group test python scripts/fetch_pypdf_test_files.py
+
+      - name: Font programs against fontTools
+        # core reads font programs itself, matching fontTools 4.63.0, which it replaced.
+        if: matrix.shard == 'core' && !cancelled()
+        run: uv run --locked --all-packages --group test --with "fonttools==4.63.0" python scripts/check_font_programs.py
 
       - name: PdfWriter output, and bytes and reads against the real pypdf
         if: matrix.shard == 'pypdf output'
