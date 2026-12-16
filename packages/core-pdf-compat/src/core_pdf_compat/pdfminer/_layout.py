@@ -7,7 +7,7 @@ from typing import Any, ClassVar
 from core_pdf.impl.base.geometry import bbox_union
 from core_pdf.impl.base.spatial import AreaGapQueue
 from core_pdf.impl.base.types import RecordType, ReplaceFields, ReprFields
-lazy from core_pdf_cythonized import pdfminer_line_breaks, pdfminer_line_items
+lazy from core_pdf_cythonized import pdfminer_line_breaks, pdfminer_line_items, pdfminer_text_boxes
 
 
 class LAParams(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
@@ -562,6 +562,17 @@ def _group_lines(
     if not lines:
         return []
     plane_bbox = page_bbox or bbox_union(line.bbox for line in lines) or lines[0].bbox
+    # The kernel runs the loop below on the same doubles and in its order; it declines
+    # (None) a sparse plane, and lines or boxes that are not finite floats.
+    found = pdfminer_text_boxes(lines, margin, plane_bbox, LTTextLineHorizontal, LTTextLineVertical)
+    if found is not None:
+        found_boxes: list[LTTextBox] = []
+        for found_vertical, found_members, found_box in found:
+            found_type = LTTextBoxVertical if found_vertical else LTTextBoxHorizontal
+            found_text_box = found_type(found_box, found_members)
+            if found_text_box.width > 0 and found_text_box.height > 0:
+                found_boxes.append(found_text_box)
+        return found_boxes
     grid_entries = sum((line.width / 50 + 1) * (line.height / 50 + 1) for line in lines)
     sparse_queries = grid_entries > max(65536, len(lines) ** 2)
     plane = SparseLayoutPlane(plane_bbox) if sparse_queries else _LayoutPlane(plane_bbox)

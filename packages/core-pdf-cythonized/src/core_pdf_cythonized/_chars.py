@@ -11,7 +11,8 @@ from cython.cimports.core_pdf_cythonized._glyphs import (
 from cython.cimports.core_pdf_cythonized._pymath import py_max, py_min
 from cython.cimports.cpython.object import PyObject
 from cython.cimports.cpython.ref import Py_INCREF
-from cython.cimports.libc.math import fabs
+from cython.cimports.libc.math import fabs, isfinite
+from cython.cimports.libc.stdlib import free, malloc
 
 DECLINE = cython.declare(object, object())
 ANNOTATION = cython.declare(tuple, ("source", "annotation_appearance"))
@@ -1809,3 +1810,460 @@ def pdfminer_line_items(chars: list, word_margin, detect_vertical, anno):
         py0 = iy0
     output.append(anno("\n"))
     return vertical, output, (ux0, uy0, ux1, uy1)
+
+
+# The text line fields pdfminer_text_boxes reads, after LINE_READS' order.
+BOX_LINE_READS = cython.declare(tuple, ("x0", "y0", "x1", "y1", "width", "height", "bbox"))
+# Coordinates past this size are left to the Python loop: its grid cells are Python ints.
+GRID_LIMIT = cython.declare(cython.double, 2.0**40)
+# The most grid cells the kernel lays out for a plane.
+MAX_CELLS = cython.declare(cython.Py_ssize_t, 1 << 20)
+GRID_SIZE = cython.declare(cython.Py_ssize_t, 50)
+
+
+@cython.cfunc
+@cython.inline
+@cython.exceptval(check=False)
+def floor_div(value: cython.longlong, divisor: cython.longlong) -> cython.longlong:
+    # Python's value // divisor for a positive divisor: the quotient rounded down.
+    quotient: cython.longlong = value // divisor
+    if value % divisor != 0 and value < 0:
+        quotient -= 1
+    return quotient
+
+
+@cython.cfunc
+@cython.exceptval(check=False)
+def grid_span(
+    x0: cython.double,
+    y0: cython.double,
+    x1: cython.double,
+    y1: cython.double,
+    plane: cython.p_double,
+    out: cython.p_longlong,
+) -> cython.bint:
+    # _LayoutPlane._range of a box: whether it meets the plane, and the cells it walks,
+    # range(out[0], out[1]) of x within range(out[2], out[3]) of y. Python's int() of a
+    # finite double truncates, as the cast does; max and min keep the plane's edge unless
+    # the box's value is beyond it.
+    left: cython.double = plane[0]
+    bottom: cython.double = plane[1]
+    right: cython.double = plane[2]
+    top: cython.double = plane[3]
+    if x1 <= left or right <= x0 or y1 <= bottom or top <= y0:
+        return False
+    x0 = py_max(left, x0)
+    y0 = py_max(bottom, y0)
+    x1 = py_min(right, x1)
+    y1 = py_min(top, y1)
+    out[0] = floor_div(cython.cast(cython.longlong, x0), GRID_SIZE)
+    out[1] = floor_div(cython.cast(cython.longlong, x1 + GRID_SIZE), GRID_SIZE)
+    out[2] = floor_div(cython.cast(cython.longlong, y0), GRID_SIZE)
+    out[3] = floor_div(cython.cast(cython.longlong, y1 + GRID_SIZE), GRID_SIZE)
+    return True
+
+
+@cython.cfunc
+@cython.exceptval(check=False)
+def lines_are_neighbors(
+    first: cython.Py_ssize_t,
+    second: cython.Py_ssize_t,
+    kinds: cython.p_char,
+    values: cython.p_double,
+    ratio: cython.double,
+) -> cython.bint:
+    # _lines_are_neighbors on two lines' x0, y0, x1, y1, width and height (values, six a
+    # line), each line horizontal (kind 0) or vertical (kind 1), in its order of tests.
+    f: cython.p_double = values + 6 * first
+    s: cython.p_double = values + 6 * second
+    tolerance: cython.double
+    if kinds[first] == 0 and kinds[second] == 0:
+        tolerance = ratio * f[5]
+        return (
+            not (s[2] <= f[0] or f[2] <= s[0])
+            and not (s[3] <= f[1] - tolerance or f[3] + tolerance <= s[1])
+            and fabs(s[5] - f[5]) <= tolerance
+            and (
+                fabs(s[0] - f[0]) <= tolerance
+                or fabs(s[2] - f[2]) <= tolerance
+                or fabs((s[0] + s[2] - f[0] - f[2]) / 2) <= tolerance
+            )
+        )
+    if kinds[first] == 1 and kinds[second] == 1:
+        tolerance = ratio * f[4]
+        return (
+            not (s[3] <= f[1] or f[3] <= s[1])
+            and not (s[2] <= f[0] - tolerance or f[2] + tolerance <= s[0])
+            and fabs(s[4] - f[4]) <= tolerance
+            and (
+                fabs(s[1] - f[1]) <= tolerance
+                or fabs(s[3] - f[3]) <= tolerance
+                or fabs((s[1] + s[3] - f[1] - f[3]) / 2) <= tolerance
+            )
+        )
+    return False
+
+
+@cython.cfunc
+@cython.exceptval(check=False)
+def span_cells(
+    span: cython.p_longlong,
+    grid_x0: cython.longlong,
+    grid_y0: cython.longlong,
+    width_cells: cython.longlong,
+    height_cells: cython.longlong,
+) -> cython.bint:
+    # Whether the cells of span all lie in the plane's grid.
+    return (
+        span[0] >= grid_x0
+        and span[2] >= grid_y0
+        and span[1] <= grid_x0 + width_cells
+        and span[3] <= grid_y0 + height_cells
+    )
+
+
+@cython.cfunc
+def union_value(
+    lines: list, line_index: cython.Py_ssize_t, field_index: cython.Py_ssize_t, value: cython.double
+) -> object:
+    # The value of lines[line_index].bbox[field_index] as bbox_union returns it: the float
+    # itself, or a float of the value read.
+    known = cython.cast(tuple, lines[line_index].bbox)[field_index]
+    if type(known) is float:
+        return known
+    return value
+
+
+def pdfminer_text_boxes(
+    lines: list, margin, plane_bbox: tuple, horizontal_type: type, vertical_type: type
+):
+    """core_pdf_compat.pdfminer's _group_lines, but for the boxes themselves: each group of
+    lines as (vertical, members, box), in its order, the members sorted and box their
+    union as that loop sorts and folds them. The caller makes each box and keeps those
+    with a positive width and height.
+
+    The plane is _LayoutPlane's grid of 50-unit cells over plane_bbox, each holding the
+    lines it meets in the order they were added, and a line's neighbours are found by
+    walking the cells of its query box, y then x, as find does: a line is seen once, at
+    its first cell, and yielded if its box overlaps the query. Groups merge as the loop's
+    dictionary of groups does, by group rather than by list.
+
+    None when the loop would query a SparseLayoutPlane (or its choice is too close to make
+    in doubles: Python's sum is compensated), when a line is neither a horizontal_type
+    nor a vertical_type, or when a value is not a float or an int a double holds exactly,
+    is not finite, or is beyond GRID_LIMIT, or a box's cells fall outside the plane's
+    grid or the grid would be too large: which leaves the lines to the Python loop. Every
+    comparison and sum is the loop's, on the same doubles.
+    """
+    count: cython.Py_ssize_t = len(lines)
+    if count == 0:
+        return []
+    ratio = cython.declare(cython.double)
+    if not exact_operand(margin, cython.address(ratio)) or not isfinite(ratio):
+        return None
+    plane = cython.declare(cython.double[4])
+    index: cython.Py_ssize_t
+    if type(plane_bbox) is not tuple or len(plane_bbox) != 4:
+        return None
+    for index in range(4):
+        if not exact_operand(plane_bbox[index], cython.address(plane[index])) or not (
+            isfinite(plane[index]) and fabs(plane[index]) < GRID_LIMIT
+        ):
+            return None
+    # Per line: x0, y0, x1, y1, width and height; its bbox; horizontal (0) or vertical (1).
+    values: cython.p_double = cython.NULL
+    boxes: cython.p_double = cython.NULL
+    kinds: cython.p_char = cython.NULL
+    # Per line: the last query that saw it, its group number (-1 for none) and the last
+    # group that took it in as a member. Per group: the last query that merged it.
+    seen: cython.p_Py_ssize_t = cython.NULL
+    group_of: cython.p_Py_ssize_t = cython.NULL
+    taken: cython.p_Py_ssize_t = cython.NULL
+    merged: cython.p_Py_ssize_t = cython.NULL
+    # Each cell's lines, cell_items[cell_starts[cell]:cell_starts[cell + 1]], in line order.
+    cell_starts: cython.p_Py_ssize_t = cython.NULL
+    cell_items: cython.p_Py_ssize_t = cython.NULL
+    filled: cython.p_Py_ssize_t = cython.NULL
+    try:
+        values = cython.cast(cython.p_double, malloc(6 * count * cython.sizeof(cython.double)))
+        boxes = cython.cast(cython.p_double, malloc(4 * count * cython.sizeof(cython.double)))
+        kinds = cython.cast(cython.p_char, malloc(count * cython.sizeof(cython.char)))
+        seen = cython.cast(cython.p_Py_ssize_t, malloc(count * cython.sizeof(cython.Py_ssize_t)))
+        group_of = cython.cast(
+            cython.p_Py_ssize_t, malloc(count * cython.sizeof(cython.Py_ssize_t))
+        )
+        taken = cython.cast(cython.p_Py_ssize_t, malloc(count * cython.sizeof(cython.Py_ssize_t)))
+        merged = cython.cast(cython.p_Py_ssize_t, malloc(count * cython.sizeof(cython.Py_ssize_t)))
+        if (
+            values is cython.NULL
+            or boxes is cython.NULL
+            or kinds is cython.NULL
+            or seen is cython.NULL
+            or group_of is cython.NULL
+            or taken is cython.NULL
+            or merged is cython.NULL
+        ):
+            raise MemoryError
+        offsets = cython.declare(cython.Py_ssize_t[7])
+        cls: type = None
+        value: cython.double
+        field_index: cython.Py_ssize_t
+        # The sum _group_lines chooses its plane by.
+        grid_entries: cython.double = 0.0
+        for index in range(count):
+            line = lines[index]
+            if type(line) is not cls:
+                cls = type(line)
+                slot_offsets(cls, BOX_LINE_READS, offsets)
+            if isinstance(line, horizontal_type):
+                kinds[index] = 0
+            elif isinstance(line, vertical_type):
+                kinds[index] = 1
+            else:
+                return None
+            for field_index in range(6):
+                if not exact_operand(
+                    member(line, offsets[field_index], BOX_LINE_READS[field_index]),
+                    cython.address(values[6 * index + field_index]),
+                ):
+                    return None
+                value = values[6 * index + field_index]
+                if not (isfinite(value) and fabs(value) < GRID_LIMIT):
+                    return None
+            box = member(line, offsets[6], "bbox")
+            if type(box) is not tuple or len(cython.cast(tuple, box)) != 4:
+                return None
+            for field_index in range(4):
+                if not exact_operand(
+                    cython.cast(tuple, box)[field_index],
+                    cython.address(boxes[4 * index + field_index]),
+                ):
+                    return None
+                value = boxes[4 * index + field_index]
+                if not (isfinite(value) and fabs(value) < GRID_LIMIT):
+                    return None
+            grid_entries += (values[6 * index + 4] / 50 + 1) * (values[6 * index + 5] / 50 + 1)
+            seen[index] = -1
+            group_of[index] = -1
+            taken[index] = -1
+            merged[index] = -1
+        # sparse_queries = grid_entries > max(65536, len(lines) ** 2), whose sum Python
+        # compensates: a sum too close to tell, or a sparse plane, is the loop's.
+        threshold: cython.double = py_max(65536.0, cython.cast(cython.double, count) * count)
+        if fabs(grid_entries - threshold) <= 1e-6 * py_max(threshold, fabs(grid_entries)):
+            return None
+        if grid_entries > threshold:
+            return None
+        # The plane's grid: the cells _range gives the plane's own box, which every box is
+        # clamped to.
+        span = cython.declare(cython.longlong[4])
+        if not grid_span(plane[0], plane[1], plane[2], plane[3], plane, span):
+            return None
+        grid_x0: cython.longlong = span[0]
+        grid_y0: cython.longlong = span[2]
+        width_cells: cython.longlong = span[1] - span[0]
+        height_cells: cython.longlong = span[3] - span[2]
+        if width_cells <= 0 or height_cells <= 0 or width_cells * height_cells > MAX_CELLS:
+            return None
+        cells: cython.Py_ssize_t = cython.cast(cython.Py_ssize_t, width_cells * height_cells)
+        cell_starts = cython.cast(
+            cython.p_Py_ssize_t, malloc((cells + 1) * cython.sizeof(cython.Py_ssize_t))
+        )
+        filled = cython.cast(cython.p_Py_ssize_t, malloc(cells * cython.sizeof(cython.Py_ssize_t)))
+        if cell_starts is cython.NULL or filled is cython.NULL:
+            raise MemoryError
+        cell: cython.Py_ssize_t
+        for cell in range(cells + 1):
+            cell_starts[cell] = 0
+        gx: cython.longlong
+        gy: cython.longlong
+        # plane.add of each line in order: count each cell's lines, then place them.
+        total: cython.Py_ssize_t = 0
+        for index in range(count):
+            if grid_span(
+                boxes[4 * index],
+                boxes[4 * index + 1],
+                boxes[4 * index + 2],
+                boxes[4 * index + 3],
+                plane,
+                span,
+            ):
+                if not span_cells(span, grid_x0, grid_y0, width_cells, height_cells):
+                    return None
+                for gy in range(span[2], span[3]):
+                    for gx in range(span[0], span[1]):
+                        cell = cython.cast(
+                            cython.Py_ssize_t, (gy - grid_y0) * width_cells + (gx - grid_x0)
+                        )
+                        cell_starts[cell + 1] += 1
+                        total += 1
+        for cell in range(cells):
+            cell_starts[cell + 1] += cell_starts[cell]
+            filled[cell] = cell_starts[cell]
+        cell_items = cython.cast(
+            cython.p_Py_ssize_t, malloc((total or 1) * cython.sizeof(cython.Py_ssize_t))
+        )
+        if cell_items is cython.NULL:
+            raise MemoryError
+        for index in range(count):
+            if grid_span(
+                boxes[4 * index],
+                boxes[4 * index + 1],
+                boxes[4 * index + 2],
+                boxes[4 * index + 3],
+                plane,
+                span,
+            ):
+                for gy in range(span[2], span[3]):
+                    for gx in range(span[0], span[1]):
+                        cell = cython.cast(
+                            cython.Py_ssize_t, (gy - grid_y0) * width_cells + (gx - grid_x0)
+                        )
+                        cell_items[filled[cell]] = index
+                        filled[cell] += 1
+        # Each group's members, by group number: line index's query makes group index.
+        groups: list = []
+        members: list
+        group: list
+        f: cython.p_double
+        qx0: cython.double
+        qy0: cython.double
+        qx1: cython.double
+        qy1: cython.double
+        tolerance: cython.double
+        position: cython.Py_ssize_t
+        candidate: cython.Py_ssize_t
+        previous: cython.Py_ssize_t
+        member_index: cython.Py_ssize_t
+        for index in range(count):
+            f = values + 6 * index
+            if kinds[index] == 1:
+                tolerance = ratio * f[4]
+                qx0 = f[0] - tolerance
+                qy0 = f[1]
+                qx1 = f[2] + tolerance
+                qy1 = f[3]
+            else:
+                tolerance = ratio * f[5]
+                qx0 = f[0]
+                qy0 = f[1] - tolerance
+                qx1 = f[2]
+                qy1 = f[3] + tolerance
+            if not (isfinite(qx0) and isfinite(qy0) and isfinite(qx1) and isfinite(qy1)):
+                return None
+            members = [index]
+            # plane.find(query), each candidate taken as it is yielded.
+            if grid_span(qx0, qy0, qx1, qy1, plane, span):
+                if not span_cells(span, grid_x0, grid_y0, width_cells, height_cells):
+                    return None
+                for gy in range(span[2], span[3]):
+                    for gx in range(span[0], span[1]):
+                        cell = cython.cast(
+                            cython.Py_ssize_t, (gy - grid_y0) * width_cells + (gx - grid_x0)
+                        )
+                        for position in range(cell_starts[cell], cell_starts[cell + 1]):
+                            candidate = cell_items[position]
+                            if seen[candidate] == index:
+                                continue
+                            seen[candidate] = index
+                            if (
+                                boxes[4 * candidate + 2] <= qx0
+                                or qx1 <= boxes[4 * candidate]
+                                or boxes[4 * candidate + 3] <= qy0
+                                or qy1 <= boxes[4 * candidate + 1]
+                            ):
+                                continue
+                            if not lines_are_neighbors(index, candidate, kinds, values, ratio):
+                                continue
+                            members.append(candidate)
+                            previous = group_of[candidate]
+                            group_of[candidate] = -1
+                            if previous >= 0 and merged[previous] != index:
+                                merged[previous] = index
+                                members.extend(cython.cast(list, groups[previous]))
+            # list({id(member): member for member in members}.values()): first seen first.
+            group = []
+            for member_value in members:
+                member_index = member_value
+                if taken[member_index] == index:
+                    continue
+                taken[member_index] = index
+                group.append(member_value)
+            for member_value in group:
+                group_of[cython.cast(cython.Py_ssize_t, member_value)] = index
+            groups.append(group)
+        # The groups in the order of their lines' first appearance, each once; merged now
+        # marks a group already taken.
+        result: list = []
+        sources = cython.declare(cython.Py_ssize_t[4])
+        vertical: cython.bint
+        ux0: cython.double
+        uy0: cython.double
+        ux1: cython.double
+        uy1: cython.double
+        for index in range(count):
+            previous = group_of[index]
+            if previous < 0 or merged[previous] == -2:
+                continue
+            merged[previous] = -2
+            group = groups[previous]
+            vertical = kinds[cython.cast(cython.Py_ssize_t, group[0])] == 1
+            # members.sort(key=-x1 or -y1) is stable: a tie keeps the members' order, which
+            # the position after the key keeps here. No key is a NaN.
+            keyed: list = []
+            for position in range(len(group)):
+                member_index = group[position]
+                keyed.append(
+                    (-values[6 * member_index + (2 if vertical else 3)], position, member_index)
+                )
+            keyed.sort()
+            members = []
+            for position in range(len(keyed)):
+                member_index = cython.cast(tuple, keyed[position])[2]
+                members.append(lines[member_index])
+                # bbox_union of the sorted members' boxes, and the line each value is from.
+                f = boxes + 4 * member_index
+                if position == 0:
+                    ux0 = f[0]
+                    uy0 = f[1]
+                    ux1 = f[2]
+                    uy1 = f[3]
+                    sources[0] = sources[1] = sources[2] = sources[3] = member_index
+                    continue
+                if f[0] < ux0:
+                    ux0 = f[0]
+                    sources[0] = member_index
+                if f[1] < uy0:
+                    uy0 = f[1]
+                    sources[1] = member_index
+                if f[2] > ux1:
+                    ux1 = f[2]
+                    sources[2] = member_index
+                if f[3] > uy1:
+                    uy1 = f[3]
+                    sources[3] = member_index
+            # bbox_union's float(box[k]) is the box's own float, or an int made a float.
+            result.append(
+                (
+                    vertical,
+                    members,
+                    (
+                        union_value(lines, sources[0], 0, ux0),
+                        union_value(lines, sources[1], 1, uy0),
+                        union_value(lines, sources[2], 2, ux1),
+                        union_value(lines, sources[3], 3, uy1),
+                    ),
+                )
+            )
+        return result
+    finally:
+        free(values)
+        free(boxes)
+        free(kinds)
+        free(seen)
+        free(group_of)
+        free(taken)
+        free(merged)
+        free(cell_starts)
+        free(cell_items)
+        free(filled)
