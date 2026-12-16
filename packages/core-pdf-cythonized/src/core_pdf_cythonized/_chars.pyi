@@ -71,3 +71,10 @@ def pdfminer_line_breaks(
 def pdfminer_line_items(
     chars: list[Any], word_margin: float, detect_vertical: object, anno: Callable[[str], Any]
 ) -> tuple[bool, list[Any], tuple[float, float, float, float]] | None: ...
+def pdfminer_text_boxes(
+    lines: list[Any],
+    margin: float,
+    plane_bbox: tuple[float, float, float, float],
+    horizontal_type: type,
+    vertical_type: type,
+) -> list[tuple[bool, list[Any], tuple[float, float, float, float]]] | None: ...
