@@ -9,6 +9,8 @@ the upstream corpora, and on OpenType CFF and CFF2 fonts built from the corpora'
 
 - TrueType: the glyph names, the Unicode and code cmaps, the metrics and loca table, each
   composite's components, and the drawing of sampled glyphs, pen operation for operation;
+  and fonts built with a table running past the end of the data, which both must fail to
+  load, not pad or cut;
 - OpenType: the glyph names, and each sampled glyph's decomposed drawing and bounds;
 - Type 1: each sampled glyph's drawing, and its bounds drawn in Python; and the bounds and
   contours core-pdf-cythonized's type1_glyph_bounds and type1_glyph_contours give, where
@@ -29,6 +31,7 @@ import struct
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +50,12 @@ from core_pdf.impl.fonts.outline_pens import BoundsSink, Type1Outline, draw_deco
 from core_pdf.impl.fonts.program_truetype import OpenTypeFontProgram, TrueTypeFontProgram
 from core_pdf.impl.fonts.program_type1 import Type1FontProgram
 from core_pdf.impl.fonts.raster_kernel import transform_contours
-from core_pdf.impl.fonts.sfnt import GlyphOutlines, placeholder_glyph_id, placeholder_glyph_order
+from core_pdf.impl.fonts.sfnt import (
+    GlyphOutlines,
+    SfntFont,
+    placeholder_glyph_id,
+    placeholder_glyph_order,
+)
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf_cythonized import type1_glyph_bounds, type1_glyph_contours
 
@@ -155,6 +163,9 @@ def reference_truetype(data: bytes) -> TTFont:
     finally:
         font.__dict__.pop("_getGlyphNamesFromCmap", None)
     font.__dict__["placeholder"] = placeholder
+    # TrueTypeFontProgram reads head's unitsPerEm when it builds, as it did on fontTools, so a
+    # head fontTools cannot load, such as one running past the end of the font, fails both.
+    font["head"]
     return font
 
 
@@ -512,6 +523,70 @@ def cubic_glyf() -> bytes:
     return buffer.getvalue()
 
 
+def moved_last(data: bytes, tag: str) -> bytes:
+    """The font with its tag table moved to the end of the data, and its directory entry
+    pointing there."""
+    count = struct.unpack_from(">H", data, 4)[0]
+    entries = [struct.unpack_from(">4sLLL", data, 12 + 16 * index) for index in range(count)]
+    order = sorted(entries, key=lambda entry: (entry[0] == tag.encode("latin-1"), entry[2]))
+    body = bytearray(data[: 12 + 16 * count])
+    for name, checksum, offset, length in order:
+        index = entries.index((name, checksum, offset, length))
+        body += b"\0" * (-len(body) % 4)
+        struct.pack_into(">4sLLL", body, 12 + 16 * index, name, checksum, len(body), length)
+        body += data[offset : offset + length]
+    return bytes(body)
+
+
+def short_table_fonts() -> Iterator[tuple[str, bytes]]:
+    """Fonts with a table cut short, as in a FontFile2 whose Length1 is more than its data:
+    head, which the program reads when it builds, post and cmap, which name its glyphs, and
+    hmtx, which it reads later, each moved to the end and cut by a byte and by 8; head given
+    a length running past the end while another table follows it; and an empty table at the
+    end, which does not run past it."""
+    font = cubic_glyf()
+    for tag in ("head", "post", "cmap", "hmtx"):
+        last = moved_last(font, tag)
+        for cut in (1, 8):
+            yield f"{tag} cut by {cut}", last[:-cut]
+    first = bytearray(font)
+    count = struct.unpack_from(">H", first, 4)[0]
+    for index in range(count):
+        name, checksum, offset, _length = struct.unpack_from(">4sLLL", first, 12 + 16 * index)
+        if name == b"head":
+            struct.pack_into(">4sLLL", first, 12 + 16 * index, name, checksum, offset, len(font))
+    yield "head past the end before other tables", bytes(first)
+    empty = bytearray(moved_last(font, "post"))
+    for index in range(count):
+        name, checksum, offset, _length = struct.unpack_from(">4sLLL", empty, 12 + 16 * index)
+        if name == b"post":
+            struct.pack_into(">4sLLL", empty, 12 + 16 * index, name, checksum, offset, 0)
+            del empty[offset:]
+    yield "empty post at the end", bytes(empty)
+
+
+def check_short_tables() -> list[str]:
+    """A table running past the end of the font fails to load in both readers, wherever it
+    is in the font; core does not pad or cut it, as fontTools' loadData asserts its length.
+    Each font must also read the same as with fontTools, building or failing to on both, and
+    the program must fail to build only where it reads the short table when it builds."""
+    builds = {"head cut by 8": False, "hmtx cut by 8": True, "empty post at the end": True}
+    problems = []
+    for name, data in short_table_fonts():
+        reader = TTFont(io.BytesIO(data), lazy=True).reader
+        sfnt = SfntFont(data)
+        for tag in sorted(sfnt.entries):
+            theirs = outcome(partial(reader.__getitem__, tag))
+            ours = outcome(partial(sfnt.table_data, tag))
+            if not same(theirs, ours):
+                problems.append(f"{name}: '{tag}' data {theirs} vs {ours}")
+        problems.extend(f"{name}: {problem}" for problem in check_truetype(data))
+        built = not failed(outcome(partial(TrueTypeFontProgram, data)))
+        if builds.get(name, built) != built:
+            problems.append(f"{name}: the program {'built' if built else 'failed'}")
+    return problems
+
+
 def check_program_contours(data: bytes) -> list[str]:
     """What the TrueType program returns, compiled kernel first, against fontTools."""
     font = TTFont(io.BytesIO(data), lazy=True)
@@ -667,6 +742,7 @@ def main() -> int:
     record("variable CFF2", "built", check_opentype(variable_cff2()))
     cubic = cubic_glyf()
     record("cubic glyf", "built", check_truetype(cubic) + check_program_contours(cubic))
+    record("built with a short table", "built", check_short_tables())
     print("; ".join(f"{count} {kind}" for kind, count in results.items()), end="")
     print(f"; {built['not built']} CFF programs fontTools could not wrap" if built else "")
     print(
