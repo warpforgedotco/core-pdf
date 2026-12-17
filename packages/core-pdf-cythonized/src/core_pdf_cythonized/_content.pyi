@@ -3,6 +3,8 @@
 from collections.abc import Callable, Set
 from typing import Any
 
+NATIVE_OPERANDS: bool
+
 class NativeOperators:
     def __init__(
         self,

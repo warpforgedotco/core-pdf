@@ -412,6 +412,12 @@ jobs:
         if: matrix.shard == 'core' && !cancelled()
         run: uv run --locked --all-packages --group test --with "fonttools==4.63.0" python scripts/check_font_programs.py
 
+      - name: Content dispatch, native against handled
+        # Reads the benchmarks' files, one of them unstructured's, so it runs once every
+        # checkout is here.
+        if: matrix.shard == 'core' && !cancelled()
+        run: uv run --locked --all-packages --group test python scripts/check_dispatch_events.py
+
       - name: PdfWriter output, and bytes and reads against the real pypdf
         if: matrix.shard == 'pypdf output'
         run: |
