@@ -78,6 +78,15 @@ lazy from core_pdf_cythonized._outline import (
     outline_simple,
 )
 lazy from core_pdf_cythonized._paths import fill_edge_rows, flatten_path_commands, path_bounds
+lazy from core_pdf_cythonized._plumber_tables import (
+    plumber_cell_groups,
+    plumber_cell_tables,
+    plumber_dedupe_chars,
+    plumber_intersections,
+    plumber_merge_edges,
+    plumber_table_cells,
+    plumber_word_edges,
+)
 lazy from core_pdf_cythonized._pypdf_text import PypdfGlyphs, PypdfTextWalker
 lazy from core_pdf_cythonized._rect import fill_rect_coverage
 lazy from core_pdf_cythonized._sample_blit import (
@@ -132,8 +141,15 @@ __all__ = (
     "pdfminer_text_boxes",
     "place_glyphs",
     "plumber_cell_chars",
+    "plumber_cell_groups",
+    "plumber_cell_tables",
     "plumber_char_dicts",
     "plumber_clusters",
+    "plumber_dedupe_chars",
+    "plumber_intersections",
+    "plumber_merge_edges",
+    "plumber_table_cells",
+    "plumber_word_edges",
     "plumber_words",
     "run_matrices",
     "PypdfGlyphs",

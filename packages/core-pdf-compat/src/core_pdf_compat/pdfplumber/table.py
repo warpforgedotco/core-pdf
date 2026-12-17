@@ -12,9 +12,16 @@ from typing import Any
 
 lazy import numpy
 
-lazy from core_pdf_cythonized import plumber_cell_chars
+lazy from core_pdf_cythonized import (
+    plumber_cell_chars,
+    plumber_cell_groups,
+    plumber_cell_tables,
+    plumber_intersections,
+    plumber_table_cells,
+    plumber_word_edges,
+)
 
-from . import BBox, ObjectDict, Page, merge_edges, utils
+from . import BBox, ObjectDict, Page, merge_edges, obj_to_bbox, utils
 
 DEFAULT_SNAP_TOLERANCE = 3
 DEFAULT_JOIN_TOLERANCE = 3
@@ -51,6 +58,29 @@ def join_edge_group(
     return joined
 
 
+# The helpers words_to_edges_h and words_to_edges_v call, as defined.
+_WORD_HELPERS = tuple(
+    (name, getattr(utils, name))
+    for name in (
+        "cluster_objects",
+        "objects_to_bbox",
+        "objects_to_rect",
+        "bbox_to_rect",
+        "get_bbox_overlap",
+        "obj_to_bbox",
+        "merge_bboxes",
+    )
+)
+
+
+def _word_helpers_defined() -> bool:
+    """Whether utils' helpers are those defined, so that plumber_word_edges, which finds the
+    edges as words_to_edges_h and words_to_edges_v do with them, applies. It declines (None)
+    words that are not dicts, coordinates and thresholds that are not floats other than NaN
+    or ints within 2**52, and NaN centers."""
+    return all(getattr(utils, name) is helper for name, helper in _WORD_HELPERS)
+
+
 def words_to_edges_h(
     words: list[ObjectDict], word_threshold: int = DEFAULT_MIN_WORDS_HORIZONTAL
 ) -> list[ObjectDict]:
@@ -58,6 +88,10 @@ def words_to_edges_h(
     Find (imaginary) horizontal lines that connect the tops
     of at least `word_threshold` words.
     """
+    if type(words) is list and _word_helpers_defined():
+        found = plumber_word_edges(words, word_threshold, False)
+        if found is not None:
+            return found
     by_top = utils.cluster_objects(words, itemgetter("top"), 1)
     large_clusters = filter(lambda x: len(x) >= word_threshold, by_top)
     rects = list(map(utils.objects_to_rect, large_clusters))
@@ -101,6 +135,10 @@ def words_to_edges_v(
     Find (imaginary) vertical lines that connect the left, right, or
     center of at least `word_threshold` words.
     """
+    if type(words) is list and _word_helpers_defined():
+        found = plumber_word_edges(words, word_threshold, True)
+        if found is not None:
+            return found
     # Find words that share the same left, right, or centerpoints
     by_x0 = utils.cluster_objects(words, itemgetter("x0"), 1)
     by_x1 = utils.cluster_objects(words, itemgetter("x1"), 1)
@@ -171,6 +209,12 @@ def edges_to_intersections(
     Given a list of edges, return the points at which they intersect
     within `tolerance` pixels.
     """
+    # The kernel finds them as below; it declines (None) edges that are not dicts, and
+    # coordinates or tolerances that are not floats other than NaN or ints within 2**52.
+    if type(edges) is list:
+        found = plumber_intersections(edges, x_tolerance, y_tolerance)
+        if found is not None:
+            return found
     intersections: dict[tuple[float, float], dict[str, list[Any]]] = {}
     v_edges, h_edges = [list(filter(lambda x: x["orientation"] == o, edges)) for o in ("v", "h")]
     if not v_edges:
@@ -244,6 +288,15 @@ def intersections_to_cells(
     to the edges that touch the intersection.
     """
 
+    # The kernel finds the cells as below, comparing the edges' bboxes as obj_to_bbox makes
+    # them, so only while utils' is the one defined; it declines (None) intersections not as
+    # edges_to_intersections makes them, and coordinates that are not floats other than NaN
+    # or ints within 2**52.
+    if utils.obj_to_bbox is obj_to_bbox:
+        found = plumber_table_cells(intersections)
+        if found is not None:
+            return found
+
     v_boxes = _EdgeBoxes(intersections, "v")
     h_boxes = _EdgeBoxes(intersections, "h")
 
@@ -303,6 +356,12 @@ def cells_to_tables(cells: list[BBox]) -> list[list[BBox]]:
     ) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]]:
         x0, top, x1, bottom = bbox
         return ((x0, top), (x0, bottom), (x1, top), (x1, bottom))
+
+    # The kernel groups the cells as below; it declines (None) cells that are not tuples of
+    # four floats other than NaN or ints within 2**52.
+    found = plumber_cell_tables(cells)
+    if found is not None:
+        return found
 
     cells = list(cells)
     corners = list(map(bbox_to_corners, cells))
@@ -396,6 +455,12 @@ class Table:
     def _get_rows_or_cols(self, kind: type[CellGroup]) -> list[CellGroup]:
         axis = 0 if kind is Row else 1
         antiaxis = int(not axis)
+
+        # The kernel groups the cells as below; it declines (None) cells that are not tuples
+        # of four whose first two are floats other than NaN or ints within 2**52.
+        groups = plumber_cell_groups(self.cells, axis)
+        if groups is not None:
+            return [kind(cells) for cells in groups]
 
         # Sort first by top/x0, then by x0/top
         _sorted = sorted(self.cells, key=itemgetter(antiaxis, axis))

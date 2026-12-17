@@ -27,6 +27,7 @@ from core_pdf.impl.fonts.helpers import LIGATURE_TEXT_OVERRIDES
 from core_pdf.impl.graphics.stream_decoding import PNG_SIGNATURE, png_chunk
 lazy from core_pdf.impl.output.media import ImageRecord
 lazy from core_pdf.impl.render.model import RenderOptions
+lazy from core_pdf_cythonized import plumber_merge_edges
 
 from .._shared import BBox, ClosingMixin, PdfInput
 from ..pdfminer._parsing import pdfminer_open_error
@@ -1814,6 +1815,22 @@ def merge_edges(
     join_x_tolerance: float = 3,
     join_y_tolerance: float = 3,
 ) -> list[ObjectDict]:
+    # The kernel merges them as below, while the helpers below are the ones defined here; it
+    # declines (None) edges that are not dicts with an orientation of "h" or "v", coordinates
+    # or tolerances that are not floats other than NaN or ints within 2**52, and snapped
+    # coordinates that are NaN.
+    if (
+        type(edges) is list
+        and snap_objects is _snap_objects
+        and move_object is _move_object
+        and resize_object is _resize_object
+        and cluster_objects is _cluster_objects
+    ):
+        merged = plumber_merge_edges(
+            edges, snap_x_tolerance, snap_y_tolerance, join_x_tolerance, join_y_tolerance
+        )
+        if merged is not None:
+            return merged
     values = list(edges)
     if any(edge["orientation"] not in {"h", "v"} for edge in values):
         raise ValueError("orientation must be 'h' or 'v'")
@@ -1853,6 +1870,13 @@ def snap_objects(objects: Iterable[ObjectDict], attr: str, tolerance: float) -> 
         target = sum(item[attr] for item in cluster) / len(cluster)
         result.extend(move_object(item, axis, target - item[attr]) for item in cluster)
     return result
+
+
+# merge_edges' helpers as defined: its kernel runs only while they are these.
+_snap_objects = snap_objects
+_move_object = move_object
+_resize_object = resize_object
+_cluster_objects = cluster_objects
 
 
 def decode_psl_list(values: Iterable[Any]) -> list[Any]:
