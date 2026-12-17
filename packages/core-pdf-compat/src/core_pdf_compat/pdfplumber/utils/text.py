@@ -11,10 +11,13 @@ from operator import itemgetter
 from re import Match, Pattern
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
-lazy from core_pdf_cythonized import plumber_words
+lazy from core_pdf_cythonized import plumber_dedupe_chars, plumber_words
 
 from .. import merge_bboxes, obj_to_bbox, to_list
 from .clustering import cluster_objects
+
+# cluster_objects as defined: dedupe_chars' kernel clusters as it does.
+_cluster_objects = cluster_objects
 
 T_num = Union[int, float]
 T_bbox = Tuple[T_num, T_num, T_num, T_num]
@@ -929,8 +932,18 @@ def dedupe_chars(
     (within `tolerance`) as other characters in the set. Use extra_args to
     be more restrictive with the properties shared by the matching chars.
     """
-    key = itemgetter(*("upright", "text"), *(extra_attrs or ()))
+    names = (*("upright", "text"), *(extra_attrs or ()))
+    key = itemgetter(*names)
     pos_key = itemgetter("doctop", "x0")
+
+    # The kernel dedupes a list as below, while cluster_objects is clustering's; it declines
+    # (None) chars that are not dicts, values of a name that are not all strs or all
+    # numbers, and doctops, x0s and tolerances that are not floats other than NaN or ints
+    # within 2**52.
+    if type(chars) is list and cluster_objects is _cluster_objects:
+        found = plumber_dedupe_chars(chars, tolerance, names)
+        if found is not None:
+            return found
 
     def yield_unique_chars(chars: T_obj_list) -> Generator[T_obj, None, None]:
         sorted_chars = sorted(chars, key=key)

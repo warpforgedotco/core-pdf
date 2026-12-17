@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+from typing import Any
+
+def plumber_intersections(
+    edges: object, x_tolerance: object, y_tolerance: object
+) -> dict[tuple[Any, Any], dict[str, list[Any]]] | None: ...
+def plumber_table_cells(intersections: object) -> list[tuple[Any, Any, Any, Any]] | None: ...
+def plumber_cell_tables(cells: object) -> list[list[Any]] | None: ...
+def plumber_merge_edges(
+    edges: object,
+    snap_x_tolerance: object,
+    snap_y_tolerance: object,
+    join_x_tolerance: object,
+    join_y_tolerance: object,
+) -> list[dict[str, Any]] | None: ...
+def plumber_word_edges(
+    words: object, word_threshold: object, vertical: bool
+) -> list[dict[str, Any]] | None: ...
+def plumber_cell_groups(cells: object, axis: int) -> list[list[Any]] | None: ...
+def plumber_dedupe_chars(
+    chars: object, tolerance: object, names: object
+) -> list[dict[str, Any]] | None: ...
