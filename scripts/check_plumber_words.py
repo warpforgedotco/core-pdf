@@ -59,6 +59,10 @@ from core_pdf_compat.pdfplumber.utils import clustering, text
 CORPUS = ("tests/upstream/pdfplumber/tests/pdfs/*.pdf", "tests/upstream/pdfminer.six/samples/*.pdf")
 PAGES = 2
 MADE_UP_SETS = 400
+# The regression cases open these by name: glob's order follows the file system, and the corpus
+# holds an empty, a password-protected and a pageless file.
+REGRESSION_PDF = "tests/upstream/pdfplumber/tests/pdfs/150109DSP-Milw-505-90D.pdf"
+OTHER_REGRESSION_PDF = "tests/upstream/pdfplumber/tests/pdfs/2023-06-20-PV.pdf"
 
 DIRECTIONS = ("ttb", "btt", "ltr", "rtl")
 DIRECTION_PAIRS = [
@@ -350,7 +354,7 @@ def infinite_keys() -> list[str]:
 def regressions() -> list[str]:
     """Cases from review of the kernels, each against what pdfplumber 0.11.11 and main do."""
     failures = []
-    with pdfplumber.open(glob.glob(CORPUS[0])[0]) as pdf:
+    with pdfplumber.open(REGRESSION_PDF) as pdf:
         page = pdf.pages[0]
         # A subclass's get_textmap gives extract_text's text.
         original = type(page)
@@ -369,7 +373,7 @@ def regressions() -> list[str]:
             failures.append("extract_text bypasses a get_textmap set on the page")
         del page.get_textmap
         # And another page's own get_textmap set on this one gives that page's text.
-        with pdfplumber.open(sorted(glob.glob(CORPUS[0]))[1]) as other_pdf:
+        with pdfplumber.open(OTHER_REGRESSION_PDF) as other_pdf:
             other = other_pdf.pages[0]
             page.get_textmap = other.get_textmap
             if page.extract_text() != other.extract_text():
