@@ -11,6 +11,8 @@ from operator import itemgetter
 from re import Match, Pattern
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
+lazy from core_pdf_cythonized import plumber_words
+
 from .. import merge_bboxes, obj_to_bbox, to_list
 from .clustering import cluster_objects
 
@@ -34,6 +36,14 @@ DEFAULT_X_DENSITY = 7.25
 DEFAULT_Y_DENSITY = 13
 DEFAULT_LINE_DIR: T_dir = "ttb"
 DEFAULT_CHAR_DIR: T_dir = "ltr"
+
+# What plumber_words returns: words, words with their "chars", (word, chars) tuples, or
+# extract_text's text without layout.
+_WORDS = 0
+_WORDS_WITH_CHARS = 1
+_WORD_TUPLES = 2
+_WORDS_TEXT = 3
+_WORDS_LAYOUT = 4
 
 LIGATURES = {"ﬀ": "ff", "ﬃ": "ffi", "ﬄ": "ffl", "ﬁ": "fi", "ﬂ": "fl", "ﬆ": "st", "ﬅ": "st"}
 
@@ -635,10 +645,65 @@ class WordExtractor:
                 for word_chars in self.iter_chars_to_words(line_chars, direction):
                     yield (self.merge_chars(word_chars), word_chars)
 
+    def compiled(
+        self,
+        chars: T_obj_iter,
+        mode: int,
+        line_dir_render: Any = None,
+        layout: Optional[Tuple[Any, ...]] = None,
+    ) -> Any:
+        """iter_extract_tuples' words from the plumber_words kernel, which runs the same
+        loops on the same doubles and in the same order; None where it does not apply.
+
+        The kernel is not used for a subclass, which may override a step, nor for
+        extra_attrs, use_text_flow, tolerance ratios or the deprecated vertical_ttb and
+        horizontal_ltr; it declines chars that are not dicts of floats it can read exactly.
+        """
+        if (
+            type(self) is not WordExtractor
+            or type(chars) is not list
+            or self.extra_attrs
+            or self.use_text_flow
+            or self.x_tolerance_ratio is not None
+            or self.y_tolerance_ratio is not None
+            or self.vertical_ttb is not True
+            or self.horizontal_ltr is not True
+            or type(self.keep_blank_chars) is not bool
+            or type(self.split_at_punctuation) is not str
+            or type(self.expansions) is not dict
+        ):
+            return None
+        return plumber_words(
+            chars,
+            self.x_tolerance,
+            self.y_tolerance,
+            self.keep_blank_chars,
+            self.split_at_punctuation,
+            self.expansions,
+            self.line_dir,
+            self.char_dir,
+            self.line_dir_rotated,
+            self.char_dir_rotated,
+            mode,
+            line_dir_render,
+            layout,
+        )
+
+    def compiled_text(self, chars: T_obj_list) -> Optional[str]:
+        """extract_text's text of chars from this extractor's words, rendered top-to-bottom
+        and left-to-right, from the kernel; None where it does not apply."""
+        return self.compiled(chars, _WORDS_TEXT, "ttb")
+
     def extract_wordmap(self, chars: T_obj_iter) -> WordMap:
+        found = self.compiled(chars, _WORD_TUPLES)
+        if found is not None:
+            return WordMap(found)
         return WordMap(list(self.iter_extract_tuples(chars)))
 
     def extract_words(self, chars: T_obj_list, return_chars: bool = False) -> T_obj_list:
+        found = self.compiled(chars, _WORDS_WITH_CHARS if return_chars else _WORDS)
+        if found is not None:
+            return found
         if return_chars:
             return [
                 {**word, "chars": word_chars}
@@ -665,6 +730,95 @@ def chars_to_textmap(chars: T_obj_list, **kwargs: Any) -> TextMap:
     return wordmap.to_textmap(**{k: kwargs[k] for k in TEXTMAP_KWARGS if k in kwargs})
 
 
+def _textmap_layout(
+    layout: Any = False,
+    layout_width: T_num = 0,
+    layout_height: T_num = 0,
+    layout_width_chars: int = 0,
+    layout_height_chars: int = 0,
+    layout_bbox: T_bbox = (0, 0, 0, 0),
+    x_density: T_num = DEFAULT_X_DENSITY,
+    y_density: T_num = DEFAULT_Y_DENSITY,
+    x_shift: T_num = 0,
+    y_shift: T_num = 0,
+    y_tolerance: T_num = DEFAULT_Y_TOLERANCE,
+    line_dir: T_dir = DEFAULT_LINE_DIR,
+    char_dir: T_dir = DEFAULT_CHAR_DIR,
+    line_dir_rotated: Optional[T_dir] = None,
+    char_dir_rotated: Optional[T_dir] = None,
+    char_dir_render: Optional[T_dir] = None,
+    line_dir_render: Optional[T_dir] = None,
+    use_text_flow: bool = False,
+    presorted: bool = False,
+    expand_ligatures: bool = True,
+) -> Optional[Tuple[Any, ...]]:
+    """WordMap.to_textmap's arguments, with its defaults, as plumber_words' layout tuple:
+    None for what the kernel leaves to to_textmap (text flow, words to sort, rendering other
+    than top-to-bottom and left-to-right, a layout flag that is not a bool, int or None, a
+    width or height to_textmap raises for)."""
+    # to_textmap takes the rotated directions and does not read them either.
+    del line_dir_rotated, char_dir_rotated
+    if use_text_flow or not presorted:
+        return None
+    if (line_dir_render or line_dir) != "ttb" or (char_dir_render or char_dir) != "ltr":
+        return None
+    if layout is not None and type(layout) not in (bool, int):
+        return None
+    layout = bool(layout)
+    if layout:
+        try:
+            if layout_width_chars:
+                if layout_width:
+                    return None
+            else:
+                layout_width_chars = int(round(layout_width / x_density))
+            if layout_height_chars:
+                if layout_height:
+                    return None
+            else:
+                layout_height_chars = int(round(layout_height / y_density))
+        except ArithmeticError, TypeError, ValueError:
+            return None
+    else:
+        layout_width_chars = layout_height_chars = 0
+    return (
+        layout,
+        layout_width_chars,
+        layout_height_chars,
+        layout_bbox,
+        x_shift,
+        y_shift,
+        x_density,
+        y_density,
+        y_tolerance,
+        line_dir,
+        char_dir,
+        LIGATURES if expand_ligatures else {},
+    )
+
+
+def chars_to_text(chars: T_obj_list, **kwargs: Any) -> str:
+    """chars_to_textmap(chars, **kwargs).as_string. The plumber_words kernel makes the
+    text from the chars without the words' dicts or the TextMap's tuples, where it applies;
+    each step it takes raises as chars_to_textmap's would."""
+    if (
+        type(chars) is list
+        and chars
+        and kwargs.get("vertical_ttb", True) is True
+        and kwargs.get("horizontal_ltr", True) is True
+    ):
+        layout_bbox = kwargs.get("layout_bbox") or objects_to_bbox(chars)
+        extractor = WordExtractor(**{k: kwargs[k] for k in WORD_EXTRACTOR_KWARGS if k in kwargs})
+        textmap_kwargs: Dict[str, Any] = {k: kwargs[k] for k in TEXTMAP_KWARGS if k in kwargs}
+        textmap_kwargs.update({"presorted": True, "layout_bbox": layout_bbox})
+        layout = _textmap_layout(**textmap_kwargs)
+        if layout is not None:
+            text = extractor.compiled(chars, _WORDS_LAYOUT, None, layout)
+            if text is not None:
+                return text
+    return chars_to_textmap(chars, **kwargs).as_string
+
+
 def extract_text(
     chars: T_obj_list,
     line_dir_render: Optional[T_dir] = None,
@@ -681,12 +835,24 @@ def extract_text(
             "line_dir_render": line_dir_render,
             "char_dir_render": char_dir_render,
         }
-        return chars_to_textmap(chars, **textmap_kwargs).as_string
+        return chars_to_text(chars, **textmap_kwargs)
     extractor = WordExtractor(**{k: kwargs[k] for k in WORD_EXTRACTOR_KWARGS if k in kwargs})
-    words = extractor.extract_words(chars)
-
     line_dir_render = line_dir_render or extractor.line_dir
     char_dir_render = char_dir_render or extractor.char_dir
+
+    # The kernel clusters the words into lines and joins them as below, and the text is
+    # rendered as TextMap renders it: unchanged for top-to-bottom, left-to-right lines.
+    text = extractor.compiled(chars, _WORDS_TEXT, line_dir_render)
+    if text is not None:
+        if line_dir_render == "ttb" and char_dir_render == "ltr":
+            return text
+        return TextMap(
+            [(char, None) for char in text],
+            line_dir_render=line_dir_render,
+            char_dir_render=char_dir_render,
+        ).as_string
+
+    words = extractor.extract_words(chars)
 
     line_cluster_key = get_line_cluster_key(extractor.line_dir)
 
@@ -705,6 +871,32 @@ def extract_text(
         line_dir_render=line_dir_render,
         char_dir_render=char_dir_render,
     ).as_string
+
+
+def compiled_text_extractor(kwargs: Dict[str, Any]) -> Optional[WordExtractor]:
+    """The WordExtractor extract_text(chars, **kwargs) would make, for a caller that
+    extracts the text of many lists of chars with one, through compiled_text.
+
+    None when extract_text would not return that text as it is (layout, rendering other
+    than top-to-bottom and left-to-right), for the deprecated vertical_ttb and
+    horizontal_ltr, which warn for each extractor made, and when the extractor cannot be
+    made: extract_text then makes its own for each list, and raises where it would.
+    """
+    if (
+        kwargs.get("layout")
+        or kwargs.get("vertical_ttb", True) is not True
+        or kwargs.get("horizontal_ltr", True) is not True
+    ):
+        return None
+    try:
+        extractor = WordExtractor(**{k: kwargs[k] for k in WORD_EXTRACTOR_KWARGS if k in kwargs})
+    except ValueError:
+        return None
+    if (kwargs.get("line_dir_render") or extractor.line_dir) != "ttb" or (
+        kwargs.get("char_dir_render") or extractor.char_dir
+    ) != "ltr":
+        return None
+    return extractor
 
 
 def collate_line(line_chars: T_obj_list, tolerance: T_num = DEFAULT_X_TOLERANCE) -> str:

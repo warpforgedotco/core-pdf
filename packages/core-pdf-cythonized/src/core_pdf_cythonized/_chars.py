@@ -9,10 +9,12 @@ from cython.cimports.core_pdf_cythonized._glyphs import (
     PyMemberDescrObject,
 )
 from cython.cimports.core_pdf_cythonized._pymath import py_max, py_min
+from cython.cimports.cpython.dict import PyDict_GetItemWithError
 from cython.cimports.cpython.object import PyObject
 from cython.cimports.cpython.ref import Py_INCREF, Py_XDECREF
-from cython.cimports.libc.math import fabs, isfinite
-from cython.cimports.libc.stdlib import calloc, free, malloc
+from cython.cimports.libc.math import fabs, isfinite, isnan
+from cython.cimports.libc.math import round as c_round
+from cython.cimports.libc.stdlib import calloc, free, malloc, qsort
 from cython.cimports.libc.string import memcpy
 
 DECLINE = cython.declare(object, object())
@@ -2500,3 +2502,1189 @@ def pdfminer_text_boxes(
         free(cell_starts)
         free(cell_items)
         free(filled)
+
+
+# pdfplumber's text directions, as WordExtractor names them.
+DIRECTION_TTB = cython.declare(cython.int, 0)
+DIRECTION_BTT = cython.declare(cython.int, 1)
+DIRECTION_LTR = cython.declare(cython.int, 2)
+DIRECTION_RTL = cython.declare(cython.int, 3)
+# What plumber_words returns: the words, the words each with its "chars", (word, chars)
+# tuples, or extract_text's text.
+WORDS_ONLY = cython.declare(cython.int, 0)
+WORDS_WITH_CHARS = cython.declare(cython.int, 1)
+WORD_TUPLES = cython.declare(cython.int, 2)
+WORDS_TEXT = cython.declare(cython.int, 3)
+WORDS_LAYOUT = cython.declare(cython.int, 4)
+# The most newlines or spaces a TextMap step may add, and the widest layout, the layout
+# kernel takes on; past it, Python's arithmetic on its ints is left to Python.
+LAYOUT_LIMIT = cython.declare(cython.double, 16777216.0)
+# Past this many entries, ordered sorts go to qsort rather than insertion.
+ORDERED_SMALL = cython.declare(cython.Py_ssize_t, 16)
+
+# One char of plumber_words: its numbers, and the objects its dict holds (borrowed: the
+# kernel runs no Python code that could change the dicts).
+PlumberChar = cython.struct(
+    x0=cython.double,
+    top=cython.double,
+    x1=cython.double,
+    bottom=cython.double,
+    doctop=cython.double,
+    height=cython.double,
+    upright=cython.longlong,
+    x0_object=cython.pointer[PyObject],
+    top_object=cython.pointer[PyObject],
+    x1_object=cython.pointer[PyObject],
+    bottom_object=cython.pointer[PyObject],
+    text=cython.pointer[PyObject],
+    upright_object=cython.pointer[PyObject],
+)
+# An item ordered by group, then a, then b, then index: with no NaN, the order Python's
+# stable sort gives items keyed (group, a, b) in index order.
+Ordered = cython.struct(
+    group=cython.Py_ssize_t, a=cython.double, b=cython.double, index=cython.Py_ssize_t
+)
+
+
+@cython.cfunc
+@cython.nogil
+@cython.exceptval(check=False)
+def _compare_ordered(
+    left: cython.pointer[cython.const[cython.void]],
+    right: cython.pointer[cython.const[cython.void]],
+) -> cython.int:
+    p: cython.pointer[cython.const[Ordered]] = cython.cast(
+        cython.pointer[cython.const[Ordered]], left
+    )
+    q: cython.pointer[cython.const[Ordered]] = cython.cast(
+        cython.pointer[cython.const[Ordered]], right
+    )
+    if p.group != q.group:
+        return -1 if p.group < q.group else 1
+    if p.a != q.a:
+        return -1 if p.a < q.a else 1
+    if p.b != q.b:
+        return -1 if p.b < q.b else 1
+    return (p.index > q.index) - (p.index < q.index)
+
+
+@cython.cfunc
+@cython.inline
+@cython.exceptval(check=False)
+def _ordered_before(p: cython.pointer[Ordered], q: cython.pointer[Ordered]) -> cython.bint:
+    if p.group != q.group:
+        return p.group < q.group
+    if p.a != q.a:
+        return p.a < q.a
+    if p.b != q.b:
+        return p.b < q.b
+    return p.index < q.index
+
+
+@cython.cfunc
+@cython.exceptval(check=False)
+def sort_ordered(items: cython.pointer[Ordered], count: cython.Py_ssize_t) -> cython.void:
+    # A total order, so qsort's result is the one order; insertion for a few items.
+    position: cython.Py_ssize_t
+    k: cython.Py_ssize_t
+    held: Ordered
+    if count > ORDERED_SMALL:
+        qsort(items, count, cython.sizeof(Ordered), _compare_ordered)
+        return
+    for position in range(1, count):
+        held = items[position]
+        k = position
+        while k > 0 and _ordered_before(cython.address(held), cython.address(items[k - 1])):
+            items[k] = items[k - 1]
+            k -= 1
+        items[k] = held
+
+
+@cython.cfunc
+@cython.exceptval(check=False)
+def cluster_groups(
+    items: cython.pointer[Ordered],
+    count: cython.Py_ssize_t,
+    tolerance: cython.double,
+    group_of: cython.p_Py_ssize_t,
+) -> cython.void:
+    """pdfplumber's make_cluster_dict, for items sorted by (a, index): group_of[index] is
+    the number of the cluster of the item's value. cluster_list walks the distinct values
+    in order, and a value joins the cluster before it when value <= last + tolerance, last
+    being the distinct value before it; a tolerance of 0 makes each value its own cluster.
+    Equal values are one value, as in the set it is given: 0.0 and -0.0 too, and either
+    gives the same last + tolerance, as a tolerance of 0 adds nothing."""
+    position: cython.Py_ssize_t
+    group: cython.Py_ssize_t = 0
+    value: cython.double
+    last: cython.double = 0.0
+    for position in range(count):
+        value = items[position].a
+        if position > 0 and value != last:
+            if tolerance == 0.0 or not (value <= last + tolerance):
+                group += 1
+            last = value
+        elif position == 0:
+            last = value
+        group_of[items[position].index] = group
+
+
+@cython.cfunc
+@cython.inline
+def direction_code(value: object) -> cython.int:
+    # A direction's number, or -1 for anything but one of the four names.
+    if type(value) is not str:
+        return -1
+    if value == "ttb":
+        return DIRECTION_TTB
+    if value == "btt":
+        return DIRECTION_BTT
+    if value == "ltr":
+        return DIRECTION_LTR
+    if value == "rtl":
+        return DIRECTION_RTL
+    return -1
+
+
+@cython.cfunc
+@cython.inline
+def exact_tolerance(value: object, out: cython.p_double) -> cython.bint:
+    # A float, or an int a double holds exactly: Python adds and compares such an int as
+    # that double. bool, a subclass, and every other type are left to Python.
+    if type(value) is int:
+        if -(2**53) <= value <= 2**53:
+            out[0] = cython.cast(cython.double, value)
+            return True
+        return False
+    return exact_float(value, out)
+
+
+@cython.cfunc
+@cython.inline
+def dict_float(
+    record: dict, key: str, out: cython.p_double, held: cython.pointer[cython.pointer[PyObject]]
+) -> cython.bint:
+    # record[key] when it is a float that is not NaN, and the object itself in held.
+    found: cython.pointer[PyObject] = PyDict_GetItemWithError(record, key)
+    if found is cython.NULL or type(cython.cast(object, found)) is not float:
+        return False
+    out[0] = cython.cast(cython.double, cython.cast(object, found))
+    if isnan(out[0]):
+        return False
+    if held is not cython.NULL:
+        held[0] = found
+    return True
+
+
+@cython.cfunc
+def text_is_space(text: str) -> cython.bint:
+    # str.isspace(): not empty, and every character whitespace.
+    character: cython.Py_UCS4
+    if len(text) == 0:
+        return False
+    for character in text:
+        if not character.isspace():
+            return False
+    return True
+
+
+@cython.cfunc
+@cython.inline
+def line_key(row: cython.pointer[PlumberChar], direction: cython.int) -> cython.double:
+    # get_line_cluster_key: top, -bottom, x0 or -x1.
+    if direction == DIRECTION_TTB:
+        return row.top
+    if direction == DIRECTION_BTT:
+        return -row.bottom
+    if direction == DIRECTION_LTR:
+        return row.x0
+    return -row.x1
+
+
+@cython.cfunc
+@cython.exceptval(check=False)
+def begins_new_word(
+    prev: cython.pointer[PlumberChar],
+    curr: cython.pointer[PlumberChar],
+    direction: cython.int,
+    x_tolerance: cython.double,
+    y_tolerance: cython.double,
+) -> cython.bint:
+    # WordExtractor.char_begins_new_word, on the same doubles.
+    x: cython.double
+    y: cython.double
+    ax: cython.double
+    bx: cython.double
+    cx: cython.double
+    ay: cython.double
+    cy: cython.double
+    if direction == DIRECTION_LTR or direction == DIRECTION_RTL:
+        x = x_tolerance
+        y = y_tolerance
+        ay = prev.top
+        cy = curr.top
+        if direction == DIRECTION_LTR:
+            ax = prev.x0
+            bx = prev.x1
+            cx = curr.x0
+        else:
+            ax = -prev.x1
+            bx = -prev.x0
+            cx = -curr.x1
+    else:
+        x = y_tolerance
+        y = x_tolerance
+        ay = prev.x0
+        cy = curr.x0
+        if direction == DIRECTION_TTB:
+            ax = prev.top
+            bx = prev.bottom
+            cx = curr.top
+        else:
+            ax = -prev.bottom
+            bx = -prev.top
+            cx = -curr.bottom
+    return cx < ax or cx > bx + x or fabs(cy - ay) > y
+
+
+@cython.cfunc
+@cython.inline
+def expanded_text(expansions: dict, text: cython.pointer[PyObject]) -> object:
+    # expansions.get(c["text"], c["text"] or ""), for a str text: "" when it is empty.
+    found: cython.pointer[PyObject] = PyDict_GetItemWithError(expansions, cython.cast(object, text))
+    if found is not cython.NULL:
+        return cython.cast(object, found)
+    return cython.cast(object, text)
+
+
+def plumber_words(
+    chars: list,
+    x_tolerance,
+    y_tolerance,
+    keep_blank_chars: cython.bint,
+    split_at_punctuation: str,
+    expansions: dict,
+    line_dir,
+    char_dir,
+    line_dir_rotated,
+    char_dir_rotated,
+    mode: cython.int,
+    line_dir_render=None,
+    layout=None,
+):
+    """pdfplumber's WordExtractor.iter_extract_tuples with no extra_attrs, use_text_flow or
+    tolerance ratios: the chars grouped by upright as itertools.groupby groups them, each
+    group's chars clustered into lines by make_cluster_dict's rule, each line's chars sorted
+    by the char direction's key, and split into words as iter_chars_to_words splits them.
+
+    mode WORDS_ONLY gives the words as merge_chars makes them; WORDS_WITH_CHARS each with
+    its chars under "chars" after the other keys, as extract_words(return_chars=True) does;
+    WORD_TUPLES the (word, chars) tuples; WORDS_TEXT extract_text's text without layout,
+    its words clustered into lines by the line direction's key and line_dir_render's
+    tolerance, joined by spaces and the lines by newlines, for the caller to render;
+    WORDS_LAYOUT the text of WordMap.to_textmap(presorted=True) of the words, rendered
+    top-to-bottom and left-to-right, layout holding (layout, layout_width_chars,
+    layout_height_chars, layout_bbox, x_shift, y_shift, x_density, y_density, y_tolerance,
+    line_dir, char_dir, expansions) as to_textmap reads them (see words_layout).
+
+    A word's x0, top, x1 and bottom are the chars' own floats, the first of equal values
+    as bbox_union keeps it; its doctop, height and width the same arithmetic, through a
+    FloatTable. Sorts are stable sorts with no NaN key: (key, index) orders.
+
+    None, to leave the chars to the Python loop, when a char is not a dict, its text not a
+    str, its upright not an int or bool, its x0, top, x1, bottom or doctop (and height,
+    for a btt char direction) not a float or a NaN, a line or char sort key derived from
+    them NaN (a btt key, -(top + height), for infinities of opposite signs), a tolerance
+    not a float or an int a double holds exactly, or a direction not one of the four
+    names.
+    """
+    count: cython.Py_ssize_t = len(chars)
+    xt = cython.declare(cython.double)
+    yt = cython.declare(cython.double)
+    if not exact_tolerance(x_tolerance, cython.address(xt)) or not exact_tolerance(
+        y_tolerance, cython.address(yt)
+    ):
+        return None
+    upright_line: cython.int = direction_code(line_dir)
+    upright_char: cython.int = direction_code(char_dir)
+    rotated_line: cython.int = direction_code(line_dir_rotated)
+    rotated_char: cython.int = direction_code(char_dir_rotated)
+    render_line: cython.int = DIRECTION_TTB
+    if upright_line < 0 or upright_char < 0 or rotated_line < 0 or rotated_char < 0:
+        return None
+    if mode == WORDS_TEXT:
+        render_line = direction_code(line_dir_render)
+        if render_line < 0:
+            return None
+    # to_textmap's numbers: x_origin, y_origin, x_shift, y_shift, x_density, y_density and
+    # y_tolerance; its flag, widths, directions and expansions.
+    textmap = cython.declare(cython.double[7])
+    textmap_layout: cython.bint = False
+    width_chars: cython.longlong = 0
+    height_chars: cython.longlong = 0
+    textmap_line: cython.int = DIRECTION_TTB
+    textmap_char: cython.int = DIRECTION_LTR
+    textmap_expansions: dict = None
+    if mode == WORDS_LAYOUT:
+        if not read_textmap(
+            layout,
+            textmap,
+            cython.address(textmap_layout),
+            cython.address(width_chars),
+            cython.address(height_chars),
+            cython.address(textmap_line),
+            cython.address(textmap_char),
+        ):
+            return None
+        textmap_expansions = layout[11]
+    if count == 0:
+        return "" if mode == WORDS_TEXT or mode == WORDS_LAYOUT else []
+    need_height: cython.bint = upright_char == DIRECTION_BTT or rotated_char == DIRECTION_BTT
+    rows: cython.pointer[PlumberChar] = cython.NULL
+    items: cython.pointer[Ordered] = cython.NULL
+    group_of: cython.p_Py_ssize_t = cython.NULL
+    # The chars in their final order, each word as [starts[w], ends[w]) of it, and whether
+    # its chars are upright.
+    placed: cython.p_Py_ssize_t = cython.NULL
+    starts: cython.p_Py_ssize_t = cython.NULL
+    ends: cython.p_Py_ssize_t = cython.NULL
+    directions: cython.p_int = cython.NULL
+    upright: cython.int
+    index: cython.Py_ssize_t
+    row: cython.pointer[PlumberChar]
+    # One block for every array, each a multiple of 8 bytes but the last: one allocation
+    # a call, as the table extraction calls this for every cell.
+    block: cython.p_char = cython.NULL
+    boxes: cython.p_double = cython.NULL
+    try:
+        block = cython.cast(
+            cython.p_char,
+            malloc(
+                count
+                * (
+                    cython.sizeof(PlumberChar)
+                    + cython.sizeof(Ordered)
+                    + 4 * cython.sizeof(cython.double)
+                    + 4 * cython.sizeof(cython.Py_ssize_t)
+                    + cython.sizeof(cython.int)
+                )
+            ),
+        )
+        if block is cython.NULL:
+            raise MemoryError
+        rows = cython.cast(cython.pointer[PlumberChar], block)
+        items = cython.cast(cython.pointer[Ordered], rows + count)
+        boxes = cython.cast(cython.p_double, items + count)
+        group_of = cython.cast(cython.p_Py_ssize_t, boxes + 4 * count)
+        placed = group_of + count
+        starts = placed + count
+        ends = starts + count
+        directions = cython.cast(cython.p_int, ends + count)
+        found: cython.pointer[PyObject]
+        for index in range(count):
+            record = chars[index]
+            if type(record) is not dict:
+                return None
+            row = cython.address(rows[index])
+            found = PyDict_GetItemWithError(record, "text")
+            if found is cython.NULL or type(cython.cast(object, found)) is not str:
+                return None
+            row.text = found
+            found = PyDict_GetItemWithError(record, "upright")
+            if found is cython.NULL:
+                return None
+            upright_value = cython.cast(object, found)
+            if type(upright_value) is bool:
+                row.upright = 1 if upright_value else 0
+            elif type(upright_value) is int and -(2**62) <= upright_value <= 2**62:
+                row.upright = upright_value
+            else:
+                return None
+            row.upright_object = found
+            if not (
+                dict_float(record, "x0", cython.address(row.x0), cython.address(row.x0_object))
+                and dict_float(
+                    record, "top", cython.address(row.top), cython.address(row.top_object)
+                )
+                and dict_float(record, "x1", cython.address(row.x1), cython.address(row.x1_object))
+                and dict_float(
+                    record, "bottom", cython.address(row.bottom), cython.address(row.bottom_object)
+                )
+                and dict_float(record, "doctop", cython.address(row.doctop), cython.NULL)
+            ):
+                return None
+            if need_height:
+                if not dict_float(record, "height", cython.address(row.height), cython.NULL):
+                    return None
+            else:
+                row.height = 0.0
+
+        word_count: cython.Py_ssize_t = 0
+        position: cython.Py_ssize_t = 0
+        start: cython.Py_ssize_t = 0
+        end: cython.Py_ssize_t
+        k: cython.Py_ssize_t
+        line_direction: cython.int
+        char_direction: cython.int
+        tolerance: cython.double
+        word_start: cython.Py_ssize_t
+        line_group: cython.Py_ssize_t
+        text_object: object
+        while start < count:
+            # groupby's group: the chars after the first with an equal upright.
+            end = start + 1
+            while end < count and rows[end].upright == rows[start].upright:
+                end += 1
+            upright = rows[start].upright != 0
+            if upright:
+                line_direction = upright_line
+                char_direction = upright_char
+            else:
+                line_direction = rotated_line
+                char_direction = rotated_char
+            tolerance = (
+                yt if line_direction == DIRECTION_TTB or line_direction == DIRECTION_BTT else xt
+            )
+            for k in range(end - start):
+                items[k].group = 0
+                items[k].a = line_key(cython.address(rows[start + k]), line_direction)
+                items[k].b = 0.0
+                items[k].index = start + k
+                # A key derived from infinite coordinates can be NaN, which the sorts do not
+                # order as Python's does: left to Python.
+                if isnan(items[k].a):
+                    return None
+            sort_ordered(items, end - start)
+            cluster_groups(items, end - start, tolerance, group_of)
+            # Each line's chars in the char direction's order: lines in cluster order, a
+            # line's chars by their sort key and then the order they came in.
+            for k in range(end - start):
+                row = cython.address(rows[start + k])
+                items[k].group = group_of[start + k]
+                if char_direction == DIRECTION_TTB:
+                    items[k].a = row.top
+                    items[k].b = row.bottom
+                elif char_direction == DIRECTION_BTT:
+                    items[k].a = -(row.top + row.height)
+                    items[k].b = -row.top
+                elif char_direction == DIRECTION_LTR:
+                    items[k].a = row.x0
+                    items[k].b = row.x0
+                else:
+                    items[k].a = -row.x1
+                    items[k].b = -row.x0
+                items[k].index = start + k
+                # -(top + height) is NaN for an infinite top and height of opposite signs.
+                if isnan(items[k].a) or isnan(items[k].b):
+                    return None
+            sort_ordered(items, end - start)
+            # iter_chars_to_words over each line.
+            word_start = -1
+            line_group = items[0].group
+            for k in range(end - start):
+                if items[k].group != line_group:
+                    if word_start >= 0:
+                        starts[word_count] = word_start
+                        ends[word_count] = position
+                        directions[word_count] = upright
+                        word_count += 1
+                    word_start = -1
+                    line_group = items[k].group
+                index = items[k].index
+                row = cython.address(rows[index])
+                text_object = cython.cast(object, row.text)
+                if not keep_blank_chars and text_is_space(text_object):
+                    if word_start >= 0:
+                        starts[word_count] = word_start
+                        ends[word_count] = position
+                        directions[word_count] = upright
+                        word_count += 1
+                    word_start = -1
+                    continue
+                placed[position] = index
+                if text_object in split_at_punctuation:
+                    if word_start >= 0:
+                        starts[word_count] = word_start
+                        ends[word_count] = position
+                        directions[word_count] = upright
+                        word_count += 1
+                    starts[word_count] = position
+                    ends[word_count] = position + 1
+                    directions[word_count] = upright
+                    word_count += 1
+                    word_start = -1
+                elif word_start >= 0 and begins_new_word(
+                    cython.address(rows[placed[position - 1]]), row, char_direction, xt, yt
+                ):
+                    starts[word_count] = word_start
+                    ends[word_count] = position
+                    directions[word_count] = upright
+                    word_count += 1
+                    word_start = position
+                elif word_start < 0:
+                    word_start = position
+                position += 1
+            if word_start >= 0:
+                starts[word_count] = word_start
+                ends[word_count] = position
+                directions[word_count] = upright
+                word_count += 1
+            start = end
+
+        if mode == WORDS_LAYOUT:
+            return words_layout(
+                rows,
+                placed,
+                starts,
+                ends,
+                word_count,
+                items,
+                group_of,
+                boxes,
+                textmap_expansions,
+                textmap,
+                textmap_layout,
+                width_chars,
+                height_chars,
+                textmap_line,
+                textmap_char,
+            )
+        if mode == WORDS_TEXT:
+            return words_text(
+                rows,
+                placed,
+                starts,
+                ends,
+                word_count,
+                items,
+                group_of,
+                expansions,
+                upright_line,
+                yt if render_line == DIRECTION_TTB or render_line == DIRECTION_BTT else xt,
+            )
+        return word_dicts(
+            chars,
+            rows,
+            placed,
+            starts,
+            ends,
+            directions,
+            word_count,
+            expansions,
+            char_dir,
+            char_dir_rotated,
+            mode,
+        )
+    finally:
+        free(block)
+
+
+@cython.cfunc
+def word_text(
+    rows: cython.pointer[PlumberChar],
+    placed: cython.p_Py_ssize_t,
+    start: cython.Py_ssize_t,
+    end: cython.Py_ssize_t,
+    expansions: dict,
+) -> object:
+    # merge_chars' text: the chars' texts, each expanded, joined.
+    if end - start == 1:
+        return expanded_text(expansions, rows[placed[start]].text)
+    parts: list = []
+    position: cython.Py_ssize_t
+    for position in range(start, end):
+        parts.append(expanded_text(expansions, rows[placed[position]].text))
+    return "".join(parts)
+
+
+@cython.cfunc
+def word_dicts(
+    chars: list,
+    rows: cython.pointer[PlumberChar],
+    placed: cython.p_Py_ssize_t,
+    starts: cython.p_Py_ssize_t,
+    ends: cython.p_Py_ssize_t,
+    directions: cython.p_int,
+    word_count: cython.Py_ssize_t,
+    expansions: dict,
+    char_dir: object,
+    char_dir_rotated: object,
+    mode: cython.int,
+) -> list:
+    # Each word as merge_chars makes it, its direction get_char_dir's name: char_dir for
+    # upright chars, char_dir_rotated for the others.
+    table: FloatTable = FloatTable()
+    result: list = []
+    word: cython.Py_ssize_t
+    position: cython.Py_ssize_t
+    first: cython.pointer[PlumberChar]
+    row: cython.pointer[PlumberChar]
+    x0: cython.pointer[PlumberChar]
+    top: cython.pointer[PlumberChar]
+    x1: cython.pointer[PlumberChar]
+    bottom: cython.pointer[PlumberChar]
+    for word in range(word_count):
+        first = cython.address(rows[placed[starts[word]]])
+        x0 = first
+        top = first
+        x1 = first
+        bottom = first
+        for position in range(starts[word] + 1, ends[word]):
+            row = cython.address(rows[placed[position]])
+            if row.x0 < x0.x0:
+                x0 = row
+            if row.top < top.top:
+                top = row
+            if row.x1 > x1.x1:
+                x1 = row
+            if row.bottom > bottom.bottom:
+                bottom = row
+        direction = char_dir if directions[word] else char_dir_rotated
+        record = {
+            "text": word_text(rows, placed, starts[word], ends[word], expansions),
+            "x0": cython.cast(object, x0.x0_object),
+            "x1": cython.cast(object, x1.x1_object),
+            "top": cython.cast(object, top.top_object),
+            "doctop": float_of(table, top.top + (first.doctop - first.top)),
+            "bottom": cython.cast(object, bottom.bottom_object),
+            "upright": cython.cast(object, first.upright_object),
+            "height": float_of(table, bottom.bottom - top.top),
+            "width": float_of(table, x1.x1 - x0.x0),
+            "direction": direction,
+        }
+        if mode == WORDS_ONLY:
+            result.append(record)
+            continue
+        members: list = [chars[placed[position]] for position in range(starts[word], ends[word])]
+        if mode == WORDS_WITH_CHARS:
+            record["chars"] = members
+            result.append(record)
+        else:
+            result.append((record, members))
+    return result
+
+
+@cython.cfunc
+def words_text(
+    rows: cython.pointer[PlumberChar],
+    placed: cython.p_Py_ssize_t,
+    starts: cython.p_Py_ssize_t,
+    ends: cython.p_Py_ssize_t,
+    word_count: cython.Py_ssize_t,
+    items: cython.pointer[Ordered],
+    group_of: cython.p_Py_ssize_t,
+    expansions: dict,
+    line_direction: cython.int,
+    tolerance: cython.double,
+) -> str:
+    """extract_text's text: the words clustered by the line direction's key on each word's
+    box (cluster_objects, stable in the words' order), joined."""
+    word: cython.Py_ssize_t
+    position: cython.Py_ssize_t
+    row: cython.pointer[PlumberChar]
+    first: cython.pointer[PlumberChar]
+    x0: cython.double
+    top: cython.double
+    x1: cython.double
+    bottom: cython.double
+    if word_count == 0:
+        return ""
+    for word in range(word_count):
+        first = cython.address(rows[placed[starts[word]]])
+        x0 = first.x0
+        top = first.top
+        x1 = first.x1
+        bottom = first.bottom
+        for position in range(starts[word] + 1, ends[word]):
+            row = cython.address(rows[placed[position]])
+            if row.x0 < x0:
+                x0 = row.x0
+            if row.top < top:
+                top = row.top
+            if row.x1 > x1:
+                x1 = row.x1
+            if row.bottom > bottom:
+                bottom = row.bottom
+        items[word].group = 0
+        if line_direction == DIRECTION_TTB:
+            items[word].a = top
+        elif line_direction == DIRECTION_BTT:
+            items[word].a = -bottom
+        elif line_direction == DIRECTION_LTR:
+            items[word].a = x0
+        else:
+            items[word].a = -x1
+        items[word].b = 0.0
+        items[word].index = word
+    sort_ordered(items, word_count)
+    cluster_groups(items, word_count, tolerance, group_of)
+    for word in range(word_count):
+        items[word].group = group_of[word]
+        items[word].a = 0.0
+        items[word].b = 0.0
+        items[word].index = word
+    sort_ordered(items, word_count)
+    parts: list = []
+    k: cython.Py_ssize_t
+    for k in range(word_count):
+        word = items[k].index
+        if k > 0:
+            parts.append("\n" if items[k].group != items[k - 1].group else " ")
+        for position in range(starts[word], ends[word]):
+            parts.append(expanded_text(expansions, rows[placed[position]].text))
+    return "".join(parts)
+
+
+@cython.cfunc
+@cython.inline
+def dict_any_float(record: dict, key: str, out: cython.p_double) -> cython.bint:
+    # record[key] when it is a float, NaN and infinities included.
+    found: cython.pointer[PyObject] = PyDict_GetItemWithError(record, key)
+    if found is cython.NULL or type(cython.cast(object, found)) is not float:
+        return False
+    out[0] = cython.cast(cython.double, cython.cast(object, found))
+    return True
+
+
+@cython.cfunc
+def exact_box(box: object, out: cython.p_double) -> cython.bint:
+    # A tuple of four floats or ints a double holds exactly, as numpy compares them with an
+    # array of doubles.
+    index: cython.Py_ssize_t
+    if type(box) is not tuple or len(cython.cast(tuple, box)) != 4:
+        return False
+    for index in range(4):
+        if not exact_operand(cython.cast(tuple, box)[index], cython.address(out[index])):
+            return False
+    return True
+
+
+def plumber_cell_chars(chars: list, rows: list):
+    """pdfplumber's Table.extract's chars of each cell, as the facade selects them: a
+    char's midpoints are (x0 + x1) / 2 and (top + bottom) / 2, and it is in a box when
+    x0 <= h < x1 and top <= v < bottom. Each row's chars are those of all the chars in its
+    box, and each cell's those of its row's in the cell's box, in the chars' order.
+
+    rows holds (row box, cells) for each row, a cell a box or None; the result holds, for
+    each row, a list for each cell of its chars, or None for a None cell. NaN midpoints
+    fail every comparison, as numpy's do.
+
+    None, for the numpy selection, when a char is not a dict whose x0, x1, top and bottom
+    are floats, or a box is not a tuple of four floats or ints a double holds exactly.
+    """
+    count: cython.Py_ssize_t = len(chars)
+    middles: cython.p_double = cython.NULL
+    members: cython.p_Py_ssize_t = cython.NULL
+    box = cython.declare(cython.double[4])
+    cell_box = cython.declare(cython.double[4])
+    index: cython.Py_ssize_t
+    member: cython.Py_ssize_t
+    member_count: cython.Py_ssize_t
+    x0 = cython.declare(cython.double)
+    x1 = cython.declare(cython.double)
+    top = cython.declare(cython.double)
+    bottom = cython.declare(cython.double)
+    h: cython.double
+    v: cython.double
+    for row in rows:
+        if type(row) is not tuple or len(cython.cast(tuple, row)) != 2:
+            return None
+        if not exact_box(cython.cast(tuple, row)[0], box):
+            return None
+        cells = cython.cast(tuple, row)[1]
+        if type(cells) is not list:
+            return None
+        for cell in cython.cast(list, cells):
+            if cell is not None and not exact_box(cell, cell_box):
+                return None
+    try:
+        middles = cython.cast(
+            cython.p_double,
+            malloc(
+                (count + 1) * (2 * cython.sizeof(cython.double) + cython.sizeof(cython.Py_ssize_t))
+            ),
+        )
+        if middles is cython.NULL:
+            raise MemoryError
+        members = cython.cast(cython.p_Py_ssize_t, middles + 2 * count)
+        for index in range(count):
+            record = chars[index]
+            if type(record) is not dict:
+                return None
+            if not (
+                dict_any_float(record, "x0", cython.address(x0))
+                and dict_any_float(record, "x1", cython.address(x1))
+                and dict_any_float(record, "top", cython.address(top))
+                and dict_any_float(record, "bottom", cython.address(bottom))
+            ):
+                return None
+            middles[2 * index] = (x0 + x1) / 2.0
+            middles[2 * index + 1] = (top + bottom) / 2.0
+        result: list = []
+        for row in rows:
+            exact_box(cython.cast(tuple, row)[0], box)
+            member_count = 0
+            for index in range(count):
+                h = middles[2 * index]
+                v = middles[2 * index + 1]
+                if h >= box[0] and h < box[2] and v >= box[1] and v < box[3]:
+                    members[member_count] = index
+                    member_count += 1
+            found: list = []
+            for cell in cython.cast(list, cython.cast(tuple, row)[1]):
+                if cell is None:
+                    found.append(None)
+                    continue
+                exact_box(cell, cell_box)
+                selected: list = []
+                for member in range(member_count):
+                    index = members[member]
+                    h = middles[2 * index]
+                    v = middles[2 * index + 1]
+                    if (
+                        h >= cell_box[0]
+                        and h < cell_box[2]
+                        and v >= cell_box[1]
+                        and v < cell_box[3]
+                    ):
+                        selected.append(chars[index])
+                found.append(selected)
+            result.append(found)
+        return result
+    finally:
+        free(middles)
+
+
+@cython.cfunc
+def read_textmap(
+    layout: object,
+    numbers: cython.p_double,
+    flag: cython.p_bint,
+    width_chars: cython.p_longlong,
+    height_chars: cython.p_longlong,
+    line_direction: cython.p_int,
+    char_direction: cython.p_int,
+) -> cython.bint:
+    """plumber_words' layout tuple, or False for anything words_layout does not take."""
+    if type(layout) is not tuple or len(cython.cast(tuple, layout)) != 12:
+        return False
+    values: tuple = cython.cast(tuple, layout)
+    if type(values[0]) is not bool:
+        return False
+    flag[0] = values[0] is True
+    width = values[1]
+    height = values[2]
+    if type(width) is not int or type(height) is not int:
+        return False
+    if not (-LAYOUT_LIMIT <= width <= LAYOUT_LIMIT and -LAYOUT_LIMIT <= height <= LAYOUT_LIMIT):
+        return False
+    width_chars[0] = width
+    height_chars[0] = height
+    box = cython.declare(cython.double[4])
+    if not exact_box(values[3], box):
+        return False
+    line_direction[0] = direction_code(values[9])
+    char_direction[0] = direction_code(values[10])
+    if line_direction[0] < 0 or char_direction[0] < 0:
+        return False
+    # BBOX_ORIGIN_KEYS: the box's top, bottom, x0 or x1 for a direction.
+    origin_of = cython.declare(cython.int[4])
+    origin_of[DIRECTION_TTB] = 1
+    origin_of[DIRECTION_BTT] = 3
+    origin_of[DIRECTION_LTR] = 0
+    origin_of[DIRECTION_RTL] = 2
+    numbers[0] = box[origin_of[char_direction[0]]]
+    numbers[1] = box[origin_of[line_direction[0]]]
+    if not (
+        exact_operand(values[4], cython.address(numbers[2]))
+        and exact_operand(values[5], cython.address(numbers[3]))
+        and exact_operand(values[6], cython.address(numbers[4]))
+        and exact_operand(values[7], cython.address(numbers[5]))
+        and exact_tolerance(values[8], cython.address(numbers[6]))
+    ):
+        return False
+    # Python divides by the densities only in layout, and raises for a zero.
+    if flag[0] and (numbers[4] == 0.0 or numbers[5] == 0.0):
+        return False
+    return type(values[11]) is dict
+
+
+@cython.cfunc
+@cython.inline
+@cython.exceptval(check=False)
+def python_round(value: cython.double) -> cython.double:
+    # round(value) for a float: to the nearest integer, halves to the even one, as CPython
+    # rounds it.
+    rounded: cython.double = c_round(value)
+    if fabs(value - rounded) == 0.5:
+        rounded = 2.0 * c_round(value / 2.0)
+    return rounded
+
+
+@cython.cfunc
+@cython.inline
+@cython.exceptval(check=False)
+def position_key(box: cython.p_double, direction: cython.int) -> cython.double:
+    # POSITION_KEYS: a word's top, bottom, x0 or x1; box is x0, top, x1, bottom.
+    if direction == DIRECTION_TTB:
+        return box[1]
+    if direction == DIRECTION_BTT:
+        return box[3]
+    if direction == DIRECTION_LTR:
+        return box[0]
+    return box[2]
+
+
+@cython.cfunc
+def words_layout(
+    rows: cython.pointer[PlumberChar],
+    placed: cython.p_Py_ssize_t,
+    starts: cython.p_Py_ssize_t,
+    ends: cython.p_Py_ssize_t,
+    word_count: cython.Py_ssize_t,
+    items: cython.pointer[Ordered],
+    group_of: cython.p_Py_ssize_t,
+    boxes: cython.p_double,
+    letters_of: dict,
+    numbers: cython.p_double,
+    layout: cython.bint,
+    width_chars: cython.longlong,
+    height_chars: cython.longlong,
+    line_direction: cython.int,
+    char_direction: cython.int,
+) -> object:
+    """WordMap.to_textmap(presorted=True)'s text of the words: the words clustered by the
+    line direction's key and y_tolerance, preserve_order's runs of one cluster each a
+    line; newlines before a line, and spaces before a word, as many as round() of its
+    distance from the layout origin in densities (in layout) less what is already there,
+    at least one between lines and between words; each char's letters, expanded by
+    letters_of; in layout, each line padded to width_chars and the text to height_chars
+    lines, blank lines width_chars spaces, and the last newline the layout adds dropped.
+
+    The text's last character stands for the last tuple's letter, and a flag for whether
+    the last tuple is a layout newline. None when a distance or a count is past
+    LAYOUT_LIMIT or not a number, when an expansion is not a str, and when the text is
+    empty at the end of a layout, where to_textmap raises IndexError.
+    """
+    word: cython.Py_ssize_t
+    position: cython.Py_ssize_t
+    row: cython.pointer[PlumberChar]
+    first: cython.pointer[PlumberChar]
+    box: cython.p_double
+    if word_count == 0:
+        return ""
+    for word in range(word_count):
+        first = cython.address(rows[placed[starts[word]]])
+        box = boxes + 4 * word
+        box[0] = first.x0
+        box[1] = first.top
+        box[2] = first.x1
+        box[3] = first.bottom
+        for position in range(starts[word] + 1, ends[word]):
+            row = cython.address(rows[placed[position]])
+            if row.x0 < box[0]:
+                box[0] = row.x0
+            if row.top < box[1]:
+                box[1] = row.top
+            if row.x1 > box[2]:
+                box[2] = row.x1
+            if row.bottom > box[3]:
+                box[3] = row.bottom
+        items[word].group = 0
+        if line_direction == DIRECTION_TTB:
+            items[word].a = box[1]
+        elif line_direction == DIRECTION_BTT:
+            items[word].a = -box[3]
+        elif line_direction == DIRECTION_LTR:
+            items[word].a = box[0]
+        else:
+            items[word].a = -box[2]
+        items[word].b = 0.0
+        items[word].index = word
+    sort_ordered(items, word_count)
+    cluster_groups(items, word_count, numbers[6], group_of)
+
+    line_adjust: cython.double = (
+        -1.0 if line_direction == DIRECTION_BTT or line_direction == DIRECTION_RTL else 1.0
+    )
+    char_adjust: cython.double = (
+        -1.0 if char_direction == DIRECTION_BTT or char_direction == DIRECTION_RTL else 1.0
+    )
+    blank: str = " " * width_chars if layout and width_chars > 0 else ""
+    parts: list = []
+    total: cython.Py_ssize_t = 0
+    # Whether the last tuple's letter is a newline, and whether it is a layout newline.
+    last_newline: cython.bint = False
+    layout_newline: cython.bint = False
+    newlines: cython.longlong = 0
+    line_index: cython.Py_ssize_t = 0
+    start: cython.Py_ssize_t = 0
+    end: cython.Py_ssize_t
+    distance: cython.double
+    rounded: cython.longlong
+    prepend: cython.longlong
+    line_length: cython.longlong
+    step: cython.longlong
+    _added: cython.longlong
+    length: cython.Py_ssize_t
+    letters: str
+    while start < word_count:
+        end = start + 1
+        while end < word_count and group_of[end] == group_of[start]:
+            end += 1
+        rounded = 0
+        if layout:
+            distance = (
+                (position_key(boxes + 4 * start, line_direction) - (numbers[1] + numbers[3]))
+                * line_adjust
+                / numbers[5]
+            )
+            if not fabs(distance) <= LAYOUT_LIMIT:
+                return None
+            rounded = cython.cast(cython.longlong, python_round(distance))
+        prepend = rounded - newlines
+        if line_index > 0 and prepend < 1:
+            prepend = 1
+        for _added in range(prepend):
+            if (total == 0 or last_newline) and len(blank):
+                parts.append(blank)
+                total += len(blank)
+                last_newline = False
+                layout_newline = False
+            parts.append("\n")
+            total += 1
+            last_newline = True
+            layout_newline = True
+        if prepend > 0:
+            newlines += prepend
+        line_length = 0
+        for word in range(start, end):
+            rounded = 0
+            if layout:
+                distance = (
+                    (position_key(boxes + 4 * word, char_direction) - (numbers[0] + numbers[2]))
+                    * char_adjust
+                    / numbers[4]
+                )
+                if not fabs(distance) <= LAYOUT_LIMIT:
+                    return None
+                rounded = cython.cast(cython.longlong, python_round(distance))
+            prepend = rounded - line_length
+            if line_length > 0 and prepend < 1:
+                prepend = 1
+            if prepend > 0:
+                parts.append(" " * prepend)
+                total += prepend
+                line_length += prepend
+                last_newline = False
+                layout_newline = False
+            for position in range(starts[word], ends[word]):
+                found = expanded_text(letters_of, rows[placed[position]].text)
+                if type(found) is not str:
+                    return None
+                letters = found
+                length = len(letters)
+                if length:
+                    parts.append(letters)
+                    total += length
+                    line_length += length
+                    last_newline = letters[length - 1] == "\n"
+                    layout_newline = False
+        if layout and width_chars - line_length > 0:
+            parts.append(" " * (width_chars - line_length))
+            total += width_chars - line_length
+            last_newline = False
+            layout_newline = False
+        line_index += 1
+        start = end
+    if layout:
+        for step in range(height_chars - (newlines + 1)):
+            if step > 0 and len(blank):
+                parts.append(blank)
+                total += len(blank)
+            parts.append("\n")
+            total += 1
+            last_newline = True
+            layout_newline = True
+        if total == 0:
+            return None
+        if layout_newline:
+            parts.pop()
+    return "".join(parts)
+
+
+@cython.cfunc
+@cython.inline
+def exact_value(value: object, out: cython.p_double) -> cython.bint:
+    # A float that is not NaN, or an int a double holds exactly: cluster_list's sorts,
+    # equalities and value <= last + tolerance on them are the doubles'.
+    if type(value) is float:
+        out[0] = cython.cast(cython.double, value)
+        return not isnan(out[0])
+    if type(value) is int and -(2**53) <= value <= 2**53:
+        out[0] = cython.cast(cython.double, value)
+        return True
+    return False
+
+
+def plumber_clusters(xs: list, values: list, tolerance, preserve_order: cython.bint):
+    """pdfplumber's cluster_objects of xs, values[i] being the key of xs[i]: the clusters of
+    make_cluster_dict's rule (see cluster_groups), each a list of its items in their order,
+    in cluster order; with preserve_order, the runs of items of one cluster in xs's order.
+
+    None, for the Python loop, when a value is not a float other than NaN or an int a
+    double holds exactly, or the tolerance is not a float or such an int.
+    """
+    count: cython.Py_ssize_t = len(xs)
+    tol = cython.declare(cython.double)
+    if len(values) != count or not exact_tolerance(tolerance, cython.address(tol)):
+        return None
+    if count == 0:
+        return []
+    items: cython.pointer[Ordered] = cython.NULL
+    group_of: cython.p_Py_ssize_t = cython.NULL
+    index: cython.Py_ssize_t
+    value = cython.declare(cython.double)
+    try:
+        items = cython.cast(
+            cython.pointer[Ordered],
+            malloc(count * (cython.sizeof(Ordered) + cython.sizeof(cython.Py_ssize_t))),
+        )
+        if items is cython.NULL:
+            raise MemoryError
+        group_of = cython.cast(cython.p_Py_ssize_t, items + count)
+        for index in range(count):
+            if not exact_value(values[index], cython.address(value)):
+                return None
+            items[index].group = 0
+            items[index].a = value
+            items[index].b = 0.0
+            items[index].index = index
+        sort_ordered(items, count)
+        cluster_groups(items, count, tol, group_of)
+        result: list = []
+        current: list
+        if preserve_order:
+            current = [xs[0]]
+            for index in range(1, count):
+                if group_of[index] != group_of[index - 1]:
+                    result.append(current)
+                    current = []
+                current.append(xs[index])
+            result.append(current)
+            return result
+        for index in range(count):
+            items[index].group = group_of[index]
+            items[index].a = 0.0
+            items[index].index = index
+        sort_ordered(items, count)
+        current = [xs[items[0].index]]
+        for index in range(1, count):
+            if items[index].group != items[index - 1].group:
+                result.append(current)
+                current = []
+            current.append(xs[items[index].index])
+        result.append(current)
+        return result
+    finally:
+        free(items)

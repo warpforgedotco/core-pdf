@@ -31,7 +31,10 @@ lazy from core_pdf_cythonized._chars import (
     pdfminer_line_items,
     pdfminer_text_boxes,
     place_glyphs,
+    plumber_cell_chars,
     plumber_char_dicts,
+    plumber_clusters,
+    plumber_words,
     run_matrices,
 )
 lazy from core_pdf_cythonized._composite import (
@@ -128,7 +131,10 @@ __all__ = (
     "pdfminer_line_items",
     "pdfminer_text_boxes",
     "place_glyphs",
+    "plumber_cell_chars",
     "plumber_char_dicts",
+    "plumber_clusters",
+    "plumber_words",
     "run_matrices",
     "PypdfGlyphs",
     "PypdfTextWalker",

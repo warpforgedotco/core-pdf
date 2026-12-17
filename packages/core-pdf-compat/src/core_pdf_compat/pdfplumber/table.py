@@ -12,6 +12,8 @@ from typing import Any
 
 lazy import numpy
 
+lazy from core_pdf_cythonized import plumber_cell_chars
+
 from . import BBox, ObjectDict, Page, merge_edges, utils
 
 DEFAULT_SNAP_TOLERANCE = 3
@@ -423,6 +425,16 @@ class Table:
     def extract(self, **kwargs: Any) -> list[list[str | None]]:
 
         chars = self.page.chars
+        rows = self.rows
+        # The kernel selects each cell's chars as the loop below does, in one pass over the
+        # chars for each row; it declines (None) chars or boxes that are not floats.
+        selected = (
+            plumber_cell_chars(chars, [(row.bbox, row.cells) for row in rows])
+            if type(chars) is list
+            else None
+        )
+        if selected is not None:
+            return self._extract_selected(rows, selected, kwargs)
         table_arr = []
 
         # pdfplumber's char_in_bbox recomputes each char's midpoints for every row and then
@@ -439,7 +451,7 @@ class Table:
             return indices[(h >= x0) & (h < x1) & (v >= top) & (v < bottom)]
 
         every_char = numpy.arange(len(chars))
-        for row in self.rows:
+        for row in rows:
             arr = []
             row_indices = inside(every_char, row.bbox)
 
@@ -460,6 +472,39 @@ class Table:
                 arr.append(cell_text)
             table_arr.append(arr)
 
+        return table_arr
+
+    @staticmethod
+    def _extract_selected(
+        rows: list[CellGroup], selected: list[list[list[ObjectDict] | None]], kwargs: Any
+    ) -> list[list[str | None]]:
+        # extract's loop over chars already selected. One extractor, made at the first cell
+        # with chars as extract_text first reads the options there, gives every cell's text
+        # where extract_text would give the kernel's; any cell it declines goes through
+        # extract_text, which makes its own.
+        extractor: Any = None
+        made = False
+        table_arr = []
+        for row, row_chars in zip(rows, selected, strict=True):
+            arr = []
+            for cell, cell_chars in zip(row.cells, row_chars, strict=True):
+                if cell is None or cell_chars is None:
+                    cell_text = None
+                elif len(cell_chars):
+                    if "layout" in kwargs:
+                        kwargs["layout_width"] = cell[2] - cell[0]
+                        kwargs["layout_height"] = cell[3] - cell[1]
+                        kwargs["layout_bbox"] = cell
+                    if not made:
+                        extractor = utils.text.compiled_text_extractor(kwargs)
+                        made = True
+                    cell_text = None if extractor is None else extractor.compiled_text(cell_chars)
+                    if cell_text is None:
+                        cell_text = utils.extract_text(cell_chars, **kwargs)
+                else:
+                    cell_text = ""
+                arr.append(cell_text)
+            table_arr.append(arr)
         return table_arr
 
 

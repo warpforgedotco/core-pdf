@@ -380,7 +380,7 @@ provides-extras = ["unstructured", "pdfplumber"]
 
 [[package]]
 name = "core-pdf-cythonized"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/core-pdf-cythonized" }
 dependencies = [
     { name = "numpy" },

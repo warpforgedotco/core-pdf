@@ -380,6 +380,7 @@ jobs:
           $run/check_glyph_outline_edges.py
           $run/check_pdfminer_chars.py
           $run/check_plumber_direct_chars.py
+          $run/check_plumber_words.py
           $run/check_pypdf_text_kernel.py
           $run/check_spec_keys.py
           $run/check_styled_spans.py
