@@ -28,9 +28,11 @@ Two comparisons, on the same corpus:
 The corpus is every page of the benchmarks' three files, the first pages of the upstream
 PDFs, encrypted ones included, content written around the edge cases (strings with escapes,
 odd hex strings, every way a dictionary operand is not plain, operands past the sixteen the
-scanner keeps, numbers at the length limit), and random token sequences. The check also
-proves that the native operands ran: on, the scanner reads dictionaries without the Python
-lexer and strings without PdfString's __init__; off, it does neither.
+scanner keeps, numbers at the length limit, more names than the scanner keeps), and random
+token sequences. The check also proves that the native operands ran: on, the scanner reads
+dictionaries without the Python lexer and strings without PdfString's __init__; off, it does
+neither. And that they stay off where they must: a string class not vouched for is called,
+and pypdf's budgeted reader of a stream longer than its budget gets each dictionary back.
 
 uv run --all-packages python scripts/check_dispatch_events.py [random contents]
 """
@@ -452,6 +454,8 @@ EDGE_CASES = {
     "type3-and-forms": b"/Fm1 Do /P <</MCID 2>> BDC /Im0 Do EMC",
     "truncated-dictionary": b"/P <</MCID 3 /Lang (en",
     "unterminated-string": b"/P <</MCID 3>> BDC (abc",
+    # More names than a scanner keeps made, in dictionaries and out.
+    "many-names": b" ".join(b"/N%d <</K%d /V%d>> BDC EMC" % (i, i, i) for i in range(5000)),
 }
 
 
@@ -560,6 +564,82 @@ def native_reads(content: bytes) -> tuple[int, int]:
     return FALLBACK_CALLS[0], init_calls
 
 
+class UpperString:
+    """A string class laid out as PdfString, whose __init__ does more than store."""
+
+    __slots__ = ("data", "is_literal")
+
+    def __init__(self, data: bytes, *, is_literal: bool | None = None) -> None:
+        self.data = data.upper()
+        self.is_literal = is_literal
+
+
+STRING_OPERANDS = b"(ab) Tj <6162> Tj [(ab) 1 <6162>] TJ /P <</A (ab) /B <6162>>> BDC"
+
+
+def called_strings() -> list[str]:
+    """A class is filled directly only when the caller vouches for it; any other is called."""
+    failures: list[str] = []
+    for fill_slots in (False, True):
+        with native_operands(True):
+            scanner = scanner_kernel.ContentScanner(
+                STRING_OPERANDS, frozenset(), frozenset(), PdfName.of
+            )
+            scanner.enable_strings(UpperString, fill_slots=fill_slots)
+            found: list[bytes] = []
+            while isinstance(result := scanner.next_operation(), tuple):
+                for operand in result[1]:
+                    if isinstance(operand, dict):
+                        operand = list(operand.values())
+                    found.extend(
+                        item.data
+                        for item in (operand if isinstance(operand, list) else (operand,))
+                        if isinstance(item, UpperString)
+                    )
+        # Vouched for, the slots hold the bytes as read: what fill_slots promises is the same.
+        expected = [b"ab" if fill_slots else b"AB"] * 6
+        if found != expected:
+            failures.append(f"UpperString, fill_slots={fill_slots}: {found!r}")
+    return failures
+
+
+def budget_checkpoints() -> list[str]:
+    """pypdf's budgeted reader gets each dictionary back from a stream longer than its budget,
+    as pypdf charges it, and reads the same operations and error either way."""
+    failures: list[str] = []
+    data = b" ".join(b"/P <</MCID %d /Lang (en)>> BDC EMC" % i for i in range(200))
+    for remaining, native in ((len(data) - 1, False), (len(data), True), (300, False)):
+        reads: list[int] = []
+        streams: list[list[object]] = []
+        for enabled in (True, False):
+            with native_operands(enabled):
+                work = _generic_content._ParsingWork()
+                work.remaining = remaining
+                calls = [0]
+                parse = _generic_content.parse_content_token
+
+                def counted(lexer: Any, parse: Any = parse, calls: list[int] = calls) -> Any:
+                    calls[0] += 1
+                    return parse(lexer)
+
+                _generic_content.parse_content_token = counted  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
+                try:
+                    streams.append(
+                        collected(_generic_content._scanned_operations(data, work), lambda: 0)
+                    )
+                finally:
+                    _generic_content.parse_content_token = parse
+                reads.append(calls[0])
+        if streams[0] != streams[1]:
+            failures.append(f"budget {remaining}: the operations differ")
+        if (reads[0] < reads[1]) != native:
+            failures.append(
+                f"budget {remaining} of a {len(data)}-byte stream: {reads[0]} lexer reads "
+                f"natively, {reads[1]} handled"
+            )
+    return failures
+
+
 def comparisons_sensitive() -> list[str]:
     """The keys tell apart what the scanner must keep apart."""
     pairs = (
@@ -581,7 +661,7 @@ def main(argv: list[str]) -> int:
     logging.disable(logging.CRITICAL)
     warnings.simplefilter("ignore")
     count = int(argv[0]) if argv else 300
-    failures: list[str] = comparisons_sensitive()
+    failures: list[str] = comparisons_sensitive() + called_strings() + budget_checkpoints()
     ContentFallback.__call__ = counted_fallback(ContentFallback.__call__)  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
 
     probe = b"/P <</MCID 0 /Lang (en)>> BDC (a) Tj [(b) 1 (c)] TJ EMC"

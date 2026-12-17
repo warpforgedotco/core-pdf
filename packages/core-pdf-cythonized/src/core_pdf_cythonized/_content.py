@@ -65,6 +65,9 @@ OPERAND_LIMIT = cython.declare(cython.Py_ssize_t, OPERAND_CAPACITY)
 # compare against; nothing else sets it.
 NATIVE_OPERANDS = True
 NUMBER_LIMIT = cython.declare(cython.Py_ssize_t, 16)
+# The names a scanner keeps made, by their bytes: past this many it starts again, so that the
+# names of a long stream, or of dictionaries it declined, are not all held while it lives.
+NAME_LIMIT = cython.declare(cython.Py_ssize_t, 4096)
 
 IS_SPACE = cython.declare(cython.bint[256])
 IS_DELIM = cython.declare(cython.bint[256])
@@ -299,9 +302,12 @@ class ContentScanner:
     operands = cython.declare(list, visibility="readonly")
     string_type: object
     # Where string_type's data and is_literal slots are, to fill a new instance without
-    # calling the class; -1 when it is not a plain class with exactly those two slots.
+    # calling the class; -1 when the caller did not vouch for it, or it is not a plain class
+    # with exactly those two slots.
     string_data_offset: cython.Py_ssize_t
     string_literal_offset: cython.Py_ssize_t
+    # Whether plain dictionary operands are read here rather than by the Python lexer.
+    read_dictionaries: cython.bint
     # scan_operation's last operation's operands, beside the name it returns.
     arguments: tuple
     # NATIVE_OPERANDS when the scanner was made.
@@ -350,6 +356,7 @@ class ContentScanner:
         self.string_type = None
         self.string_data_offset = -1
         self.string_literal_offset = -1
+        self.read_dictionaries = False
         self.arguments = ()
         self.native_operands = NATIVE_OPERANDS
         self.native_state = None
@@ -863,17 +870,22 @@ class ContentScanner:
         self.paths_changed = True
         return True
 
-    def enable_strings(self, string_type):
+    def enable_strings(self, string_type, *, fill_slots=False, dictionaries=True):
         """Parse plain literal and hex strings as string_type(data, is_literal=...).
 
-        A plain class whose only slots are data and is_literal, and whose __init__ only
-        stores its two arguments, is filled directly, without the call.
+        With fill_slots, which the caller passes only for a class whose __init__ stores its
+        two arguments and does nothing else, a plain class whose only slots are data and
+        is_literal is filled directly, without the call; any other class is called. With
+        dictionaries, plain dictionary operands are read here too, several in a call when
+        they run on; without, each is handed back to the Python lexer.
         """
         self.string_type = string_type
         self.string_data_offset = -1
         self.string_literal_offset = -1
+        self.read_dictionaries = True if dictionaries else False
         if (
-            type(string_type) is type
+            fill_slots
+            and type(string_type) is type
             and string_type.__bases__ == (object,)
             and string_type.__new__ is object.__new__
             and string_type.__dict__.get("__slots__") == ("data", "is_literal")
@@ -958,10 +970,17 @@ class ContentScanner:
         ):
             return None
         word = PyBytes_FromStringAndSize(cython.cast(cython.p_const_char, (b + start)), p - start)
+        end_out[0] = p
+        return self.name(word)
+
+    @cython.cfunc
+    def name(self, word: bytes) -> object:
+        # make_name of the name word spells, slash and all, kept for the next time.
         value = self.names.get(word)
         if value is None:
+            if PyDict_Size(self.names) >= NAME_LIMIT:
+                self.names.clear()
             value = self.names[word] = self.make_name(word[1:])
-        end_out[0] = p
         return value
 
     @cython.cfunc
@@ -1259,9 +1278,7 @@ class ContentScanner:
                     cython.cast(cython.p_const_char, (b + start)), p - start
                 )
                 self.cursor = p
-                value = self.names.get(word)
-                if value is None:
-                    value = self.names[word] = self.make_name(word[1:])
+                value = self.name(word)
                 if PyList_GET_SIZE(operands) + self.pending < OPERAND_LIMIT:
                     if self.pending:
                         self.materialize()
@@ -1269,7 +1286,7 @@ class ContentScanner:
                 continue
 
             if c == 0x3C and p + 1 < n and b[p + 1] == 0x3C:
-                if not self.native_operands or self.string_type is None:
+                if not (self.native_operands and self.read_dictionaries):
                     return p
                 value = self.scan_dictionary(p, cython.address(q))
                 if value is None:
