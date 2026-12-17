@@ -41,6 +41,7 @@ import math
 import random
 import struct
 import sys
+import time
 import warnings
 from collections import Counter
 from collections.abc import Callable
@@ -123,7 +124,7 @@ def exact(value: object) -> object:
     if type(value) is float:
         return struct.pack(">d", value)
     if type(value) is dict:
-        return ("dict", tuple((key, exact(item)) for key, item in value.items()))
+        return ("dict", tuple((exact(key), exact(item)) for key, item in value.items()))
     if isinstance(value, (tuple, list)):
         return (type(value).__name__, tuple(exact(item) for item in value))
     if isinstance(value, plumber_table.CellGroup):
@@ -472,6 +473,32 @@ PROBES: dict[str, Callable[[], Any]] = {
 }
 
 
+# Edges with int coordinates, -0.0 among them, whose intersections are int-keyed.
+INT_EDGES = [
+    {"x0": 1, "x1": 1, "top": 0, "bottom": 10, "orientation": "v"},
+    {"x0": 0, "x1": 10, "top": -0.0, "bottom": -0.0, "orientation": "h"},
+    {"x0": 0, "x1": 10, "top": 5, "bottom": 5, "orientation": "h"},
+]
+# The most plumber_table_cells may take on crowded_edges(200).
+CROWDED_SECONDS = 0.5
+
+
+def crowded_edges(count: int) -> list[dict[str, Any]]:
+    """count vertical segments at x 0 and count horizontal ones at y 0, apart from each
+    other, which with tolerances of 1000 all meet at (0, 0); and one horizontal segment at
+    y 50, so that the point has another below it and the kernel compares their boxes."""
+    verticals = [
+        {"x0": 0.0, "x1": 0.0, "top": 2.0 * i, "bottom": 2.0 * i + 1, "orientation": "v"}
+        for i in range(count)
+    ]
+    horizontals = [
+        {"x0": 2.0 * i, "x1": 2.0 * i + 1, "top": 0.0, "bottom": 0.0, "orientation": "h"}
+        for i in range(count)
+    ]
+    below = {"x0": 0.0, "x1": 1.0, "top": 50.0, "bottom": 50.0, "orientation": "h"}
+    return [*verticals, *horizontals, below]
+
+
 def changed(result: Any) -> Any:
     """result with one thing changed: its last item dropped, or one float a bit off."""
     if isinstance(result, dict):
@@ -527,6 +554,40 @@ def regressions() -> list[str]:
             setattr(module, name, own)
         if with_patch != python or with_patch == expected:
             failures.append(f"a patched {module.__name__}.{name} is not used")
+    # An intersection's keys are compared by type and bits too: a kernel that gave
+    # (1.0, 0.0) for (1, -0.0) is caught.
+    compiled_intersections = plumber_table.plumber_intersections
+
+    def floated(*args: Any) -> Any:
+        found = compiled_intersections(*args)
+        if found is None:
+            return None
+        return {(float(x), float(y) + 0.0): points for (x, y), points in found.items()}
+
+    plumber_table.plumber_intersections = floated  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
+    try:
+        if verdict(lambda: plumber_table.edges_to_intersections(INT_EDGES)) != "differ":
+            failures.append("intersections with their keys' types changed are not caught")
+    finally:
+        plumber_table.plumber_intersections = compiled_intersections  # type: ignore[assignment]
+    # Many segments meeting at one point: each point's boxes are kept once, so the kernel
+    # stays quick, and it gives the Python loop's cells.
+    intersections = plumber_table.edges_to_intersections(crowded_edges(200), 1000, 1000)
+    started = time.perf_counter()
+    found = plumber_table.plumber_table_cells(intersections)
+    elapsed = time.perf_counter() - started
+    if found is None or elapsed > CROWDED_SECONDS:
+        failures.append(f"plumber_table_cells on crowded intersections: {elapsed:.2f}s")
+    if verdict(lambda: plumber_table.intersections_to_cells(intersections)) != "same":
+        failures.append("intersections_to_cells on crowded intersections differs")
+    # Points of one row can form no cell: the kernel returns [] before it reads or sizes
+    # anything for their edges, as the Python loop reads none.
+    row = {(float(x), 0.0): {"v": [None] * 50, "h": [None] * 50} for x in range(50)}
+    if (
+        plumber_table.plumber_table_cells(row) != []
+        or verdict(lambda: plumber_table.intersections_to_cells(row)) != "same"
+    ):
+        failures.append("plumber_table_cells reads the edges of a single row")
     # Empty inputs give the empty results of their types.
     for call, expected in (
         (lambda: plumber_table.edges_to_intersections([]), {}),

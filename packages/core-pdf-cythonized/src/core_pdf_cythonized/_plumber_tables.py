@@ -15,7 +15,7 @@ from cython.cimports.cpython.dict import PyDict_GetItemWithError, PyDict_SetItem
 from cython.cimports.cpython.object import PyObject
 from cython.cimports.libc.math import isnan
 from cython.cimports.libc.stdint import uint64_t
-from cython.cimports.libc.stdlib import free, malloc, qsort
+from cython.cimports.libc.stdlib import free, malloc, qsort, realloc
 from cython.cimports.libc.string import memcpy
 
 # An int a double holds exactly, and whose sums and differences with another such int a
@@ -62,12 +62,10 @@ Interner = cython.struct(
 
 
 @cython.cfunc
-@cython.exceptval(-1, check=True)
-def interner_open(table: cython.pointer[Interner], capacity: cython.Py_ssize_t) -> cython.int:
-    size: cython.Py_ssize_t = 16
+@cython.exceptval(check=False)
+def interner_open(table: cython.pointer[Interner], size: cython.Py_ssize_t) -> cython.bint:
+    # An empty table of size slots, a power of two; False when it cannot be had.
     slot: cython.Py_ssize_t
-    while size < 2 * capacity:
-        size <<= 1
     table.keys = cython.cast(cython.pointer[uint64_t], malloc(2 * size * cython.sizeof(uint64_t)))
     table.numbers = cython.cast(
         cython.p_Py_ssize_t, malloc(size * cython.sizeof(cython.Py_ssize_t))
@@ -75,10 +73,10 @@ def interner_open(table: cython.pointer[Interner], capacity: cython.Py_ssize_t) 
     table.mask = size - 1
     table.count = 0
     if table.keys is cython.NULL or table.numbers is cython.NULL:
-        raise MemoryError
+        return False
     for slot in range(size):
         table.numbers[slot] = -1
-    return 0
+    return True
 
 
 @cython.cfunc
@@ -91,9 +89,12 @@ def interner_close(table: cython.pointer[Interner]) -> cython.void:
 
 
 @cython.cfunc
+@cython.inline
 @cython.exceptval(check=False)
-def intern(table: cython.pointer[Interner], first: uint64_t, second: uint64_t) -> cython.Py_ssize_t:
-    # The number of (first, second): the one it was given, or the next.
+def slot_of(
+    table: cython.pointer[Interner], first: uint64_t, second: uint64_t
+) -> cython.Py_ssize_t:
+    # The slot holding (first, second), or the empty one where it goes.
     mixed: uint64_t = first * cython.cast(uint64_t, 0x9E3779B97F4A7C15) ^ (
         second + cython.cast(uint64_t, 0x632BE59BD9B4E019) + (first << 6) + (first >> 2)
     )
@@ -105,8 +106,37 @@ def intern(table: cython.pointer[Interner], first: uint64_t, second: uint64_t) -
     )
     while table.numbers[slot] != -1:
         if table.keys[2 * slot] == first and table.keys[2 * slot + 1] == second:
-            return table.numbers[slot]
+            return slot
         slot = (slot + 1) & table.mask
+    return slot
+
+
+@cython.cfunc
+@cython.exceptval(check=False)
+def intern(table: cython.pointer[Interner], first: uint64_t, second: uint64_t) -> cython.Py_ssize_t:
+    """The number of (first, second): the one it was given, or the next. The table doubles
+    when half full, so it grows with the distinct pairs; -1 when it cannot."""
+    slot: cython.Py_ssize_t = slot_of(table, first, second)
+    old: Interner
+    index: cython.Py_ssize_t
+    if table.numbers[slot] != -1:
+        return table.numbers[slot]
+    if 2 * (table.count + 1) > table.mask + 1:
+        old = table[0]
+        if not interner_open(table, 2 * (old.mask + 1)):
+            interner_close(table)
+            table[0] = old
+            return -1
+        for index in range(old.mask + 1):
+            if old.numbers[index] != -1:
+                slot = slot_of(table, old.keys[2 * index], old.keys[2 * index + 1])
+                table.keys[2 * slot] = old.keys[2 * index]
+                table.keys[2 * slot + 1] = old.keys[2 * index + 1]
+                table.numbers[slot] = old.numbers[index]
+        table.count = old.count
+        free(old.keys)
+        free(old.numbers)
+        slot = slot_of(table, first, second)
     table.keys[2 * slot] = first
     table.keys[2 * slot + 1] = second
     table.numbers[slot] = table.count
@@ -156,18 +186,18 @@ def sort_keyed(items: cython.pointer[Keyed], count: cython.Py_ssize_t) -> cython
 
 @cython.cfunc
 @cython.exceptval(check=False)
-def sort_ids(ids: cython.p_Py_ssize_t, count: cython.Py_ssize_t) -> cython.void:
-    # Insertion sort: an intersection has few edges of one orientation.
+def distinct_ids(ids: cython.p_Py_ssize_t, count: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    """Sorts ids and keeps each once, as the set of an intersection's boxes holds them;
+    returns how many remain."""
     position: cython.Py_ssize_t
-    k: cython.Py_ssize_t
-    held: cython.Py_ssize_t
-    for position in range(1, count):
-        held = ids[position]
-        k = position
-        while k > 0 and held < ids[k - 1]:
-            ids[k] = ids[k - 1]
-            k -= 1
-        ids[k] = held
+    kept: cython.Py_ssize_t = 0
+    if count > 1:
+        qsort(ids, count, cython.sizeof(cython.Py_ssize_t), _compare_places)
+    for position in range(count):
+        if kept == 0 or ids[position] != ids[kept - 1]:
+            ids[kept] = ids[position]
+            kept += 1
+    return kept
 
 
 @cython.cfunc
@@ -257,16 +287,22 @@ def plumber_table_cells(intersections: object):
     points: cython.pointer[Keyed] = cython.NULL
     by_row: cython.pointer[Keyed] = cython.NULL
     ids: cython.p_Py_ssize_t = cython.NULL
-    box_of: cython.p_Py_ssize_t
+    box_of: cython.p_Py_ssize_t = cython.NULL
+    grown: cython.p_Py_ssize_t
     objects = cython.declare(Interner)
     corners = cython.declare(Interner)
     boxes_seen = cython.declare(Interner)
     seen: cython.Py_ssize_t
     number: cython.Py_ssize_t
+    first_corner: cython.Py_ssize_t
+    second_corner: cython.Py_ssize_t
+    capacity: cython.Py_ssize_t
+    held: cython.Py_ssize_t = 0
+    longest: cython.Py_ssize_t = 0
     starts: cython.p_Py_ssize_t = cython.NULL
-    row_of: cython.p_Py_ssize_t = cython.NULL
+    row_of: cython.p_Py_ssize_t
     xs: cython.p_double = cython.NULL
-    ys: cython.p_double = cython.NULL
+    ys: cython.p_double
     index: cython.Py_ssize_t
     group: cython.Py_ssize_t
     slot: cython.Py_ssize_t
@@ -281,74 +317,26 @@ def plumber_table_cells(intersections: object):
     top = cython.declare(cython.double)
     x1 = cython.declare(cython.double)
     bottom = cython.declare(cython.double)
+    objects.keys = cython.NULL
+    objects.numbers = cython.NULL
+    corners.keys = cython.NULL
+    corners.numbers = cython.NULL
+    boxes_seen.keys = cython.NULL
+    boxes_seen.numbers = cython.NULL
     try:
-        objects.keys = cython.NULL
-        objects.numbers = cython.NULL
-        corners.keys = cython.NULL
-        corners.numbers = cython.NULL
-        boxes_seen.keys = cython.NULL
-        boxes_seen.numbers = cython.NULL
+        # Everything first sized from the points alone.
         points = cython.cast(cython.pointer[Keyed], malloc((2 * count + 1) * cython.sizeof(Keyed)))
-        ids = cython.cast(
-            cython.p_Py_ssize_t,
-            malloc((2 * total + 4 * count + 2) * cython.sizeof(cython.Py_ssize_t)),
+        starts = cython.cast(
+            cython.p_Py_ssize_t, malloc((3 * count + 2) * cython.sizeof(cython.Py_ssize_t))
         )
         xs = cython.cast(cython.p_double, malloc((2 * count + 1) * cython.sizeof(cython.double)))
-        if points is cython.NULL or ids is cython.NULL or xs is cython.NULL:
-            raise MemoryError
+        if points is cython.NULL or starts is cython.NULL or xs is cython.NULL:
+            return None
         by_row = points + count
-        # ids: an id for each edge's box, in segments, one for each point's "v" and one for
-        # its "h"; starts: where each segment starts, and where the last ends; box_of: the
-        # box of each edge object.
-        starts = ids + total
+        # starts: where each point's "v" and "h" segment of ids starts, and where the last
+        # ends; row_of: each point's place in by_row.
         row_of = starts + 2 * count + 1
-        box_of = row_of + count
         ys = xs + count
-
-        # Each edge's box gets a number, equal boxes the same one: an edge object is read
-        # once, and its box numbered by its corners (x0, top) and (x1, bottom).
-        interner_open(cython.address(objects), total)
-        interner_open(cython.address(corners), total)
-        interner_open(cython.address(boxes_seen), total)
-        slot = 0
-        for group in range(2 * count):
-            starts[group] = slot
-            for edge in cython.cast(list, groups[group]):
-                seen = objects.count
-                number = intern(
-                    cython.address(objects),
-                    cython.cast(
-                        uint64_t, cython.cast(cython.size_t, cython.cast(cython.p_void, edge))
-                    ),
-                    0,
-                )
-                if number == seen:
-                    if type(edge) is not dict:
-                        return None
-                    if not (
-                        dict_number(cython.cast(dict, edge), "x0", cython.address(x0))
-                        and dict_number(cython.cast(dict, edge), "top", cython.address(top))
-                        and dict_number(cython.cast(dict, edge), "x1", cython.address(x1))
-                        and dict_number(cython.cast(dict, edge), "bottom", cython.address(bottom))
-                    ):
-                        return None
-                    box_of[number] = intern(
-                        cython.address(boxes_seen),
-                        cython.cast(
-                            uint64_t,
-                            intern(cython.address(corners), number_bits(x0), number_bits(top)),
-                        ),
-                        cython.cast(
-                            uint64_t,
-                            intern(cython.address(corners), number_bits(x1), number_bits(bottom)),
-                        ),
-                    )
-                ids[slot] = box_of[number]
-                slot += 1
-        starts[2 * count] = slot
-        for group in range(2 * count):
-            sort_ids(ids + starts[group], starts[group + 1] - starts[group])
-
         for index in range(count):
             key = keys[index]
             exact_number(cython.cast(tuple, key)[0], cython.address(xs[index]))
@@ -365,9 +353,96 @@ def plumber_table_cells(intersections: object):
             by_row[index].index = index
         # The keys are distinct, so neither order has ties.
         sort_keyed(points, count)
+        # A cell needs a point with another below it, at its x. Without one the Python loop
+        # finds no cell, and reads no edge.
+        for position in range(1, count):
+            if points[position].a == points[position - 1].a:
+                break
+        else:
+            return []
         sort_keyed(by_row, count)
         for position in range(count):
             row_of[by_row[position].index] = position
+
+        # Each edge's box gets a number, equal boxes the same one: an edge object is read
+        # once, and its box numbered by its corners (x0, top) and (x1, bottom). The tables,
+        # box_of and ids grow with what they hold: distinct edges and boxes, and each
+        # point's distinct boxes, as the Python loop's sets hold them.
+        for group in range(2 * count):
+            if len(cython.cast(list, groups[group])) > longest:
+                longest = len(cython.cast(list, groups[group]))
+        capacity = 2 * count + longest + 16
+        ids = cython.cast(cython.p_Py_ssize_t, malloc(capacity * cython.sizeof(cython.Py_ssize_t)))
+        box_of = cython.cast(cython.p_Py_ssize_t, malloc(16 * cython.sizeof(cython.Py_ssize_t)))
+        if (
+            ids is cython.NULL
+            or box_of is cython.NULL
+            or not interner_open(cython.address(objects), 16)
+            or not interner_open(cython.address(corners), 16)
+            or not interner_open(cython.address(boxes_seen), 16)
+        ):
+            return None
+        held = 16
+        slot = 0
+        for group in range(2 * count):
+            starts[group] = slot
+            if slot + len(cython.cast(list, groups[group])) > capacity:
+                capacity = 2 * capacity + len(cython.cast(list, groups[group]))
+                grown = cython.cast(
+                    cython.p_Py_ssize_t, realloc(ids, capacity * cython.sizeof(cython.Py_ssize_t))
+                )
+                if grown is cython.NULL:
+                    return None
+                ids = grown
+            for edge in cython.cast(list, groups[group]):
+                seen = objects.count
+                number = intern(
+                    cython.address(objects),
+                    cython.cast(
+                        uint64_t, cython.cast(cython.size_t, cython.cast(cython.p_void, edge))
+                    ),
+                    0,
+                )
+                if number < 0:
+                    return None
+                if number == seen:
+                    if type(edge) is not dict:
+                        return None
+                    if not (
+                        dict_number(cython.cast(dict, edge), "x0", cython.address(x0))
+                        and dict_number(cython.cast(dict, edge), "top", cython.address(top))
+                        and dict_number(cython.cast(dict, edge), "x1", cython.address(x1))
+                        and dict_number(cython.cast(dict, edge), "bottom", cython.address(bottom))
+                    ):
+                        return None
+                    if number == held:
+                        grown = cython.cast(
+                            cython.p_Py_ssize_t,
+                            realloc(box_of, 2 * held * cython.sizeof(cython.Py_ssize_t)),
+                        )
+                        if grown is cython.NULL:
+                            return None
+                        box_of = grown
+                        held *= 2
+                    first_corner = intern(
+                        cython.address(corners), number_bits(x0), number_bits(top)
+                    )
+                    second_corner = intern(
+                        cython.address(corners), number_bits(x1), number_bits(bottom)
+                    )
+                    if first_corner < 0 or second_corner < 0:
+                        return None
+                    box_of[number] = intern(
+                        cython.address(boxes_seen),
+                        cython.cast(uint64_t, first_corner),
+                        cython.cast(uint64_t, second_corner),
+                    )
+                    if box_of[number] < 0:
+                        return None
+                ids[slot] = box_of[number]
+                slot += 1
+            slot = starts[group] + distinct_ids(ids + starts[group], slot - starts[group])
+        starts[2 * count] = slot
 
         cells: list = []
         for position in range(count):
@@ -411,7 +486,9 @@ def plumber_table_cells(intersections: object):
         interner_close(cython.address(corners))
         interner_close(cython.address(boxes_seen))
         free(points)
+        free(starts)
         free(ids)
+        free(box_of)
         free(xs)
 
 
@@ -496,7 +573,7 @@ def plumber_cell_tables(cells: object):
             cython.p_Py_ssize_t, malloc((24 * count + 2) * cython.sizeof(cython.Py_ssize_t))
         )
         if keyed is cython.NULL or work is cython.NULL:
-            raise MemoryError
+            return None
         # corner_of[4 * place + k]: the id of the place's kth corner, (x0, top), (x0, bottom),
         # (x1, top), (x1, bottom); cell_of[place]: the id of its box.
         corner_of: cython.p_Py_ssize_t = work
@@ -519,8 +596,11 @@ def plumber_cell_tables(cells: object):
 
         # Equal corners get one number, and equal cells, those of equal (x0, top) and
         # (x1, bottom) corners, another.
-        interner_open(cython.address(corner_numbers), 4 * count)
-        interner_open(cython.address(cell_numbers), count)
+        if not (
+            interner_open(cython.address(corner_numbers), 16)
+            and interner_open(cython.address(cell_numbers), 16)
+        ):
+            return None
         for index in range(count):
             cell = cython.cast(list, cells)[index]
             for k in range(4):
@@ -531,11 +611,15 @@ def plumber_cell_tables(cells: object):
                     number_bits(box[0] if k < 2 else box[2]),
                     number_bits(box[1] if k % 2 == 0 else box[3]),
                 )
+                if corner_of[4 * index + k] < 0:
+                    return None
             cell_of[index] = intern(
                 cython.address(cell_numbers),
                 cython.cast(uint64_t, corner_of[4 * index]),
                 cython.cast(uint64_t, corner_of[4 * index + 3]),
             )
+            if cell_of[index] < 0:
+                return None
         corners = corner_numbers.count
         boxes = cell_numbers.count
 
@@ -750,7 +834,7 @@ def plumber_intersections(edges: object, x_tolerance: object, y_tolerance: objec
             cython.p_Py_ssize_t, malloc((v_count + h_count + 1) * cython.sizeof(cython.Py_ssize_t))
         )
         if verticals is cython.NULL or values is cython.NULL or places is cython.NULL:
-            raise MemoryError
+            return None
         horizontals = verticals + v_count
         # Indexed by an edge's number among those of its orientation, in edges' order: the
         # value its sort key leaves out, and its place in edges.
@@ -887,7 +971,7 @@ def optional_numbers(edge: dict, key: str, keys: tuple) -> cython.bint:
 
 
 @cython.cfunc
-def snapped(items: list, attr: str, tolerance: cython.double, vertical: cython.bint) -> list:
+def snapped(items: list, attr: str, tolerance: cython.double, vertical: cython.bint) -> object:
     """The facade's snap_objects(items, attr, tolerance): cluster_by's clusters of the
     items' attr, a value joining the distinct value before it unless value - previous >
     tolerance, the items of each in their order; each item moved, by move_object, by the
@@ -912,7 +996,7 @@ def snapped(items: list, attr: str, tolerance: cython.double, vertical: cython.b
             cython.p_Py_ssize_t, malloc((count + 1) * cython.sizeof(cython.Py_ssize_t))
         )
         if keyed is cython.NULL or group_of is cython.NULL:
-            raise MemoryError
+            return None
         for index in range(count):
             dict_number(cython.cast(dict, items[index]), attr, cython.address(value))
             keyed[index].a = value
@@ -1034,7 +1118,11 @@ def plumber_merge_edges(
             return None
     values: list
     if snap:
-        values = snapped(verticals, "x0", sx, False) + snapped(horizontals, "top", sy, True)
+        snapped_v = snapped(verticals, "x0", sx, False)
+        snapped_h = snapped(horizontals, "top", sy, True)
+        if snapped_v is None or snapped_h is None:
+            return None
+        values = snapped_v + snapped_h
     else:
         values = list(cython.cast(list, edges))
 
@@ -1049,7 +1137,7 @@ def plumber_merge_edges(
     try:
         keyed = cython.cast(cython.pointer[Keyed], malloc((2 * count + 1) * cython.sizeof(Keyed)))
         if keyed is cython.NULL:
-            raise MemoryError
+            return None
         members = keyed + count
         # Grouped by (orientation, top or x0), "h" before "v", ties in their order.
         for index in range(count):
@@ -1253,7 +1341,7 @@ def plumber_word_edges(words: object, word_threshold: object, vertical: cython.b
         )
         keyed = cython.cast(cython.pointer[Keyed], malloc((3 * count + 1) * cython.sizeof(Keyed)))
         if numbers is cython.NULL or work is cython.NULL or keyed is cython.NULL:
-            raise MemoryError
+            return None
         x0: cython.p_double = numbers
         x1: cython.p_double = x0 + count
         top: cython.p_double = x1 + count
@@ -1444,7 +1532,7 @@ def plumber_cell_groups(cells: object, axis: cython.Py_ssize_t):
             cython.p_Py_ssize_t, malloc((count + 1) * cython.sizeof(cython.Py_ssize_t))
         )
         if keyed is cython.NULL or column_of is cython.NULL:
-            raise MemoryError
+            return None
         # The distinct cell[axis] values, in order: each cell's slot.
         for index in range(count):
             exact_number(
@@ -1593,7 +1681,7 @@ def plumber_dedupe_chars(chars: object, tolerance: object, names: object):
         )
         keyed = cython.cast(cython.pointer[Keyed], malloc((count + 1) * cython.sizeof(Keyed)))
         if rows is cython.NULL or work is cython.NULL or keyed is cython.NULL:
-            raise MemoryError
+            return None
         doctop: cython.p_double = rows + width * count
         x0: cython.p_double = doctop + count
         local: cython.p_double = x0 + count
