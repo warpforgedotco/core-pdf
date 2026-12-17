@@ -760,8 +760,22 @@ class ObjectScanner:
         for cursor in range(start, close):
             if data[cursor] == 37 or data[cursor] == 91 or data[cursor] == 11:
                 return None
-        values: list = []
         token_start: cython.Py_ssize_t
+        # numeric_word gives a number for every token number_kind accepts, so the first
+        # token it does not decides the outcome: an array of references, most often, is given
+        # up here without first building a list of the numbers before it.
+        cursor = start
+        while True:
+            while cursor < close and is_python_space(data[cursor]):
+                cursor += 1
+            if cursor >= close:
+                break
+            token_start = cursor
+            while cursor < close and not is_python_space(data[cursor]):
+                cursor += 1
+            if self.number_kind(token_start, cursor) == 0:
+                return BAIL if self.python_might_read(token_start, cursor) else None
+        values: list = []
         cursor = start
         while True:
             while cursor < close and is_python_space(data[cursor]):
@@ -780,9 +794,22 @@ class ObjectScanner:
 
     @cython.cfunc
     def scanned_numeric_array(self, pos: cython.p_Py_ssize_t) -> object:
-        values: list = []
         cursor: cython.Py_ssize_t = pos[0] + 1
         end: cython.Py_ssize_t
+        # As in split_numeric_array: the first token that is no number decides, before any
+        # list is built.
+        while True:
+            cursor = self.skip_ignored(cursor)
+            if cursor >= self.length:
+                return None
+            if self.data[cursor] == 93:
+                break
+            end = self.word_end(cursor)
+            if self.number_kind(cursor, end) == 0:
+                return BAIL if self.python_might_read(cursor, end) else None
+            cursor = end
+        values: list = []
+        cursor = pos[0] + 1
         while True:
             cursor = self.skip_ignored(cursor)
             if cursor >= self.length:

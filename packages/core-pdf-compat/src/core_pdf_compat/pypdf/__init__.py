@@ -73,6 +73,7 @@ from core_pdf_compat.pypdf.generic import (
     RectangleObject,
     StreamObject,
     TextStringObject,
+    cached_core_reference,
     create_string_object,
     is_null_or_none,
     to_generic,
@@ -413,13 +414,25 @@ class PdfReader(PdfDocCommon, ClosingMixin):
         else:
             number, generation = int(indirect_reference), 0
         key = (generation, number)
-        if key not in self.resolved_objects:
-            item = self._read_object(number, generation)
-            if item is None:
-                return None
-            item.indirect_reference = IndirectObject(number, generation, self)
-            self.resolved_objects[key] = item
-        return self.resolved_objects[key]
+        found = self.resolved_objects.get(key)
+        if found is not None:
+            return found
+        if key in self.resolved_objects:
+            return None
+        # The core form the reference already has, if any, serves the read and the object's own.
+        core = (
+            cached_core_reference(indirect_reference)
+            if type(indirect_reference) is IndirectObject
+            else None
+        )
+        item = self._read_object(number, generation, core)
+        if item is None:
+            return None
+        reference = item.indirect_reference = IndirectObject(number, generation, self)
+        if core is not None:
+            reference._core_reference = core
+        self.resolved_objects[key] = item
+        return item
 
     @property
     def stream(self) -> Any:
@@ -437,9 +450,10 @@ class PdfReader(PdfDocCommon, ClosingMixin):
             value.seek(position)
             self._stream_replaced = True
 
-    def _read_object(self, number: int, generation: int) -> Any:
+    def _read_object(self, number: int, generation: int, core: PdfReference | None = None) -> Any:
+        """`core`, if given, is PdfReference(number, generation), made already."""
         if generation != 0 or number not in self.xref_objStm:
-            return self._read_object_unchecked(number, generation)
+            return self._read_object_unchecked(number, generation, core)
         # pypdf 7.0.0 tracks the objects it is reading from object streams, so a stream
         # stored in another stream that leads back to it is an error, not a recursion.
         stack = self._object_stream_resolution_stack
@@ -450,11 +464,13 @@ class PdfReader(PdfDocCommon, ClosingMixin):
             )
         stack.append(number)
         try:
-            return self._read_object_unchecked(number, generation)
+            return self._read_object_unchecked(number, generation, core)
         finally:
             stack.pop()
 
-    def _read_object_unchecked(self, number: int, generation: int) -> Any:
+    def _read_object_unchecked(
+        self, number: int, generation: int, core: PdfReference | None = None
+    ) -> Any:
         if (number, generation) in self._known_objects:
             reference = IndirectObject(number, generation, self)
             raise LimitReachedError(f"Detected loop with self reference for {reference!r}.")
@@ -478,7 +494,9 @@ class PdfReader(PdfDocCommon, ClosingMixin):
                 if skipped is None or number in skipped:
                     return NullObject()
             try:
-                resolved = source.resolver.resolve(PdfReference(number, generation))
+                resolved = source.resolver.resolve(
+                    PdfReference(number, generation) if core is None else core
+                )
             except PdfParseError as error:
                 return self._repaired_object(number, generation, error)
             except FilterError:
@@ -489,7 +507,12 @@ class PdfReader(PdfDocCommon, ClosingMixin):
             is_stream = False
             if isinstance(resolved, PdfStream):
                 is_stream = True
-                if resolved.dictionary.get("Length") == PdfReference(number, generation):
+                length = resolved.dictionary.get("Length")
+                if (
+                    type(length) is PdfReference
+                    and length.object_number == number
+                    and length.generation_number == generation
+                ):
                     # pypdf reads /Length while reading the object, so it meets it again.
                     reference = IndirectObject(number, generation, self)
                     raise LimitReachedError(f"Detected loop with self reference for {reference!r}.")
