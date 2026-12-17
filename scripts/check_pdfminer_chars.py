@@ -7,9 +7,11 @@ core-pdf-cythonized's pdfminer_chars, and the Python loop beside it makes the re
 capture for the layout alone keeps the runs it can as placed (PlacedRun), whose chars only
 the kernel writes. This lays out every page of the upstream test PDFs both ways, the second
 with a full capture, every glyph observed, and the kernel leaving every glyph to the loop,
-and compares the whole layout tree: each item's type, its box to the bit, and a char's
-text, font name and size. It fails on the first page that differs, or if the kernel made
-no char or no run was kept as placed.
+and compares the whole layout tree: each item's type, its box and the x0, y0, x1, y1,
+width and height the kernels write beside it, to the bit, and a char's text, font name and
+size. The kernels share one float object between the chars' equal values, which only
+identity shows, so values are compared by their bits rather than by identity. It fails on
+the first page that differs, or if the kernel made no char or no run was kept as placed.
 
 uv run --all-packages python scripts/check_pdfminer_chars.py [pages per file]
 """
@@ -42,8 +44,13 @@ def exact(value: object) -> object:
     return (type(value).__name__, repr(value))
 
 
+# The coordinates LTComponent derives from its box, which the kernels write themselves.
+COORDINATES = ("x0", "y0", "x1", "y1", "width", "height")
+
+
 def tree(item: Any) -> object:
     node: list[object] = [type(item).__name__, exact(getattr(item, "bbox", None))]
+    node += [exact(getattr(item, name, None)) for name in COORDINATES]
     if type(item).__name__ == "LTChar":
         node += [item.get_text(), item.fontname, exact(item.size)]
     if hasattr(type(item), "__iter__"):

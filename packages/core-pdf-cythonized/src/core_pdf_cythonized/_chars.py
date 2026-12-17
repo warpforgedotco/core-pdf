@@ -24,7 +24,8 @@ FLOAT_TABLE_SIZE = cython.declare(cython.Py_ssize_t, 1024)
 @cython.final
 @cython.cclass
 class FloatTable:
-    """The float objects a page's char dicts hold, so equal values share one.
+    """The float objects a page's chars hold, pdfplumber's char dicts or pdfminer's LTChars,
+    so equal values share one.
 
     A char's numbers repeat: every char of a line has the same top, bottom, doctop, height,
     y0, y1 and size, a glyph's width and advance recur, and a char's x1 is often its
@@ -1282,9 +1283,11 @@ def pdfminer_char(
     char_type: object,
     char_cls: type,
     char_slots: cython.p_Py_ssize_t,
+    floats: FloatTable,
 ) -> object:
     # The LTChar of a glyph under pdfminer's char matrix (char_a .. char_f), written in its
-    # slots when char_cls is given (see pdfminer_chars), else made by char_type.
+    # slots when char_cls is given (see pdfminer_chars), else made by char_type. Each float
+    # it holds comes from floats, so a value the page's chars repeat is one object.
     descent: cython.double
     advance: cython.double
     low: cython.double
@@ -1322,14 +1325,14 @@ def pdfminer_char(
                char_b * advance + char_d * high + char_f),
         char_b * 0.0 + char_d * high + char_f,
     )  # fmt: skip
+    bx0 = cython.declare(object, float_of(floats, x0))
+    by0 = cython.declare(object, float_of(floats, y0))
+    bx1 = cython.declare(object, float_of(floats, x1))
+    by1 = cython.declare(object, float_of(floats, y1))
+    height = cython.declare(object, float_of(floats, y1 - y0))
     if char_cls is None:
-        return char_type((x0, y0, x1, y1), text, name, y1 - y0)
+        return char_type((bx0, by0, bx1, by1), text, name, height)
     # LTChar((x0, y0, x1, y1), text, name, y1 - y0): its size is its height, y1 - y0.
-    bx0 = cython.declare(object, x0)
-    by0 = cython.declare(object, y0)
-    bx1 = cython.declare(object, x1)
-    by1 = cython.declare(object, y1)
-    height = cython.declare(object, y1 - y0)
     character = char_cls.__new__(char_cls)
     slot_set(character, char_slots[0], (bx0, by0, bx1, by1))
     slot_set(character, char_slots[1], text)
@@ -1339,7 +1342,7 @@ def pdfminer_char(
     slot_set(character, char_slots[5], by0)
     slot_set(character, char_slots[6], bx1)
     slot_set(character, char_slots[7], by1)
-    slot_set(character, char_slots[8], x1 - x0)
+    slot_set(character, char_slots[8], float_of(floats, x1 - x0))
     slot_set(character, char_slots[9], height)
     return character
 
@@ -1380,6 +1383,7 @@ def placed_run_chars(
     char_cls: type,
     char_slots: cython.p_Py_ssize_t,
     empty_glyph_text: object,
+    floats: FloatTable,
 ) -> object:
     """pdfminer_chars for the glyphs of a placed run, written to results from start on:
     what it writes for the observations the run stands for. Returns the run's decoder.
@@ -1513,6 +1517,7 @@ def placed_run_chars(
             char_type,
             char_cls,
             char_slots,
+            floats,
         )
     return decoder
 
@@ -1548,6 +1553,10 @@ def pdfminer_chars(
     its __init__, which only assigns them: the slots are written directly, as __init__ and
     LTComponent._post_init would write them. The glyphs' fields are read from their slots
     in the same way, and a decoder's is_vertical and is_cid_font once while glyphs repeat it.
+    Every float a char holds -- its box, x0, y0, x1, y1, width and height (its size) -- is
+    given by one FloatTable for the call, so the page's chars share a value with the same
+    bits as one object, as plumber_char_dicts' do; only identity tells them apart from
+    floats made one by one.
 
     A glyph that is a placed_type (core_pdf_compat.pdfminer's PlacedRun) stands for a glyph
     of a run kept as placed, and the run's chars are written where it starts, as they
@@ -1603,6 +1612,8 @@ def pdfminer_chars(
     run_entries: dict = {}
     run_texts: dict = {}
     run_plans: dict = {}
+    # The page's chars' float objects: see FloatTable.
+    float_table: FloatTable = FloatTable()
     index: cython.Py_ssize_t
     glyph_index = 0
     while glyph_index < count:
@@ -1636,6 +1647,7 @@ def pdfminer_chars(
                 char_cls if direct_chars else None,
                 char_slots,
                 empty_glyph_text,
+                float_table,
             )
             continue
         if type(glyph) is not glyph_cls:
@@ -1787,6 +1799,7 @@ def pdfminer_chars(
             char_type,
             char_cls if direct_chars else None,
             char_slots,
+            float_table,
         )
     return results
 
@@ -1914,7 +1927,8 @@ def pdfminer_line_items(chars: list, word_margin, detect_vertical, anno):
     """core_pdf_compat.pdfminer's _make_line for a line of chars, but for the line itself:
     whether it is vertical, its items (the chars, with anno(" ") between two chars a word
     margin apart and anno("\\n") at the end) and its box, the union of the chars' boxes as
-    bbox_union folds it.
+    bbox_union folds it: each value the float object of the char's box it comes from, as
+    bbox_union returns it.
 
     None when a char's x0, y0, x1, y1, width, height or any value of its bbox is not a
     float, or word_margin is neither a float nor an int a double holds exactly, which
@@ -1966,6 +1980,11 @@ def pdfminer_line_items(chars: list, word_margin, detect_vertical, anno):
     uy0: cython.double = 0.0
     ux1: cython.double = 0.0
     uy1: cython.double = 0.0
+    # The float objects the union's values are, each a char's box value.
+    union_x0: object = None
+    union_y0: object = None
+    union_x1: object = None
+    union_y1: object = None
     output: list = []
     for index in range(count):
         character = chars[index]
@@ -1993,6 +2012,10 @@ def pdfminer_line_items(chars: list, word_margin, detect_vertical, anno):
             uy0 = bottom
             ux1 = right
             uy1 = top
+            union_x0 = cython.cast(tuple, box)[0]
+            union_y0 = cython.cast(tuple, box)[1]
+            union_x1 = cython.cast(tuple, box)[2]
+            union_y1 = cython.cast(tuple, box)[3]
         else:
             if spaced:
                 margin = margin_scale * py_max(iw, ih)
@@ -2005,17 +2028,21 @@ def pdfminer_line_items(chars: list, word_margin, detect_vertical, anno):
             # bbox_union's fold.
             if left < ux0:
                 ux0 = left
+                union_x0 = cython.cast(tuple, box)[0]
             if bottom < uy0:
                 uy0 = bottom
+                union_y0 = cython.cast(tuple, box)[1]
             if right > ux1:
                 ux1 = right
+                union_x1 = cython.cast(tuple, box)[2]
             if top > uy1:
                 uy1 = top
+                union_y1 = cython.cast(tuple, box)[3]
         output.append(character)
         px1 = ix1
         py0 = iy0
     output.append(anno("\n"))
-    return vertical, output, (ux0, uy0, ux1, uy1)
+    return vertical, output, (union_x0, union_y0, union_x1, union_y1)
 
 
 # The text line fields pdfminer_text_boxes reads, after LINE_READS' order.
