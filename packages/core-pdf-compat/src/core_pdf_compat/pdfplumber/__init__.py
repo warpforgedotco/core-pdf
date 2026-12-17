@@ -962,16 +962,20 @@ class Page(Container):
     def textlineverticals(self) -> list[ObjectDict]:
         return self._layout_objects("lttextlinevertical")
 
-    def get_textmap(self, **kwargs: Any) -> Any:
+    def _textmap_options(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         options: dict[str, Any] = {"layout_bbox": self.bbox}
         if "layout_width_chars" not in kwargs:
             options["layout_width"] = self.width
         if "layout_height_chars" not in kwargs:
             options["layout_height"] = self.height
-        return utils.chars_to_textmap(self.chars, **{**options, **kwargs})
+        return {**options, **kwargs}
+
+    def get_textmap(self, **kwargs: Any) -> Any:
+        return utils.chars_to_textmap(self.chars, **self._textmap_options(kwargs))
 
     def extract_text(self, **kwargs: Any) -> str:
-        return self.get_textmap(**kwargs).as_string
+        # get_textmap(**kwargs).as_string, without the TextMap where the kernel applies.
+        return utils.text.chars_to_text(self.chars, **self._textmap_options(kwargs))
 
     def extract_text_simple(self, **kwargs: Any) -> str:
         return utils.extract_text_simple(self.chars, **kwargs)

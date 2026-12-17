@@ -81,3 +81,27 @@ def pdfminer_text_boxes(
     horizontal_type: type,
     vertical_type: type,
 ) -> list[tuple[bool, list[Any], tuple[float, float, float, float]]] | None: ...
+def plumber_words(
+    chars: list[Any],
+    x_tolerance: float,
+    y_tolerance: float,
+    keep_blank_chars: bool,
+    split_at_punctuation: str,
+    expansions: dict[str, str],
+    line_dir: str,
+    char_dir: str,
+    line_dir_rotated: str,
+    char_dir_rotated: str,
+    mode: int,
+    line_dir_render: str | None = None,
+    layout: tuple[Any, ...] | None = None,
+) -> Any: ...
+def plumber_cell_chars(
+    chars: list[Any],
+    rows: list[
+        tuple[tuple[float, float, float, float], list[tuple[float, float, float, float] | None]]
+    ],
+) -> list[list[list[Any] | None]] | None: ...
+def plumber_clusters(
+    xs: list[Any], values: list[Any], tolerance: float, preserve_order: bool
+) -> list[list[Any]] | None: ...
