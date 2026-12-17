@@ -975,10 +975,13 @@ class Page(Container):
 
     def extract_text(self, **kwargs: Any) -> str:
         # get_textmap(**kwargs).as_string, without the TextMap where the kernel applies: only
-        # where get_textmap is Page's own, not one a subclass, the instance or a patch of Page
-        # puts in its place, which keeps its own.
+        # where get_textmap is Page's own, bound to this page, not one a subclass, the instance
+        # (another page's included) or a patch of Page puts in its place, which keeps its own.
         get_textmap = self.get_textmap
-        if getattr(get_textmap, "__func__", None) is not _PAGE_GET_TEXTMAP:
+        if (
+            getattr(get_textmap, "__func__", None) is not _PAGE_GET_TEXTMAP
+            or getattr(get_textmap, "__self__", None) is not self
+        ):
             return get_textmap(**kwargs).as_string
         return utils.text.chars_to_text(self.chars, **self._textmap_options(kwargs))
 

@@ -368,6 +368,13 @@ def regressions() -> list[str]:
         if page.extract_text() != "y":
             failures.append("extract_text bypasses a get_textmap set on the page")
         del page.get_textmap
+        # And another page's own get_textmap set on this one gives that page's text.
+        with pdfplumber.open(sorted(glob.glob(CORPUS[0]))[1]) as other_pdf:
+            other = other_pdf.pages[0]
+            page.get_textmap = other.get_textmap
+            if page.extract_text() != other.extract_text():
+                failures.append("extract_text bypasses another page's get_textmap set on the page")
+            del page.get_textmap
         own = pdfplumber.Page.get_textmap
         pdfplumber.Page.get_textmap = lambda self, **_kwargs: text.TextMap(  # type: ignore[method-assign]  # noqa: ARG005
             [("z", None)], "ttb", "ltr"
