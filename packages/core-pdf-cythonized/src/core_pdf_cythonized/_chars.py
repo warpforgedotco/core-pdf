@@ -2793,8 +2793,10 @@ def plumber_words(
 
     None, to leave the chars to the Python loop, when a char is not a dict, its text not a
     str, its upright not an int or bool, its x0, top, x1, bottom or doctop (and height,
-    for a btt char direction) not a float or a NaN, a tolerance not a float or an int a
-    double holds exactly, or a direction not one of the four names.
+    for a btt char direction) not a float or a NaN, a line or char sort key derived from
+    them NaN (a btt key, -(top + height), for infinities of opposite signs), a tolerance
+    not a float or an int a double holds exactly, or a direction not one of the four
+    names.
     """
     count: cython.Py_ssize_t = len(chars)
     xt = cython.declare(cython.double)
@@ -2948,6 +2950,10 @@ def plumber_words(
                 items[k].a = line_key(cython.address(rows[start + k]), line_direction)
                 items[k].b = 0.0
                 items[k].index = start + k
+                # A key derived from infinite coordinates can be NaN, which the sorts do not
+                # order as Python's does: left to Python.
+                if isnan(items[k].a):
+                    return None
             sort_ordered(items, end - start)
             cluster_groups(items, end - start, tolerance, group_of)
             # Each line's chars in the char direction's order: lines in cluster order, a
@@ -2968,6 +2974,9 @@ def plumber_words(
                     items[k].a = -row.x1
                     items[k].b = -row.x0
                 items[k].index = start + k
+                # -(top + height) is NaN for an infinite top and height of opposite signs.
+                if isnan(items[k].a) or isnan(items[k].b):
+                    return None
             sort_ordered(items, end - start)
             # iter_chars_to_words over each line.
             word_start = -1

@@ -974,10 +974,12 @@ class Page(Container):
         return utils.chars_to_textmap(self.chars, **self._textmap_options(kwargs))
 
     def extract_text(self, **kwargs: Any) -> str:
-        # get_textmap(**kwargs).as_string, without the TextMap where the kernel applies: not
-        # for a subclass that overrides get_textmap, which keeps its own.
-        if type(self).get_textmap is not Page.get_textmap:
-            return self.get_textmap(**kwargs).as_string
+        # get_textmap(**kwargs).as_string, without the TextMap where the kernel applies: only
+        # where get_textmap is Page's own, not one a subclass, the instance or a patch of Page
+        # puts in its place, which keeps its own.
+        get_textmap = self.get_textmap
+        if getattr(get_textmap, "__func__", None) is not _PAGE_GET_TEXTMAP:
+            return get_textmap(**kwargs).as_string
         return utils.text.chars_to_text(self.chars, **self._textmap_options(kwargs))
 
     def extract_text_simple(self, **kwargs: Any) -> str:
@@ -1101,6 +1103,10 @@ class Page(Container):
 
     def _document_source(self) -> PdfInput:
         return self.pdf.source
+
+
+# Page's own get_textmap, as defined: extract_text takes the compiled path only for it.
+_PAGE_GET_TEXTMAP = Page.get_textmap
 
 
 class CroppedPage(Page):

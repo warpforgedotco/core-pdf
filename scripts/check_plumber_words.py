@@ -46,6 +46,7 @@ import math
 import random
 import struct
 import sys
+import types
 import warnings
 from collections import Counter
 from collections.abc import Callable
@@ -272,6 +273,80 @@ class Flipping(dict[str, Any]):
         return self.x0s[min(self.reads, 2) - 1]
 
 
+def infinite_char(
+    x0: float, x1: float, top: float, bottom: float, height: float, upright: bool
+) -> dict[str, Any]:
+    return {
+        "text": "a",
+        "x0": x0,
+        "x1": x1,
+        "top": top,
+        "bottom": bottom,
+        "doctop": 0.0,
+        "height": height,
+        "width": 5.0,
+        "upright": upright,
+        "fontname": "F1",
+        "size": 10.0,
+    }
+
+
+def infinite_keys() -> list[str]:
+    """Chars whose infinite coordinates make a NaN key: the kernel must decline the btt
+    char key -(top + height) for top -inf and height inf, below and above the length where
+    the sorts change from insertion to qsort; in every direction, its result must be the
+    Python loops'. A cell's midpoint (x0 + x1) / 2 of -inf and inf is NaN, which fails every
+    comparison in the kernel as in numpy."""
+    failures = []
+    for (line, char), (rotated_line, rotated_char) in itertools.product(DIRECTION_PAIRS, repeat=2):
+        options: dict[str, Any] = {
+            "line_dir": line,
+            "char_dir": char,
+            "line_dir_rotated": rotated_line,
+            "char_dir_rotated": rotated_char,
+        }
+        for upright, count in itertools.product((True, False), (5, 30)):
+            chars = [
+                infinite_char(5.0 * index, 5.0 * index + 5.0, 0.0, 10.0, 10.0, upright)
+                for index in range(count)
+            ]
+            chars[count // 2] = infinite_char(
+                -math.inf, math.inf, -math.inf, 10.0, math.inf, upright
+            )
+            btt = (char if upright else rotated_char) == "btt"
+            found = text.WordExtractor(**options).compiled(chars, 0)
+            if btt and found is not None:
+                failures.append(f"plumber_words orders a NaN btt key: {options} {upright} {count}")
+            for name, call in (
+                ("extract_words", lambda o=options, c=chars: text.extract_words(c, **o)),
+                ("extract_text", lambda o=options, c=chars: text.extract_text(c, **o)),
+                ("chars_to_text", lambda o=options, c=chars: text.chars_to_text(c, **o)),
+                (
+                    "chars_to_text layout",
+                    lambda o=options, c=chars: text.chars_to_text(c, layout=True, **o),
+                ),
+            ):
+                if verdict(call) != "same":
+                    failures.append(f"{name} on infinite chars: {options} {upright} {count}")
+    cells = [(0.0, 0.0, 50.0, 50.0), (50.0, 0.0, 100.0, 50.0), (0.0, 50.0, 50.0, 100.0)]
+    page = types.SimpleNamespace(
+        chars=[
+            infinite_char(-math.inf, math.inf, 10.0, 20.0, 10.0, True),
+            infinite_char(10.0, 20.0, -math.inf, math.inf, math.inf, True),
+            infinite_char(10.0, 20.0, 10.0, 20.0, 10.0, True),
+            infinite_char(60.0, math.inf, 10.0, 20.0, 10.0, True),
+            infinite_char(-math.inf, 20.0, 60.0, 70.0, 10.0, True),
+        ]
+    )
+    table = plumber_table.Table(page, cells)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+    selected = plumber_table.plumber_cell_chars(
+        page.chars, [(row.bbox, row.cells) for row in table.rows]
+    )
+    if selected is None or verdict(table.extract) != "same":
+        failures.append("Table.extract on infinite midpoints")
+    return failures
+
+
 def regressions() -> list[str]:
     """Cases from review of the kernels, each against what pdfplumber 0.11.11 and main do."""
     failures = []
@@ -288,6 +363,20 @@ def regressions() -> list[str]:
         if page.extract_text() != "x":
             failures.append("extract_text bypasses an overridden get_textmap")
         page.__class__ = original
+        # So does one set on the instance, and a patch of Page's own.
+        page.get_textmap = lambda **_kwargs: text.TextMap([("y", None)], "ttb", "ltr")
+        if page.extract_text() != "y":
+            failures.append("extract_text bypasses a get_textmap set on the page")
+        del page.get_textmap
+        own = pdfplumber.Page.get_textmap
+        pdfplumber.Page.get_textmap = lambda self, **_kwargs: text.TextMap(  # type: ignore[method-assign]  # noqa: ARG005
+            [("z", None)], "ttb", "ltr"
+        )
+        try:
+            if page.extract_text() != "z":
+                failures.append("extract_text bypasses a patched Page.get_textmap")
+        finally:
+            pdfplumber.Page.get_textmap = own  # type: ignore[method-assign]
         # A table of cells without chars reads no text options.
         empty = plumber_table.Table(page, [(-100.0, -100.0, -90.0, -90.0)])
         if outcome(lambda: empty.extract(line_dir=[])) != exact([[""]]):
@@ -303,6 +392,7 @@ def regressions() -> list[str]:
 
     if outcome(flipping) != exact([["b"], ["a"]]) or verdict(flipping) != "same":
         failures.append("cluster_objects reads a dict subclass's keys once")
+    failures += infinite_keys()
     # The text modes give "" for no chars, the word modes [].
     layout = (False, 0, 0, (0.0, 0.0, 0.0, 0.0), 0, 0, 7.25, 13, 3, "ttb", "ltr", {})
     for mode, expected in ((0, []), (1, []), (2, []), (3, ""), (4, "")):
