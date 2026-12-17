@@ -20,8 +20,10 @@ lazy from core_pdf_cythonized import ObjectWriter
 FALLBACKS = {layout: partial(spec.serialize_object, layout=layout) for layout in ObjectLayout}
 
 
-def serialize_object(value: object, layout: ObjectLayout = ObjectLayout.COMPACT) -> bytes:
-    """serialize_object of the spec, compiled."""
+def object_writer(layout: ObjectLayout = ObjectLayout.COMPACT) -> ObjectWriter:
+    """A compiled writer for layout. It serializes one value at a time, so a caller writing
+    many in turn, as a file body does, can keep one rather than make one for each.
+    """
     return ObjectWriter(
         layout is ObjectLayout.SPACED,
         PdfName,
@@ -29,7 +31,12 @@ def serialize_object(value: object, layout: ObjectLayout = ObjectLayout.COMPACT)
         PdfReference,
         PdfStream,
         FALLBACKS[layout],
-    ).serialize(value)
+    )
+
+
+def serialize_object(value: object, layout: ObjectLayout = ObjectLayout.COMPACT) -> bytes:
+    """serialize_object of the spec, compiled."""
+    return object_writer(layout).serialize(value)
 
 
 def serialize_indirect_object(
@@ -40,4 +47,4 @@ def serialize_indirect_object(
     return header + serialize_object(value, layout) + b"\nendobj\n"
 
 
-__all__ = ["ObjectLayout", "serialize_indirect_object", "serialize_object"]
+__all__ = ["ObjectLayout", "object_writer", "serialize_indirect_object", "serialize_object"]

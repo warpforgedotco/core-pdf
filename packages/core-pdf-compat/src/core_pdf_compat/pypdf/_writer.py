@@ -81,6 +81,7 @@ from .generic import (
     TextStringObject,
     ViewerPreferences,
     _trimmed_ignore_fields,
+    core_reference,
     create_string_object,
     is_null_or_none,
     to_core,
@@ -755,7 +756,12 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
         return self
 
     def _translation(self, source: Any) -> dict[Any, Any]:
-        return self._id_translated.setdefault(id(source), {"PreventGC": source})
+        # Looked up first: setdefault would build the new table on every call.
+        key = id(source)
+        translated = self._id_translated.get(key)
+        if translated is None:
+            translated = self._id_translated[key] = {"PreventGC": source}
+        return translated
 
     def _add_object(self, value: Any) -> IndirectObject:
         reference = getattr(value, "indirect_reference", None)
@@ -1054,7 +1060,15 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
                 self._importing = False
         return output
 
-    def _bring(self, value: Any, owner: Any, pending: list[Any], fields: Sequence[Any] = ()) -> Any:
+    def _bring(
+        self,
+        value: Any,
+        owner: Any,
+        pending: list[Any],
+        fields: Sequence[Any] = (),
+        target: Any = None,
+    ) -> Any:
+        """`target`, if not None, is what `value`, a reference, has just been read as."""
         if type(value) in _SCALAR_TYPES:
             return value
         if isinstance(value, IndirectObject):
@@ -1064,8 +1078,9 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
             owner = value.pdf
             translated = self._translation(owner)
             if value.idnum in translated:
-                return IndirectObject(translated[value.idnum], 0, self)
-            target = value.get_object()
+                return self._numbered_reference(translated[value.idnum])
+            if target is None:
+                target = value.get_object()
             if target is None:
                 target = NullObject()
             duplicate = self._empty_copy(target)
@@ -1084,6 +1099,21 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
         pending.append(self._fill_copy(duplicate, value, owner, pending, fields))
         # A page built outside a writer can hold a stream directly, which PDF does not allow.
         return self._add_object(duplicate) if isinstance(duplicate, StreamObject) else duplicate
+
+    def _numbered_reference(self, number: int) -> IndirectObject:
+        """The reference to object `number`: the object's own, shared as pypdf's clone shares
+        it, when it still names that object; otherwise a new one.
+        """
+        found = self._objects[number - 1] if 0 < number <= len(self._objects) else None
+        reference = getattr(found, "indirect_reference", None)
+        if (
+            type(reference) is IndirectObject
+            and reference.pdf is self
+            and reference.idnum == number
+            and reference.generation == 0
+        ):
+            return reference
+        return IndirectObject(number, 0, self)
 
     @staticmethod
     def _empty_copy(value: Any) -> Any:
@@ -1113,6 +1143,8 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
                 reference = self._add_object(duplicate)
                 pending.append(self._fill_copy(duplicate, target, item.pdf, pending, fields))
                 return reference
+            # Read once: reading it again gives the same value, or another copy of it.
+            return self._bring(item, owner, pending, fields, target)
         return self._bring(item, owner, pending, fields)
 
     def _number_chains(
@@ -1214,7 +1246,8 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
                 if len(pending) != before:
                     yield
         elif isinstance(value, ArrayObject):
-            for item in list.__iter__(value):
+            # ArrayObject keeps list's iteration; a subclass may not.
+            for item in value if type(value) is ArrayObject else list.__iter__(value):
                 if type(item) in _SCALAR_TYPES:
                     duplicate.append(item)
                     continue
@@ -1245,7 +1278,7 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
                     None if item is None else _digest_core(self._core_form(index))
                     for index, item in enumerate(self._objects)
                 ]
-                self._original_reachable = {ref.object_number for ref in self._reachable()}
+                self._original_reachable = set(self._reachable())
             finally:
                 self._write_cores = None
         self._flatten()
@@ -1579,14 +1612,14 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
         stream.flush()
         return False, stream
 
-    def _reachable(self) -> dict[PdfReference, Any]:
-        """Core forms of the objects the file reaches.
+    def _reachable(self) -> dict[int, Any]:
+        """Core forms of the objects the file reaches, by object number.
 
         A full rewrite leaves out anything else, so removed pages and images are gone from
         the output rather than kept as unused objects.
         """
         trailer = self._trailer()
-        output: dict[PdfReference, Any] = {}
+        output: dict[int, Any] = {}
         pending = references_in(trailer)
         visited: set[int] = set()
         while pending:
@@ -1599,9 +1632,21 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
             if item is None:
                 continue
             core = self._core_form(number - 1)
-            output[PdfReference(number, 0)] = core
+            output[number] = core
             pending.extend(references_in(core))
         return output
+
+    def _core_key(self, number: int, item: Any) -> PdfReference:
+        """PdfReference(number, 0), shared with the core forms that refer to the object."""
+        reference = getattr(item, "indirect_reference", None)
+        if (
+            type(reference) is IndirectObject
+            and reference.pdf is self
+            and reference.idnum == number
+            and reference.generation == 0
+        ):
+            return core_reference(reference)
+        return PdfReference(number, 0)
 
     def _trailer(self) -> dict[str, Any]:
         trailer = {"Root": to_core(self._root_object.indirect_reference)}
@@ -1618,7 +1663,7 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
         objects: dict[PdfReference, Any] = {}
         for index, item in enumerate(self._objects):
             if item is not None:
-                objects[PdfReference(index + 1, 0)] = self._core_form(index)
+                objects[self._core_key(index + 1, item)] = self._core_form(index)
         self._objects_written = len(objects)
         trailer = self._trailer()
         security = None
@@ -1662,7 +1707,7 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
         if not self.incremental:
             # pypdf writes every object it holds, so what the document no longer reaches is
             # still in the file, and named here.
-            reached = {reference.object_number for reference in self._reachable()}
+            reached = self._reachable().keys()
             kept = tuple(
                 index + 1
                 for index, item in enumerate(self._objects)
@@ -1677,11 +1722,7 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
                 )
             return
         changed = {reference.idnum for reference in self.list_objects_in_increment()}
-        present = {
-            reference.object_number
-            for reference, value in self._reachable().items()
-            if value is not None
-        }
+        present = {number for number, value in self._reachable().items() if value is not None}
         removed = tuple(sorted(self._original_reachable - present))
         superseded = tuple(
             number for number in sorted(changed) if number <= len(self._original_hash)

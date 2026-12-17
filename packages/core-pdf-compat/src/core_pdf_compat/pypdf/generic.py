@@ -797,6 +797,11 @@ class EncodedStreamObject(StreamObject):
 
 
 class IndirectObject(PdfObject):
+    # The core form, made once: a writer converts the same reference on every save, and
+    # cloned objects share their references, as in pypdf. core_reference checks it still
+    # names idnum and generation, which callers may reassign.
+    _core_reference: PdfReference | None = None
+
     def __init__(self, idnum: int, generation: int, pdf: Any) -> None:
         self.idnum = idnum
         self.generation = generation
@@ -1093,7 +1098,7 @@ def _to_core_by_checks(value: Any) -> Any:
     if isinstance(value, (NullObject, type(None))):
         return None
     if isinstance(value, IndirectObject):
-        return PdfReference(value.idnum, value.generation)
+        return core_reference(value)
     # Destinations and outline items are written in a different form from the one they hold.
     core_form = getattr(value, "core_form", None)
     if core_form is not None:
@@ -1119,6 +1124,40 @@ def _to_core_by_checks(value: Any) -> Any:
     if isinstance(value, list):
         return [to_core(item) for item in list.__iter__(value)]
     return value
+
+
+def core_reference(value: IndirectObject) -> PdfReference:
+    """The reference's core form. PdfReference is never changed once made, so one serves every
+    conversion of the reference, and of the copies that share it.
+    """
+    core = value._core_reference
+    if (
+        core is None
+        or core.object_number != value.idnum
+        or core.generation_number != value.generation
+    ):
+        core = value._core_reference = PdfReference(value.idnum, value.generation)
+    return core
+
+
+def cached_core_reference(value: IndirectObject) -> PdfReference | None:
+    """The reference's core form if it has one that still names it, without making one."""
+    core = value._core_reference
+    if (
+        core is not None
+        and core.object_number == value.idnum
+        and core.generation_number == value.generation
+    ):
+        return core
+    return None
+
+
+def _generic_reference(value: PdfReference, pdf: Any) -> IndirectObject:
+    reference = IndirectObject(value.object_number, value.generation_number, pdf)
+    # The parsed reference is its core form already: a read object written back, or the
+    # object it names read, needs no new one.
+    reference._core_reference = value
+    return reference
 
 
 # The conversions above test types in order, millions of times when a writer converts a whole
@@ -1155,9 +1194,7 @@ _TO_GENERIC: dict[type, Callable[[Any, Any], Any]] = {
     str: lambda value, _pdf: _generic_key(value),
     PdfName: lambda value, _pdf: _generic_key(value),
     PdfString: lambda value, _pdf: create_string_object(value.data),
-    PdfReference: lambda value, pdf: IndirectObject(
-        value.object_number, value.generation_number, pdf
-    ),
+    PdfReference: _generic_reference,
     PdfStream: _generic_stream,
     dict: _generic_mapping,
     list: _generic_array,
@@ -1167,7 +1204,7 @@ _TO_GENERIC: dict[type, Callable[[Any, Any], Any]] = {
 _TO_CORE: dict[type, Callable[[Any], Any]] = {
     type(None): lambda _value: None,
     NullObject: lambda _value: None,
-    IndirectObject: lambda value: PdfReference(value.idnum, value.generation),
+    IndirectObject: core_reference,
     BooleanObject: lambda value: value.value,
     NumberObject: int,
     FloatObject: float,
@@ -1178,7 +1215,8 @@ _TO_CORE: dict[type, Callable[[Any], Any]] = {
         _core_dictionary(dict.items(value)), value._stored_data()
     ),
     DictionaryObject: lambda value: _core_dictionary(dict.items(value)),
-    ArrayObject: lambda value: [to_core(item) for item in list.__iter__(value)],
+    # ArrayObject keeps list's iteration, so this exact type is read directly.
+    ArrayObject: lambda value: [to_core(item) for item in value],
 }
 
 

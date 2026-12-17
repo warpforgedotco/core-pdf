@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING, Any, Literal, Self
 
 from core_pdf.impl.base.exceptions import PdfUnsupportedError
 from core_pdf.impl.base.types import PdfReference, PdfString
-from core_pdf.impl.document.object_writer import serialize_indirect_object, serialize_object
+from core_pdf.impl.document.object_writer import (
+    object_writer,
+    serialize_indirect_object,
+    serialize_object,
+)
 from core_pdf.impl.recovery.lexer import StrictPdfLexer
 from core_pdf.impl.recovery.xref import XRefScanner
 from core_pdf.impl.spec.citations import cites
@@ -481,6 +485,14 @@ def output_header(start: bytes | memoryview, minimum: bytes) -> bytes:
     return header if header[5:] >= minimum else b"%PDF-" + minimum
 
 
+# Past this size, serialize_body lets an object's buffer go rather than reuse it.
+LARGE_OBJECT = 1 << 16
+
+
+def _object_number(item: tuple[PdfReference, Any]) -> int:
+    return item[0].object_number
+
+
 def serialize_body(
     start: int,
     objects: dict[PdfReference, Any],
@@ -500,16 +512,24 @@ def serialize_body(
     """
     output = bytearray()
     offsets: dict[int, tuple[int, int]] = {}
-    for reference in sorted(objects, key=lambda item: item.object_number):
-        offsets[reference.object_number] = (start + len(output), reference.generation_number)
-        kept = None if verbatim is None else verbatim.get(reference.object_number)
+    # One writer for every object, written in turn; serialize_indirect_object's bytes.
+    writer = object_writer(layout)
+    for reference, value in sorted(objects.items(), key=_object_number):
+        number = reference.object_number
+        offsets[number] = (start + len(output), reference.generation_number)
+        kept = None if verbatim is None else verbatim.get(number)
         if kept is not None:
             output += kept + b"\n"
             continue
-        value = objects[reference]
-        if security is not None and reference.object_number not in exempt:
+        if security is not None and number not in exempt:
             value = encrypt_object(security, reference, value, objects.get)
-        output += serialize_indirect_object(reference, value, layout)
+        written = writer.serialize(value)
+        if len(written) > LARGE_OBJECT:
+            # A writer keeps its buffer, so it would hold this object's size to the end.
+            writer = object_writer(layout)
+        output += b"%d %d obj\n" % (number, reference.generation_number)
+        output += written
+        output += b"\nendobj\n"
     size = max(offsets, default=0) + 1
     xref_offset = start + len(output)
     if xref_stream:
@@ -518,9 +538,8 @@ def serialize_body(
         return bytes(output)
     output += b"xref\n0 %d\n0000000000 65535 f \n" % size
     for number in range(1, size):
-        offset, generation = offsets.get(number, (0, 65535))
-        marker = b"n" if number in offsets else b"f"
-        output += b"%010d %05d %s \n" % (offset, generation, marker)
+        entry = offsets.get(number)
+        output += b"0000000000 65535 f \n" if entry is None else b"%010d %05d n \n" % entry
     output += b"trailer\n" + serialize_object({"Size": size, **trailer}, layout)
     output += b"\nstartxref\n%d\n%%%%EOF\n" % xref_offset
     return bytes(output)
