@@ -974,7 +974,10 @@ class Page(Container):
         return utils.chars_to_textmap(self.chars, **self._textmap_options(kwargs))
 
     def extract_text(self, **kwargs: Any) -> str:
-        # get_textmap(**kwargs).as_string, without the TextMap where the kernel applies.
+        # get_textmap(**kwargs).as_string, without the TextMap where the kernel applies: not
+        # for a subclass that overrides get_textmap, which keeps its own.
+        if type(self).get_textmap is not Page.get_textmap:
+            return self.get_textmap(**kwargs).as_string
         return utils.text.chars_to_text(self.chars, **self._textmap_options(kwargs))
 
     def extract_text_simple(self, **kwargs: Any) -> str:

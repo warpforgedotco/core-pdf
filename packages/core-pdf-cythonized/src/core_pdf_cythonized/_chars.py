@@ -2836,7 +2836,7 @@ def plumber_words(
             return None
         textmap_expansions = layout[11]
     if count == 0:
-        return "" if mode == WORDS_TEXT else []
+        return "" if mode == WORDS_TEXT or mode == WORDS_LAYOUT else []
     need_height: cython.bint = upright_char == DIRECTION_BTT or rotated_char == DIRECTION_BTT
     rows: cython.pointer[PlumberChar] = cython.NULL
     items: cython.pointer[Ordered] = cython.NULL

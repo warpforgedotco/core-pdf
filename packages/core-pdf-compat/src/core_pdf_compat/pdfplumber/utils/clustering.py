@@ -55,9 +55,9 @@ def cluster_objects[Clusterable: (T_obj, Tuple[Any, ...])](
         key_fn = itemgetter(key_fn)
 
     # The kernel clusters as below, from one key of each item rather than two: only for an
-    # itemgetter, whose second key is the first. It declines (None) keys that are not
-    # numbers it compares exactly.
-    if type(key_fn) is itemgetter and type(xs) is list:
+    # itemgetter on plain dicts, whose second key is the first (a subclass's __getitem__
+    # may not be). It declines (None) keys that are not numbers it compares exactly.
+    if type(key_fn) is itemgetter and type(xs) is list and set(map(type, xs)) <= {dict}:
         keys = list(map(key_fn, xs))
         found = plumber_clusters(xs, keys, tolerance, bool(preserve_order))
         if found is not None:

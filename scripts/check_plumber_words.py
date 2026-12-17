@@ -28,8 +28,9 @@ same pages.
 
 pdfplumber's own clustering is not deterministic on NaN keys: make_cluster_dict puts the
 keys in a set, and a NaN hashes by its identity, so their order is where they sit in memory.
-So a call differs only when a kernel gave a result in it and the Python loops give one
-outcome twice over; the calls whose Python loops differ from themselves are counted apart.
+So a call differs only when a kernel took part in it (gave a result or raised) and the
+Python loops, run again, give one outcome every time and not the kernels'; the calls whose
+Python loops differ from themselves are counted apart.
 
 It fails on the first file with a call that differs, and if any kernel never gave a result.
 
@@ -188,14 +189,24 @@ KERNELS = (
     (clustering, "plumber_clusters"),
     (plumber_table, "plumber_cell_chars"),
 )
+# The kernels' results, for the check that each gave some; and their calls that gave a
+# result or raised, for whether a kernel took part in a call.
 USED: Counter[str] = Counter()
+TOOK_PART: Counter[str] = Counter()
+# The Python reruns that settle a call whose outcome differs with the kernels.
+RERUNS = 3
 
 
 def counting(name: str, kernel: Callable[..., Any]) -> Callable[..., Any]:
     def run(*args: Any) -> Any:
-        found = kernel(*args)
+        try:
+            found = kernel(*args)
+        except BaseException:
+            TOOK_PART[name] += 1
+            raise
         if found is not None:
             USED[name] += 1
+            TOOK_PART[name] += 1
         return found
 
     return run
@@ -215,9 +226,9 @@ def by_python(call: Callable[[], Any]) -> object:
 
 def both(call: Callable[[], Any]) -> tuple[object, object, bool]:
     """call's outcome with the kernels, with every kernel declining, and whether a kernel
-    gave a result in the first."""
+    gave a result or raised in the first."""
     compiled = {name: getattr(module, name) for module, name in KERNELS}
-    used = USED.total()
+    took_part = TOOK_PART.total()
     for module, name in KERNELS:
         setattr(module, name, counting(name, compiled[name]))
     try:
@@ -225,7 +236,94 @@ def both(call: Callable[[], Any]) -> tuple[object, object, bool]:
     finally:
         for module, name in KERNELS:
             setattr(module, name, compiled[name])
-    return with_kernels, by_python(call), USED.total() > used
+    return with_kernels, by_python(call), TOOK_PART.total() > took_part
+
+
+def verdict(call: Callable[[], Any]) -> str:
+    """ "same", "differ", or "unsettled" when the Python loops differ from themselves.
+
+    With no kernel taking part (giving a result or raising), the first run was the Python
+    loops too, so a mismatch is theirs. Otherwise the Python loops run RERUNS more times: the
+    call differs when they agree every time and none gives the kernels' outcome.
+    """
+    with_kernels, python, took_part = both(call)
+    if with_kernels == python:
+        return "same"
+    if not took_part:
+        return "unsettled"
+    reruns = [by_python(call) for _ in range(RERUNS)]
+    if any(rerun != python for rerun in reruns) or with_kernels in reruns:
+        return "unsettled"
+    return "differ"
+
+
+class Flipping(dict[str, Any]):
+    """A row whose x0 is first one value, then the other: main read each key twice."""
+
+    def __init__(self, name: str, values: tuple[int, int]) -> None:
+        super().__init__(name=name)
+        self.x0s = values
+        self.reads = 0
+
+    def __getitem__(self, key: str) -> Any:
+        if key != "x0":
+            return super().__getitem__(key)
+        self.reads += 1
+        return self.x0s[min(self.reads, 2) - 1]
+
+
+def regressions() -> list[str]:
+    """Cases from review of the kernels, each against what pdfplumber 0.11.11 and main do."""
+    failures = []
+    with pdfplumber.open(glob.glob(CORPUS[0])[0]) as pdf:
+        page = pdf.pages[0]
+        # A subclass's get_textmap gives extract_text's text.
+        original = type(page)
+
+        class Overridden(original):  # type: ignore[misc, valid-type]
+            def get_textmap(self, **_kwargs: Any) -> Any:
+                return text.TextMap([("x", None)], "ttb", "ltr")
+
+        page.__class__ = Overridden
+        if page.extract_text() != "x":
+            failures.append("extract_text bypasses an overridden get_textmap")
+        page.__class__ = original
+        # A table of cells without chars reads no text options.
+        empty = plumber_table.Table(page, [(-100.0, -100.0, -90.0, -90.0)])
+        if outcome(lambda: empty.extract(line_dir=[])) != exact([[""]]):
+            failures.append("extract of empty cells reads the text options")
+
+    # Rows whose __getitem__ changes are clustered from both reads, as main did: x0 is 0 then
+    # 1 for a and 1 then 0 for b, which clusters b first.
+    def flipping() -> object:
+        rows = [Flipping("a", (0, 1)), Flipping("b", (1, 0))]
+        return [
+            [row["name"] for row in group] for group in clustering.cluster_objects(rows, "x0", 0)
+        ]
+
+    if outcome(flipping) != exact([["b"], ["a"]]) or verdict(flipping) != "same":
+        failures.append("cluster_objects reads a dict subclass's keys once")
+    # The text modes give "" for no chars, the word modes [].
+    layout = (False, 0, 0, (0.0, 0.0, 0.0, 0.0), 0, 0, 7.25, 13, 3, "ttb", "ltr", {})
+    for mode, expected in ((0, []), (1, []), (2, []), (3, ""), (4, "")):
+        found = text.plumber_words(
+            [], 3, 3, False, "", {}, "ttb", "ltr", "ltr", "ttb", mode, "ttb", layout
+        )
+        if found != expected or type(found) is not type(expected):
+            failures.append(f"plumber_words mode {mode} gives {found!r} for no chars")
+    # A kernel that raises where Python does not is a difference, though USED never saw it.
+    compiled = text.plumber_words
+
+    def raising(*_args: Any) -> Any:
+        raise RuntimeError
+
+    text.plumber_words = raising  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
+    try:
+        if verdict(lambda: text.extract_words(made_up(3)[:5])) != "differ":
+            failures.append("a kernel that raises is not a difference")
+    finally:
+        text.plumber_words = compiled  # type: ignore[assignment]
+    return failures
 
 
 def char_calls(
@@ -336,14 +434,14 @@ def main(argv: list[str]) -> int:
     def compare(where: str, calls: list[tuple[str, Callable[[], Any]]]) -> None:
         nonlocal compared, unsettled
         for name, call in calls:
-            with_kernels, python, used = both(call)
+            found = verdict(call)
             compared += 1
-            if with_kernels == python:
-                continue
-            if not used or by_python(call) != python:
+            if found == "unsettled":
                 unsettled += 1
-            else:
+            elif found == "differ":
                 differences.append(f"{where}: {name}")
+
+    differences.extend(f"regression: {failure}" for failure in regressions())
 
     for seed in range(MADE_UP_SETS):
         compare(f"made-up chars {seed}", char_calls(made_up(seed), OPTIONS))

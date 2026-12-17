@@ -478,10 +478,12 @@ class Table:
     def _extract_selected(
         rows: list[CellGroup], selected: list[list[list[ObjectDict] | None]], kwargs: Any
     ) -> list[list[str | None]]:
-        # extract's loop over chars already selected. One extractor gives every cell's text
+        # extract's loop over chars already selected. One extractor, made at the first cell
+        # with chars as extract_text first reads the options there, gives every cell's text
         # where extract_text would give the kernel's; any cell it declines goes through
         # extract_text, which makes its own.
-        extractor = utils.text.compiled_text_extractor(kwargs)
+        extractor: Any = None
+        made = False
         table_arr = []
         for row, row_chars in zip(rows, selected, strict=True):
             arr = []
@@ -493,6 +495,9 @@ class Table:
                         kwargs["layout_width"] = cell[2] - cell[0]
                         kwargs["layout_height"] = cell[3] - cell[1]
                         kwargs["layout_bbox"] = cell
+                    if not made:
+                        extractor = utils.text.compiled_text_extractor(kwargs)
+                        made = True
                     cell_text = None if extractor is None else extractor.compiled_text(cell_chars)
                     if cell_text is None:
                         cell_text = utils.extract_text(cell_chars, **kwargs)
