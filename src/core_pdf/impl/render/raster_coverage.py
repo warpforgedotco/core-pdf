@@ -16,12 +16,20 @@ from core_pdf.impl.base.arrays import UInt8Array, uint8_image_view
 from core_pdf.impl.base.geometry import clamp01
 from core_pdf.impl.capture.records import CapturedPath
 from core_pdf.impl.render.blend import declared_blend
-from core_pdf.impl.render.model import DisplayItem, PathPaintItem, PathPaintKind, RasterGroup
+from core_pdf.impl.render.model import (
+    DisplayItem,
+    GlyphRunItem,
+    PathPaintItem,
+    PathPaintKind,
+    RasterGroup,
+    SpaceMode,
+)
 from core_pdf.impl.render.raster_support import EMPTY_PIXEL_BOX, PixelBox
 lazy from core_pdf_cythonized import (
     accumulate_source_plane,
     fill_glyph_coverage_at,
     fill_glyph_knockout_at,
+    fill_glyph_run,
 )
 
 if TYPE_CHECKING:
@@ -360,6 +368,104 @@ def paint_glyph_fill(self: RasterTarget, item: PathPaintItem) -> bool:
     if group.knockout and boxes is not None:
         self.record_knockout_paint(pixel_box)
     return True
+
+
+def paint_glyph_run(self: RasterTarget, run: GlyphRunItem) -> None:
+    """paint_item for each glyph of run, in order, with one call of fill_glyph_run for
+    the glyphs paint_glyph_fill would paint: what paint_item and paint_glyph_fill test
+    of an item's style, the clip and the group, the same for every glyph, is tested once.
+    A glyph that would take any other route through paint_item is given to it as its own
+    item, and the run goes on after it."""
+    first = run.first
+    glyphs = run.glyphs
+    count = len(glyphs) >> 2
+    index = 0
+    if (
+        first.paint_kind is PathPaintKind.FILL
+        and first.graphics_soft_mask is None
+        and first.fill_pattern is None
+        and first.fill_rule == "nonzero"
+        and declared_blend(first.blend_mode) is None
+    ):
+        fill = first.fill
+        fill_opacity = first.fill_opacity
+        soft_mask_alpha = first.soft_mask_alpha
+        clip = self.clip
+        while index < count:
+            group = self.buffer_stack[-1]
+            region = clip.current_region()
+            if (
+                # A paint that may erase spot plates is looked at glyph by glyph.
+                group.spots is not None
+                or (region is not None and (region.empty or not region.rectangular))
+                or (
+                    self.space_mode is not SpaceMode.RGB
+                    and self.space_mode is not SpaceMode.GRAY
+                    and self.overprint_enabled
+                    and self.overprint_channels(first) is not None
+                )
+            ):
+                break
+            # glyph_fill_rgba's memo; without it the colour is found when a glyph needs it.
+            memo = self.fill_memo
+            rgba = (
+                memo[3]
+                if memo is not None
+                and memo[0] is fill
+                and memo[1] is fill_opacity
+                and memo[2] is soft_mask_alpha
+                else None
+            )
+            shape_alpha = (
+                clamp01(rgba[3] / 255.0) if rgba is not None and first.alpha_is_shape else 1.0
+            )
+            backdrop = group.backdrop
+            group_alpha = group.source_alpha
+            parent_shape = group.source_shape
+            backdrop_view = None
+            if (
+                group.knockout
+                and backdrop is not None
+                and group_alpha is not None
+                and parent_shape is not None
+            ):
+                backdrop_view = (
+                    self.page_pixels if backdrop is self.page_buffer else self.pixel_view(backdrop)
+                )
+            stop, window = fill_glyph_run(
+                glyphs,
+                index,
+                self.crop_x0,
+                self.crop_y1,
+                self.scale,
+                self.width,
+                self.height,
+                None if region is None else region.box,
+                rgba,
+                shape_alpha,
+                self.pixel_array,
+                self.group_source_alpha,
+                self.group_source_shape,
+                group.knockout,
+                group.painted_boxes,
+                self.KNOCKOUT_DISJOINT_LIMIT,
+                group.view,
+                backdrop_view,
+                group_alpha,
+                parent_shape,
+            )
+            if window is not None:
+                self.extend_paint_box(*window)
+            if stop < 0:
+                index = ~stop
+                self.glyph_fill_rgba(first)
+                continue
+            index = stop
+            if index < count:
+                self.paint_item(run.member(index))
+                index += 1
+    for remaining in range(index, count):
+        self.paint_item(run.member(remaining))
 
 
 def knockout_group_region(self: RasterTarget, item: DisplayItem) -> PixelBox | None:

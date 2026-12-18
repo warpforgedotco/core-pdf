@@ -18,6 +18,7 @@ from core_pdf.impl.render.model import (
     ControlItem,
     DisplayItem,
     GlyphBitmapItem,
+    GlyphRunItem,
     GroupBeginItem,
     ImagePaintItem,
     PaintItemBase,
@@ -26,8 +27,10 @@ from core_pdf.impl.render.model import (
     ScopeBeginItem,
     ShadingItem,
     SpaceMode,
+    flat_items,
     is_plain_fill,
 )
+from core_pdf.impl.render.raster_coverage import paint_glyph_run
 from core_pdf.impl.render.raster_images import blit_image
 from core_pdf.impl.render.raster_spaces import group_members
 from core_pdf.impl.render.raster_support import EMPTY_PIXEL_BOX, PixelBox, resolve_soft_mask
@@ -51,6 +54,9 @@ def paint_items(
         if translation is None:
             iterator = iter(items)
             for item in iterator:
+                if type(item) is GlyphRunItem:
+                    self.paint_glyph_run(item)
+                    continue
                 if type(item) is GroupBeginItem and self.switches_space(item):
                     self.paint_space_group(item, group_members(iterator))
                     continue
@@ -58,7 +64,10 @@ def paint_items(
             return
         self.push_scope(clip_path.translated(*translation) if clip_path is not None else None)
         try:
-            translated = (item.translated(*translation, parent_blend_mode) for item in items)
+            # A glyph run is moved as its glyphs' items.
+            translated = (
+                item.translated(*translation, parent_blend_mode) for item in flat_items(items)
+            )
             for item in translated:
                 if type(item) is GroupBeginItem and self.switches_space(item):
                     self.paint_space_group(item, group_members(translated))
@@ -362,6 +371,7 @@ PAINT_HANDLERS: dict[type, Callable[[RasterTarget, Any], None]] = {
     PathPaintItem: paint_typed_path,
     ImagePaintItem: blit_image,
     GlyphBitmapItem: paint_glyph_bitmap,
+    GlyphRunItem: paint_glyph_run,
     ShadingItem: paint_shading_item,
     ScopeBeginItem: paint_scope_begin,
     ClipItem: paint_clip,

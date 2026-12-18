@@ -27,6 +27,7 @@ from core_pdf.impl.graphics.images import small_cmyk_image
 from core_pdf.impl.render.model import (
     DisplayItem,
     GlyphBitmapItem,
+    GlyphRunItem,
     ImagePaintItem,
     PathPaintItem,
     PathPaintKind,
@@ -51,6 +52,9 @@ def list_colors(items: Sequence[DisplayItem]) -> Iterator[int]:
     fills, strokes = PathPaintKind.FILL, PathPaintKind.STROKE
     colors: tuple[Any, ...]
     for item in items:
+        if type(item) is GlyphRunItem:
+            # Its glyphs share one colour.
+            item = item.first  # noqa: PLW2901
         if type(item) is PathPaintItem:
             paint = item.paint_kind
             if paint is fills:
