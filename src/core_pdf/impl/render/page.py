@@ -20,11 +20,13 @@ from core_pdf.impl.render.display import DisplayList
 from core_pdf.impl.render.model import (
     DisplayItem,
     DisplayListItem,
+    GlyphRunItem,
     GroupBeginItem,
     PathPaintItem,
     PathPaintKind,
     RasterImage,
     RenderOptions,
+    flat_items,
 )
 from core_pdf.impl.render.target import RasterTarget
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
@@ -81,6 +83,22 @@ class RenderedPage:
         selected: list[DisplayItem] = []
         for item in self.display_list.items:
             if type(item) is DisplayListItem and item.kind == "text":
+                continue
+            if type(item) is GlyphRunItem:
+                # Each glyph is a fill with a box, kept as its own item would be.
+                kept = [
+                    index
+                    for index, box in enumerate(map(rect_tuple, item.bboxes))
+                    if box is None
+                    or not (
+                        box[2] <= crop[0]
+                        or box[0] >= crop[2]
+                        or box[3] <= crop[1]
+                        or box[1] >= crop[3]
+                    )
+                ]
+                if kept:
+                    selected.append(item if len(kept) == len(item) else item.chosen(kept))
                 continue
             if (
                 type(item) is PathPaintItem
@@ -212,7 +230,7 @@ class RenderedPage:
             "rotate": self.rotate,
             "display_list": [
                 {"kind": item.kind, "seqno": item.seqno, "data": item.to_data()}
-                for item in self.display_list.items
+                for item in flat_items(self.display_list.items)
             ],
             "metadata": dict(self.metadata),
         }

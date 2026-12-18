@@ -46,6 +46,7 @@ from core_pdf.impl.render.model import (
     RasterGroup,
     ScopeBeginItem,
     SoftMaskPlane,
+    flat_items,
 )
 from core_pdf.impl.render.raster_lookahead import Lookahead
 from core_pdf.impl.render.raster_spaces import luminosity_mask_channel
@@ -188,7 +189,7 @@ def cell_paints_nothing(
     bottom -= margin
     right += margin
     top += margin
-    for item in items:
+    for item in flat_items(items):
         item_type = type(item)
         if item_type in NON_PAINTING_ITEMS:
             continue

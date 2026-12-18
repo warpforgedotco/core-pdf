@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from copy import replace
 from dataclasses import KW_ONLY, dataclass, field
 from enum import IntEnum
@@ -306,6 +306,62 @@ def is_plain_fill(item: object) -> TypeIs[PathPaintItem]:
         and item.fill_pattern is None
         and declared_blend(item.blend_mode) is None
     )
+
+
+@final
+class GlyphRunItem:
+    """Consecutive glyph outlines of one style, each a plain fill (is_plain_fill) of a
+    finite box whose path is no axis-aligned rectangle: what one PathPaintItem for each
+    would be, held once. first is the first glyph's item, whose every field but seqno,
+    bbox, path and edge_array the others share; glyphs holds those four for each glyph,
+    one after another in one list, first's at its start. A display list holds a run where
+    it would hold its glyphs' items; the item of a text run that came between two of them
+    follows the run."""
+
+    __slots__ = ("first", "glyphs")
+
+    kind = "glyph-run"
+
+    def __init__(self, first: PathPaintItem) -> None:
+        self.first = first
+        self.glyphs: list[Any] = [first.seqno, first.bbox, first.path, first.edge_array]
+
+    def __len__(self) -> int:
+        return len(self.glyphs) >> 2
+
+    @property
+    def seqno(self) -> int:
+        return self.first.seqno
+
+    @property
+    def bboxes(self) -> list[tuple[float, float, float, float]]:
+        return self.glyphs[1::4]
+
+    def member(self, index: int) -> PathPaintItem:
+        """The PathPaintItem of the glyph at index."""
+        if index == 0:
+            return self.first
+        seqno, bbox, path, edge_array = self.glyphs[4 * index : 4 * index + 4]
+        return replace(self.first, seqno=seqno, bbox=bbox, path=path, edge_array=edge_array)
+
+    def members(self) -> Iterator[PathPaintItem]:
+        return map(self.member, range(len(self.glyphs) >> 2))
+
+    def chosen(self, indexes: list[int]) -> GlyphRunItem:
+        """The run of the glyphs at indexes, which are in order and not empty."""
+        run = GlyphRunItem(self.member(indexes[0]))
+        for index in indexes[1:]:
+            run.glyphs.extend(self.glyphs[4 * index : 4 * index + 4])
+        return run
+
+
+def flat_items(items: Iterable[Any]) -> Iterator[Any]:
+    """items, with each glyph run as its glyphs' items."""
+    for item in items:
+        if type(item) is GlyphRunItem:
+            yield from item.members()
+        else:
+            yield item
 
 
 @final
@@ -659,6 +715,7 @@ DisplayItem = (
     DisplayListItem
     | ImagePaintItem
     | PathPaintItem
+    | GlyphRunItem
     | GlyphBitmapItem
     | ShadingItem
     | ClipItem
@@ -805,6 +862,7 @@ __all__ = (
     "DisplayItem",
     "DisplayListItem",
     "GlyphBitmapItem",
+    "GlyphRunItem",
     "GroupBeginItem",
     "ImagePaintItem",
     "PaintItemBase",
@@ -812,6 +870,7 @@ __all__ = (
     "ShadingItem",
     "SpaceMode",
     "display_item",
+    "flat_items",
     "LineCap",
     "LineJoin",
     "PathPaintItem",
