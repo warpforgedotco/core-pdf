@@ -41,8 +41,8 @@ from cython.cimports.core_pdf_cythonized._content import (
     PyList_SetSlice,
     PyOS_string_to_double,
     new_slots2,
-    slot_offset,
 )
+from cython.cimports.core_pdf_cythonized._slots import member_offset
 from cython.cimports.cpython import array
 from cython.cimports.cpython.bytearray import (
     PyByteArray_AS_STRING,
@@ -892,8 +892,8 @@ class ContentScanner:
             and string_type.__dictoffset__ == 0
             and string_type.__weakrefoffset__ == 0
         ):
-            data_offset = slot_offset(string_type.__dict__["data"])
-            literal_offset = slot_offset(string_type.__dict__["is_literal"])
+            data_offset = member_offset(string_type.__dict__["data"])
+            literal_offset = member_offset(string_type.__dict__["is_literal"])
             if data_offset > 0 and literal_offset > 0:
                 self.string_data_offset = data_offset
                 self.string_literal_offset = literal_offset

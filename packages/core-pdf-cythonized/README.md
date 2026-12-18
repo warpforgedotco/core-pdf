@@ -20,7 +20,7 @@ What pure mode cannot spell stays in `.pxd` files. A module's own `.pxd`
 augments it with `cdef enum` constants, `cdef extern` blocks and the
 declarations other modules cimport. The header-only `.pxd` files
 (`_alpha_blend`, `_byte_clamp`, `_knockout_math`, `_ndarray`, `_pixel_blend`,
-`_pymath`) hold shared `cdef inline` helpers. They are inlined into each caller
+`_pymath`, `_slots`) hold shared `cdef inline` helpers. They are inlined into each caller
 only because their bodies live in a `.pxd`; moving them into a `.py` module
 would turn every per-pixel call into a cross-module function-pointer call.
 

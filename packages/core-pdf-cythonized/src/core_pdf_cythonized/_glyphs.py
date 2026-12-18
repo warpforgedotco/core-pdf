@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-import types
 import typing
 
 import cython
@@ -15,20 +14,17 @@ from cython.cimports.core_pdf_cythonized._glyphs import (
     G_UNICODE,
     G_UNICODE_SOURCE,
     G_WIDTH_CODE,
-    Py_T_OBJECT_EX,
-    PyMemberDef,
-    PyMemberDescrObject,
     PyObject_GC_IsTracked,
     PyObject_GC_UnTrack,
 )
 from cython.cimports.core_pdf_cythonized._pymath import py_max, py_min
+from cython.cimports.core_pdf_cythonized._slots import member_offset
 from cython.cimports.cpython.dict import PyDict_Check, PyDict_GetItemWithError
 from cython.cimports.cpython.object import PyObject
 from cython.cimports.cpython.ref import Py_INCREF
 from cython.cimports.libc.math import ceil, isnan, signbit
 from cython.cimports.libc.stdlib import free, malloc
 
-MEMBER_DESCRIPTOR = cython.declare(object, types.MemberDescriptorType)
 NO_BOX = cython.declare(cython.double, float("nan"))
 
 
@@ -562,15 +558,12 @@ class SlotLayout:
         if self.offsets is cython.NULL:
             raise MemoryError
         i: cython.Py_ssize_t
-        member: cython.pointer[PyMemberDef]
+        offset: cython.Py_ssize_t
         for i in range(self.count):
-            descriptor = getattr(cls, names[i])
-            if type(descriptor) is not MEMBER_DESCRIPTOR:
-                raise TypeError(f"{cls.__name__}.{names[i]} is not a slot")
-            member = cython.cast(cython.pointer[PyMemberDescrObject], descriptor).d_member
-            if member.type != Py_T_OBJECT_EX:
+            offset = member_offset(getattr(cls, names[i]))
+            if offset < 0:
                 raise TypeError(f"{cls.__name__}.{names[i]} is not an object slot")
-            self.offsets[i] = member.offset
+            self.offsets[i] = offset
 
     def __dealloc__(self):
         free(self.offsets)

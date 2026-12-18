@@ -1,14 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-import types
-
 import cython
-from cython.cimports.core_pdf_cythonized._glyphs import (
-    Py_T_OBJECT_EX,
-    PyMemberDef,
-    PyMemberDescrObject,
-)
 from cython.cimports.core_pdf_cythonized._pymath import py_max, py_min
+from cython.cimports.core_pdf_cythonized._slots import member_offset
 from cython.cimports.cpython.dict import PyDict_GetItemWithError
 from cython.cimports.cpython.object import PyObject
 from cython.cimports.cpython.ref import Py_INCREF, Py_XDECREF
@@ -550,19 +544,10 @@ def plumber_char_dicts(
     return objects
 
 
-MEMBER_DESCRIPTOR = cython.declare(object, types.MemberDescriptorType)
-
-
 @cython.cfunc
 def slot_offset(cls: type, name: str) -> cython.Py_ssize_t:
     # Where instances of cls keep the named __slots__ member, or -1 if it is not one.
-    descriptor = getattr(cls, name, None)
-    if type(descriptor) is not MEMBER_DESCRIPTOR:
-        return -1
-    member: cython.pointer[PyMemberDef] = cython.cast(
-        cython.pointer[PyMemberDescrObject], descriptor
-    ).d_member
-    return member.offset if member.type == Py_T_OBJECT_EX else -1
+    return member_offset(getattr(cls, name, None))
 
 
 @cython.cfunc
