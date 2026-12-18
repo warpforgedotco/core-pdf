@@ -8,7 +8,6 @@ PdfDocument lists them as its methods.
 
 from __future__ import annotations
 
-import mmap
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -32,19 +31,12 @@ from core_pdf.impl.spec.s_07_security.standard import (
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
 from core_pdf.impl.spec.s_07_syntax.xref import key_for
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import parse_int
-lazy from core_pdf_cythonized import security_marker_present
 
 if TYPE_CHECKING:
     from core_pdf.impl.document.pdf_document import PdfDocument
 
 
 SECURITY_TRAILER_KEYS = frozenset({"Encrypt", "AuthCode"})
-
-
-def has_security_metadata_marker(data: bytes | mmap.mmap) -> bool:
-    # Encrypt or AuthCode anywhere, or the names /Encrypt and /AuthCode with #-escaped
-    # bytes, in one compiled pass instead of two full-file finds and a regex search.
-    return security_marker_present(data)
 
 
 def check_security_aliases(trailer: PdfDict, resolver: ObjectResolver) -> None:

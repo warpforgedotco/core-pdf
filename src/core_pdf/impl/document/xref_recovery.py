@@ -23,7 +23,7 @@ from core_pdf.impl.document.page_tree import (
     page_tree_extent,
     resolve_page_tree_node_type,
 )
-from core_pdf.impl.document.security import SECURITY_TRAILER_KEYS, has_security_metadata_marker
+from core_pdf.impl.document.security import SECURITY_TRAILER_KEYS
 from core_pdf.impl.document.source import (
     TRAILER_METADATA_KEYS,
     is_xref_stream_dictionary,
@@ -43,7 +43,7 @@ from core_pdf.impl.spec.s_07_syntax.xref import (
     iter_xref_revisions,
     merge_xref_sections,
 )
-lazy from core_pdf_cythonized import markers_present
+lazy from core_pdf_cythonized import markers_present, security_marker_present
 
 if TYPE_CHECKING:
     from core_pdf.impl.document.pdf_document import PdfDocument
@@ -482,7 +482,7 @@ def merge_recovered_trailer_metadata(self: PdfDocument[Any], trailer: PdfDict) -
     if not missing_keys:
         return trailer
     if SECURITY_TRAILER_KEYS.issuperset(missing_keys):
-        if not has_security_metadata_marker(self.raw_data):
+        if not security_marker_present(self.raw_data):
             return trailer
     elif not self.xref_was_recovered and not (
         any(
@@ -492,7 +492,7 @@ def merge_recovered_trailer_metadata(self: PdfDocument[Any], trailer: PdfDict) -
         )
         or (
             not SECURITY_TRAILER_KEYS.isdisjoint(missing_keys)
-            and has_security_metadata_marker(self.raw_data)
+            and security_marker_present(self.raw_data)
         )
     ):
         return trailer
@@ -523,7 +523,7 @@ def infer_trailer_metadata(self: PdfDocument[Any]) -> PdfDict:
     if (
         SECURITY_TRAILER_KEYS.issuperset(missing_keys)
         and metadata
-        and not has_security_metadata_marker(self.raw_data)
+        and not security_marker_present(self.raw_data)
     ):
         return metadata
 

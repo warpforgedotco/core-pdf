@@ -486,5 +486,5 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 
 **ICC.1**: Image technology colour management - ICC profile format (ICC.1:2022)
 
-- `core_pdf.impl.graphics.icc_profiles.cms_transform_block`: convert samples through an ICC profile to sRGB
+- `core_pdf.impl.graphics.icc_profiles.cms_transform`: convert samples through an ICC profile to sRGB
 - `core_pdf.impl.graphics.icc_profiles.parse_icc_transform_cached`: read an ICC profile's data colour space, channels and PCS

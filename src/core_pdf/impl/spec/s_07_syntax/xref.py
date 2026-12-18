@@ -93,11 +93,6 @@ def whitespace_to_space(rules: LexicalRules) -> bytes:
     return table
 
 
-def parse_xref_entry_line(line: bytes) -> tuple[int, int, bool]:
-    offset, generation, in_use, _ = parse_xref_entry_at(line, 0)
-    return offset, generation, in_use
-
-
 class XRefScanner:
     @staticmethod
     def find_startxref(
@@ -594,5 +589,4 @@ __all__ = (
     "overlay_xref_entries",
     "parse_object_marker_prefix",
     "parse_xref_entry_at",
-    "parse_xref_entry_line",
 )
