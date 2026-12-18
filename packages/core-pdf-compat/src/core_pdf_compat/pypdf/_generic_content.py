@@ -258,14 +258,20 @@ def _scanned_operations(
     # No word is one of core-pdf's object keywords, which its scanner drops with their
     # operands: pypdf reads R or obj in a content stream as an operator, and charges for it.
     scanner = ContentScanner(lexer.raw_data, KEYWORD_TOKENS, frozenset(), PdfName.of)
-    scanner.enable_strings(PdfString)
-    operands = scanner.operands
     limit = ContentStream._OPERATOR_LENGTH_LIMIT
     # A unit of work is at least a byte of the stream, so a stream shorter than the budget
     # needs only its longest arrays counted.
     uncounted = 0
     if work is not None and len(data) <= work.remaining:
         uncounted = min(work.array_limit, work.dictionary_limit)
+    # The scanner reads plain dictionaries up to the next operator before any is charged.
+    # A stream shorter than the budget cannot use it up, so that work is no more than the
+    # stream's length; a longer one gets each dictionary back, charged before the next is
+    # read, as pypdf charges it.
+    scanner.enable_strings(
+        PdfString, fill_slots=True, dictionaries=work is None or len(data) <= work.remaining
+    )
+    operands = scanner.operands
     while True:
         start = scanner.pos = lexer.pos
         charged = len(operands)

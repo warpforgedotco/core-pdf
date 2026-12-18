@@ -40,6 +40,8 @@ from cython.cimports.core_pdf_cythonized._content import (
     RESET_LINE_STYLE,
     PyList_SetSlice,
     PyOS_string_to_double,
+    new_slots2,
+    slot_offset,
 )
 from cython.cimports.cpython import array
 from cython.cimports.cpython.bytearray import (
@@ -48,19 +50,34 @@ from cython.cimports.cpython.bytearray import (
     PyByteArray_Resize,
 )
 from cython.cimports.cpython.bytes import PyBytes_AS_STRING, PyBytes_FromStringAndSize
+from cython.cimports.cpython.dict import PyDict_Size
 from cython.cimports.cpython.float import PyFloat_AS_DOUBLE, PyFloat_AsDouble, PyFloat_FromDouble
 from cython.cimports.cpython.list import PyList_Append, PyList_AsTuple, PyList_GET_SIZE
 from cython.cimports.cpython.long import PyLong_AsDouble, PyLong_FromLongLong, PyLong_FromString
 from cython.cimports.cpython.number import PyNumber_Float
+from cython.cimports.cpython.object import PyTypeObject
 from cython.cimports.libc.math import isfinite
 
 OPERAND_LIMIT = cython.declare(cython.Py_ssize_t, OPERAND_CAPACITY)
+# Whether the scanners made from now on make operands natively: strings without calling
+# string_type, integers without a bytes copy, and plain dictionaries without the Python
+# lexer. False reads as the scanner did before, for scripts/check_dispatch_events.py to
+# compare against; nothing else sets it.
+NATIVE_OPERANDS = True
 NUMBER_LIMIT = cython.declare(cython.Py_ssize_t, 16)
+# The names a scanner keeps made, by their bytes: past this many it starts again, so that the
+# names of a long stream, or of dictionaries it declined, are not all held while it lives.
+NAME_LIMIT = cython.declare(cython.Py_ssize_t, 4096)
 
 IS_SPACE = cython.declare(cython.bint[256])
 IS_DELIM = cython.declare(cython.bint[256])
 IS_NUMERIC_START = cython.declare(cython.bint[256])
 IS_DIGIT = cython.declare(cython.bint[256])
+# Inside a dictionary operand, the bytes every lexical rule set and every lexer reads alike:
+# white-space in each (NUL and vertical tab are not), and a name's regular characters (no
+# NUL, vertical tab, legacy brace delimiter, # escape or byte past ASCII).
+IS_COMMON_SPACE = cython.declare(cython.bint[256])
+IS_PLAIN_NAME = cython.declare(cython.bint[256])
 
 HEX_NIBBLE = cython.declare(cython.uchar[256])
 
@@ -87,6 +104,9 @@ for _i in (0x2B, 0x2D, 0x2E):
 for _i in range(0x30, 0x3A):
     IS_NUMERIC_START[_i] = 1
     IS_DIGIT[_i] = 1
+for _i in range(256):
+    IS_COMMON_SPACE[_i] = _i in (0x09, 0x0A, 0x0C, 0x0D, 0x20)
+    IS_PLAIN_NAME[_i] = 0x21 <= _i <= 0x7E and _i not in b"()<>[]{}/%#"
 
 
 @cython.cfunc
@@ -281,6 +301,17 @@ class ContentScanner:
     operators: dict
     operands = cython.declare(list, visibility="readonly")
     string_type: object
+    # Where string_type's data and is_literal slots are, to fill a new instance without
+    # calling the class; -1 when the caller did not vouch for it, or it is not a plain class
+    # with exactly those two slots.
+    string_data_offset: cython.Py_ssize_t
+    string_literal_offset: cython.Py_ssize_t
+    # Whether plain dictionary operands are read here rather than by the Python lexer.
+    read_dictionaries: cython.bint
+    # scan_operation's last operation's operands, beside the name it returns.
+    arguments: tuple
+    # NATIVE_OPERANDS when the scanner was made.
+    native_operands: cython.bint
 
     pending: cython.Py_ssize_t
     pending_value: cython.double[OPERAND_CAPACITY]
@@ -323,6 +354,11 @@ class ContentScanner:
         self.paths_loaded = False
         self.paths_changed = False
         self.string_type = None
+        self.string_data_offset = -1
+        self.string_literal_offset = -1
+        self.read_dictionaries = False
+        self.arguments = ()
+        self.native_operands = NATIVE_OPERANDS
         self.native_state = None
         self.native = None
 
@@ -628,18 +664,32 @@ class ContentScanner:
         return p
 
     @cython.cfunc
+    def integer(self, start: cython.Py_ssize_t, end: cython.Py_ssize_t) -> object:
+        # int() of the scanned integer from start to end: an optional sign, then digits,
+        # fewer than NUMBER_LIMIT bytes in all, so the value fits a long long.
+        b: cython.p_const_uchar = self.buf
+        word: bytes
+        q: cython.Py_ssize_t
+        negative: cython.bint
+        value: cython.longlong = 0
+        if not self.native_operands:
+            word = PyBytes_FromStringAndSize(
+                cython.cast(cython.p_const_char, (b + start)), end - start
+            )
+            return PyLong_FromString(word, cython.NULL, 10)
+        negative = b[start] == 0x2D
+        for q in range(start + (1 if negative or b[start] == 0x2B else 0), end):
+            value = value * 10 + (b[q] - 0x30)
+        return PyLong_FromLongLong(-value if negative else value)
+
+    @cython.cfunc
     @cython.exceptval(-1, check=False)
     def materialize(self) -> cython.int:
         i: cython.Py_ssize_t
-        word: bytes
         value: object
         for i in range(self.pending):
             if self.pending_integer[i]:
-                word = PyBytes_FromStringAndSize(
-                    cython.cast(cython.p_const_char, (self.buf + self.pending_start[i])),
-                    self.pending_end[i] - self.pending_start[i],
-                )
-                value = PyLong_FromString(word, cython.NULL, 10)
+                value = self.integer(self.pending_start[i], self.pending_end[i])
             else:
                 value = self.pending_value[i]
             PyList_Append(self.operands, value)
@@ -820,9 +870,46 @@ class ContentScanner:
         self.paths_changed = True
         return True
 
-    def enable_strings(self, string_type):
-        """Parse plain literal and hex strings as string_type(data, is_literal=...)."""
+    def enable_strings(self, string_type, *, fill_slots=False, dictionaries=True):
+        """Parse plain literal and hex strings as string_type(data, is_literal=...).
+
+        With fill_slots, which the caller passes only for a class whose __init__ stores its
+        two arguments and does nothing else, a plain class whose only slots are data and
+        is_literal is filled directly, without the call; any other class is called. With
+        dictionaries, plain dictionary operands are read here too, several in a call when
+        they run on; without, each is handed back to the Python lexer.
+        """
         self.string_type = string_type
+        self.string_data_offset = -1
+        self.string_literal_offset = -1
+        self.read_dictionaries = True if dictionaries else False
+        if (
+            fill_slots
+            and type(string_type) is type
+            and string_type.__bases__ == (object,)
+            and string_type.__new__ is object.__new__
+            and string_type.__dict__.get("__slots__") == ("data", "is_literal")
+            and string_type.__dictoffset__ == 0
+            and string_type.__weakrefoffset__ == 0
+        ):
+            data_offset = slot_offset(string_type.__dict__["data"])
+            literal_offset = slot_offset(string_type.__dict__["is_literal"])
+            if data_offset > 0 and literal_offset > 0:
+                self.string_data_offset = data_offset
+                self.string_literal_offset = literal_offset
+
+    @cython.cfunc
+    def new_string(self, data: bytes, literal: cython.bint) -> object:
+        # string_type(data, is_literal=literal).
+        if self.string_data_offset > 0 and self.native_operands:
+            return new_slots2(
+                cython.cast(cython.pointer(PyTypeObject), self.string_type),
+                self.string_data_offset,
+                data,
+                self.string_literal_offset,
+                True if literal else False,
+            )
+        return self.string_type(data, is_literal=True if literal else False)
 
     @cython.cfunc
     def scan_string(self, p: cython.Py_ssize_t, end_out: cython.p_Py_ssize_t) -> object:
@@ -845,7 +932,7 @@ class ContentScanner:
                     data = PyBytes_FromStringAndSize(
                         cython.cast(cython.p_const_char, (b + p + 1)), q - p - 1
                     )
-                    return self.string_type(data, is_literal=True)
+                    return self.new_string(data, True)
                 if c == 0x28 or c == 0x5C or c == 0x0D or c == 0x0A:
                     return None
                 q += 1
@@ -863,7 +950,114 @@ class ContentScanner:
                 cython.char, ((HEX_NIBBLE[b[p + 1 + 2 * i]] << 4) | HEX_NIBBLE[b[p + 2 + 2 * i]])
             )
         end_out[0] = q + 1
-        return self.string_type(data, is_literal=False)
+        return self.new_string(data, False)
+
+    @cython.cfunc
+    def dictionary_name(self, p: cython.Py_ssize_t, end_out: cython.p_Py_ssize_t) -> object:
+        # The name at p in a dictionary operand: one or more plain name bytes, then a byte
+        # that ends it for every lexer. None otherwise.
+        b: cython.p_const_uchar = self.buf
+        n: cython.Py_ssize_t = self.size
+        start: cython.Py_ssize_t = p
+        word: bytes
+        p += 1
+        while p < n and IS_PLAIN_NAME[b[p]]:
+            p += 1
+        if p == start + 1 or p >= n:
+            return None
+        if not (
+            IS_COMMON_SPACE[b[p]] or b[p] == 0x2F or b[p] == 0x3E or b[p] == 0x28 or b[p] == 0x3C
+        ):
+            return None
+        word = PyBytes_FromStringAndSize(cython.cast(cython.p_const_char, (b + start)), p - start)
+        end_out[0] = p
+        return self.name(word)
+
+    @cython.cfunc
+    def name(self, word: bytes) -> object:
+        # make_name of the name word spells, slash and all, kept for the next time.
+        value = self.names.get(word)
+        if value is None:
+            if PyDict_Size(self.names) >= NAME_LIMIT:
+                self.names.clear()
+            value = self.names[word] = self.make_name(word[1:])
+        return value
+
+    @cython.cfunc
+    def scan_dictionary(self, p: cython.Py_ssize_t, end_out: cython.p_Py_ssize_t) -> object:
+        # The dictionary operand at p, when every lexer reads it alike and to a dictionary:
+        # << and >> around names, each once, with values that are names, integers or the
+        # strings scan_string reads, apart only by white-space, and no stream keyword or
+        # comment after. None for anything else, which the Python lexer then reads, raising
+        # or recovering as it does.
+        b: cython.p_const_uchar = self.buf
+        n: cython.Py_ssize_t = self.size
+        values: dict = {}
+        q = cython.declare(cython.Py_ssize_t)
+        start: cython.Py_ssize_t
+        c: cython.uchar
+        entries: cython.Py_ssize_t
+        p += 2
+        while True:
+            while p < n and IS_COMMON_SPACE[b[p]]:
+                p += 1
+            if p >= n:
+                return None
+            if b[p] == 0x3E:
+                if p + 1 < n and b[p + 1] == 0x3E:
+                    p += 2
+                    break
+                return None
+            if b[p] != 0x2F:
+                return None
+            key = self.dictionary_name(p, cython.address(q))
+            if key is None:
+                return None
+            p = q
+            while p < n and IS_COMMON_SPACE[b[p]]:
+                p += 1
+            if p >= n:
+                return None
+            c = b[p]
+            if c == 0x2F:
+                value = self.dictionary_name(p, cython.address(q))
+                if value is None:
+                    return None
+                p = q
+            elif c == 0x28 or (c == 0x3C and not (p + 1 < n and b[p + 1] == 0x3C)):
+                value = self.scan_string(p, cython.address(q))
+                if value is None:
+                    return None
+                p = q
+            elif IS_DIGIT[c] or c == 0x2D or c == 0x2B:
+                start = p
+                if c == 0x2D or c == 0x2B:
+                    p += 1
+                if p >= n or not IS_DIGIT[b[p]]:
+                    return None
+                while p < n and IS_DIGIT[b[p]]:
+                    p += 1
+                if p - start >= NUMBER_LIMIT or p >= n:
+                    return None
+                # Not a real, a reference's first number, or anything run into the digits.
+                if not (IS_COMMON_SPACE[b[p]] or b[p] == 0x2F or b[p] == 0x3E):
+                    return None
+                value = self.integer(start, p)
+            else:
+                return None
+            entries = PyDict_Size(values)
+            values[key] = value
+            # A repeated key, which the lexers report or recover from, each its own way.
+            if PyDict_Size(values) == entries:
+                return None
+        q = p
+        while q < n and (IS_COMMON_SPACE[b[q]] or b[q] == 0x00):
+            q += 1
+        # A stream keyword makes the dictionary a stream's, and a comment may hide one.
+        if q < n and (b[q] == 0x73 or b[q] == 0x25):
+            return None
+        end_out[0] = p
+        return values
 
     @cython.cfunc
     def scan_numeric_array(self, p: cython.Py_ssize_t) -> object:
@@ -874,7 +1068,6 @@ class ContentScanner:
         digits_after: cython.Py_ssize_t
         has_dot: cython.bint
         end = cython.declare(cython.p_char)
-        word: bytes
         value: object
         string_end: cython.Py_ssize_t = 0
         values: list = []
@@ -925,10 +1118,7 @@ class ContentScanner:
                     ),
                 )
             else:
-                word = PyBytes_FromStringAndSize(
-                    cython.cast(cython.p_const_char, (b + start)), p - start
-                )
-                PyList_Append(values, PyLong_FromString(word, cython.NULL, 10))
+                PyList_Append(values, self.integer(start, p))
 
     def run(
         self,
@@ -961,15 +1151,17 @@ class ContentScanner:
                 if self.pending:
                     self.materialize()
                 self.flush_paths()
-            if type(result) is tuple:
+            if type(result) is str:
                 lexer.pos = self.cursor
+                name = result
+                operands = self.arguments
             else:
                 result = fallback(result)
                 if result is None:
                     return None
                 if result is False:
                     continue
-            name, operands = result
+                name, operands = result
             handler = handlers.get(name)
             if handler is None:
                 continue
@@ -987,8 +1179,13 @@ class ContentScanner:
                 return child
 
     def next_operation(self):
+        """The next operation as (name, operands), or the position of a token to hand to
+        the Python lexer."""
         try:
-            return self.scan_operation()
+            result = self.scan_operation()
+            if type(result) is str:
+                return result, self.arguments
+            return result
         finally:
             if self.pending:
                 self.materialize()
@@ -996,6 +1193,8 @@ class ContentScanner:
 
     @cython.cfunc
     def scan_operation(self) -> object:
+        # The next operation's name, its operands left in arguments; or, as an int, the
+        # position of a token the scanner leaves to the Python lexer, or of the end.
         b: cython.p_const_uchar = self.buf
         n: cython.Py_ssize_t = self.size
         p: cython.Py_ssize_t
@@ -1079,9 +1278,20 @@ class ContentScanner:
                     cython.cast(cython.p_const_char, (b + start)), p - start
                 )
                 self.cursor = p
-                value = self.names.get(word)
+                value = self.name(word)
+                if PyList_GET_SIZE(operands) + self.pending < OPERAND_LIMIT:
+                    if self.pending:
+                        self.materialize()
+                    PyList_Append(operands, value)
+                continue
+
+            if c == 0x3C and p + 1 < n and b[p + 1] == 0x3C:
+                if not (self.native_operands and self.read_dictionaries):
+                    return p
+                value = self.scan_dictionary(p, cython.address(q))
                 if value is None:
-                    value = self.names[word] = self.make_name(word[1:])
+                    return p
+                self.cursor = q
                 if PyList_GET_SIZE(operands) + self.pending < OPERAND_LIMIT:
                     if self.pending:
                         self.materialize()
@@ -1147,4 +1357,5 @@ class ContentScanner:
             PyList_SetSlice(operands, 0, PyList_GET_SIZE(operands), cython.NULL)
             if name in self.object_keywords:
                 continue
-            return name, arguments
+            self.arguments = arguments
+            return name
