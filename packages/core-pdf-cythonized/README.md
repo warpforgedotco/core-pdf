@@ -181,7 +181,7 @@ A kernel earns its place by clearing two bars, in order:
 2. **Scalar, on data too small for its abstraction.** The work is arithmetic,
    and the data is too small to amortize the per-call overhead of whatever is
    running it. That abstraction is usually the CPython interpreter, but numpy
-   counts too: `signed_area_coverage` had no Python loop at all — it ran about
+   counts too: the first coverage kernel's Python had no loop at all — it ran about
    thirty array operations to fill a forty-pixel buffer, and a scalar C loop
    beat it 4.3x. The inverse also holds, so check the size distribution before
    assuming: numpy wins once the arrays are genuinely large.
@@ -208,14 +208,11 @@ Nothing checks the result on the platforms that build wheels.
 
 | kernel | replaces | measured |
 | ------ | -------- | -------- |
-| `cubic_sample_times` | `cubic_sample_times` and its `cubic_is_flat` helper in `core_pdf.impl.fonts_font_program` (deleted) | 7.57x on the kernel; 3.7% of a glyph-outline page, 0% on pages needing no outlines |
-| `signed_area_coverage` | `signed_area_coverage` and `group_offsets` in `core_pdf.impl.render.paths` (deleted) | 4.26x on the kernel; ~20% off full render on glyph-heavy pages |
 | `blend_normal_alpha_array_numpy` | `blend_normal_alpha_array_numpy` in `core_pdf.impl.render.blend` (deleted) | 9.04x on the kernel, over 26,315 calls averaging 38 elements |
 | `fill_rect_coverage` | the blend and group-plane records of `fill_rect`'s partially covered rectangles, and their two coverage-plane calls (deleted; the coverage plane was first `rect_coverage_plane`, 8.57x over the numpy `rect_coverage_plane` in `core_pdf.impl.render.paths`, -21% on a vector-heavy page render) | five kernel round trips per rectangle become one pass; -5% render on final-r3-report-emergency p4, test_2533, chinese-tables |
 | `outline_edges` | `core_pdf.impl.render.commands` (edge half only) | 2.01x on the kernel; -2.5 to -4.4% on text-page render |
 | `glyph_outline_edges` | the translation and the four numpy bound reductions around `outline_edges` in `core_pdf.impl.render.commands.transformed_outline` (deleted), then the linear part of the glyph matrix, `xs * a + ys * c` and `xs * b + ys * d`, with its cache (`GlyphOutlineArrays.linear_columns`, deleted); `scripts/check_glyph_outline_edges.py` compares it with that numpy over every outline the corpus draws, under random matrices and on edge cases | six array operations per drawn glyph become one call; -5% on ISO 32000-2 text-page render. The four bounds are one pass per column since, not four scans whose runtime min-or-max select kept the compiler from vectorizing: 3.1 to 2.1 us on a 58-point glyph, -7% on lyft text-page render. Placing the points itself saved the cache's key and lookup on every glyph and four numpy operations on each new glyph and matrix: part of -7% on pr-138 and -11% on layout-parser render |
-| `glyph_coverage_plane` | the device-edge preparation in `core_pdf.impl.render.raster_fills.fill_path` (deleted) | 8.3us of numpy prep per call removed, against 3.3us of actual coverage; -10.6% / -7.5% on text-page render |
-| `fill_glyph_coverage` | the uint8 quantization of that plane, its blend and both group-plane records in `fill_path` (deleted) | four kernel round trips and two numpy passes per glyph become one pass; text-page render -6% (ISO 32000-2) / -8% (lyft, glyphs in knockout groups) |
+| `fill_glyph_coverage` | the device-edge preparation in `core_pdf.impl.render.raster_fills.fill_path`, the uint8 quantization of its coverage plane, its blend and both group-plane records in `fill_path` (deleted) | four kernel round trips and two numpy passes per glyph become one pass; text-page render -6% (ISO 32000-2) / -8% (lyft, glyphs in knockout groups) |
 | `sample_opaque_pixels` | the tiled advanced-indexing gather of `core_pdf.impl.render.raster_images.blit_opaque_sampled_tiles` (deleted) | one byte copy per pixel instead of a scratch tile and a copy; PyMuPDF test_5001 render 0.80 to 0.65 s |
 | `interleave_soft_mask` | the gather and two strided copies of `core_pdf.impl.graphics.images.apply_soft_mask` (deleted) | 10x on a 12-megapixel image with a half-size mask (128 to 13 ms) |
 | `supersampled_coverage_plane` | the 4x4 supersampling deltas loop of `core_pdf.impl.render.raster_fills.fill_path` (deleted), which is what even-odd fills took | 15,426 corpus fills in 0.2 s against about 4.7 s; -31% on test_3806 rasterize (5.55 to 3.85 s), the slowest page in the corpus |
@@ -257,8 +254,8 @@ Nothing checks the result on the platforms that build wheels.
 | `glyph_feature_cells` | the numpy cell measurement of `core_pdf.impl.fonts.cff_repair.feature_from_contours` (deleted), which keeps `feature_from_points` for the non-finite inputs the kernel declines | 57 to 18 us per glyph feature over the NASA CMap sample's CFF repair glyphs (about 200 points each), where some twenty array operations ran on arrays too small to amortize them |
 | `outline_coordinate_arrays` | the list build and two `numpy.asarray` calls of `core_pdf.impl.fonts.glyph_geometry.outline_arrays` (deleted) | 16.8 to 3.0 us per glyph outline over 919 corpus render outlines (median 202 points) |
 
-`area_coverage_plane`, `glyph_coverage_plane`, `fill_glyph_coverage`,
-`fill_glyph_knockout` and `signed_area_coverage` share one row engine: the dense sums of
+`area_coverage_plane`, `fill_glyph_coverage` and `fill_glyph_knockout` share one row
+engine: the dense sums of
 signed areas for a small window and row-by-row sums for a large one, each cell's sum added in
 the same order, and an exact measure, from the outline's pieces alone, for the rows whose
 windings meet inside a pixel (+1 against -1, or beyond 1), where those sums cancel or count
