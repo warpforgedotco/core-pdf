@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Protocol, TypeAlias
 
@@ -133,17 +133,7 @@ TableQuality: TypeAlias = tuple[int, int, float, int, int]
 @dataclass(frozen=True, slots=True)
 class TableCandidate:
     table: Table
-    cached_facts: TableFacts | None = None
-
-    def __eq__(self, other: object) -> bool:
-        if self is other:
-            return True
-        if other.__class__ is not self.__class__:
-            return NotImplemented
-        return self.table == other.table
-
-    def __hash__(self) -> int:
-        return hash(self.table)
+    cached_facts: TableFacts | None = field(default=None, compare=False)
 
     @property
     def facts(self) -> TableFacts:

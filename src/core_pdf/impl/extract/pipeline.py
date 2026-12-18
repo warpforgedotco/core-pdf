@@ -108,9 +108,6 @@ def stage_matches(stage: Stage, anchor: StageAnchor) -> bool:
 class PagePipeline:
     stages: tuple[Stage, ...]
 
-    def __hash__(self) -> int:
-        return hash(self.stages)
-
     def run(self, extraction: PageExtraction, context: ExtractionScope) -> PageState:
         context.raise_if_cancelled()
         state = PageState(extraction.capture.observations)
