@@ -5,30 +5,18 @@ from __future__ import annotations
 import hashlib
 import logging
 import sys
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable
 from copy import copy, replace
 from io import BytesIO, IOBase
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, NoReturn, cast
-lazy import secrets
 
-from core_pdf.impl.base.types import PdfReference
 from core_pdf.impl.document.object_writer import serialize_object
 from core_pdf.impl.spec.exceptions import PdfParseError as CorePdfParseError
-lazy from core_pdf.impl.document.editing import (
-    TRAILER_KEYS,
-    EditableDocument,
-    SavedPdf,
-    file_header,
-    references_in,
-    serialize_body,
-)
-lazy from core_pdf.impl.spec.s_07_security.output import describe_encryption
-lazy from core_pdf.impl.spec.s_07_syntax.serialize import ObjectLayout
 
 from ._doc_common import DocumentInformation, PdfDocCommon, _VirtualList, highest_header
-from ._encryption import EncryptAlgorithm, Encryption
-from ._generic_trees import EmbeddedFile, NamedReferenceLink, ReferenceLink, extract_links
+from ._encryption import Encryption
+from ._generic_trees import EmbeddedFile, ReferenceLink, extract_links
 from ._images import ImageFile, VirtualListImages, content_stream_images, image_ids, page_image
 from ._page_merge import (
     Transformation,
@@ -40,7 +28,6 @@ from ._page_merge import (
     transfer_rotation,
     transform_page,
 )
-from ._page_tree import flatten_page_tree
 from ._text import (
     ALL_ORIENTATIONS,
     TextOptions,
@@ -50,12 +37,13 @@ from ._text import (
     irregular_contents,
     irregular_dictionaries_reported,
 )
+from ._writer_clone import CloneWriter
 from ._writer_edit import EditWriter
 from ._writer_forms import FormWriter
 from ._writer_merge import MergeWriter
 from ._writer_outline import OutlineWriter
+from ._writer_save import SaveWriter
 from .actions import Action
-from .constants import UserAccessPermissions
 from .errors import (
     DeprecationError,
     LimitReachedError,
@@ -64,10 +52,8 @@ from .errors import (
     PyPdfError,
 )
 from .generic import (
-    _SCALAR_TYPES,
     PAGE_FIT,
     ArrayObject,
-    ByteStringObject,
     ContentStream,
     Destination,
     DictionaryObject,
@@ -80,8 +66,6 @@ from .generic import (
     StreamObject,
     TextStringObject,
     ViewerPreferences,
-    _trimmed_ignore_fields,
-    core_reference,
     create_string_object,
     is_null_or_none,
     to_core,
@@ -99,9 +83,6 @@ LAYOUTS = (
     "/TwoPageRight",
 )
 MODES = ("/UseNone", "/UseOutlines", "/UseThumbs", "/FullScreen", "/UseOC", "/UseAttachments")
-
-
-ALL_DOCUMENT_PERMISSIONS = UserAccessPermissions.all()
 
 
 def _page_resources(page: Any) -> Any:
@@ -592,7 +573,9 @@ def _digest_core(core: Any) -> bytes:
     return hashlib.blake2b(serialize_object(core), digest_size=16).digest()
 
 
-class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon):
+class PdfWriter(
+    OutlineWriter, MergeWriter, EditWriter, FormWriter, CloneWriter, SaveWriter, PdfDocCommon
+):
     def __init__(
         self,
         fileobj: Any = "",
@@ -820,7 +803,7 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
         return IndirectObject(self._objects.index(obj) + 1, 0, self)
 
     @property
-    def root_object(self) -> DictionaryObject:
+    def root_object(self) -> DictionaryObject:  # ty: ignore[invalid-property-type-override]
         return self._root_object
 
     @property
@@ -1006,399 +989,6 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
         if clean and reference is not None:
             self._replace_object(reference, NullObject())
 
-    def _import_page(self, page: Any, fields: list[Any]) -> PageObject:
-        reference = page.indirect_reference
-        owner = getattr(reference, "pdf", None)
-        translated = self._translation(owner)
-        # A page gets a dictionary of its own each time, as in pypdf, even if a link copied it
-        # before: that copy stays, and the link keeps pointing at it.
-        output: Any = PageObject()
-        # pypdf's clone passes the excluded keys down to every level below the page, so a
-        # page a link reaches is copied without its /Parent. A key after a number n is left
-        # out only n levels deep: [1, "/B"] drops the page's /B, not a font's.
-        fields = _trimmed_ignore_fields(fields)
-        excluded = {key for key in fields if isinstance(key, str)}
-        number = self._add_object(output).idnum
-        if reference is not None:
-            # A copy a link made earlier stays in the file unreached once the link is
-            # patched to this one, as in pypdf. It duplicates a page still in the document,
-            # so its being written hides nothing removed, and _report_save does not warn.
-            if (earlier := translated.get(reference.idnum)) is not None:
-                self._superseded_pages.add(earlier)
-            translated[reference.idnum] = number
-        for key, value in dict.items(page):
-            if key not in excluded:
-                dict.__setitem__(output, key, self._import(value, owner, fields))
-        for key in ("/Resources", "/MediaBox", "/CropBox", "/Rotate"):
-            if key not in output and key not in excluded:
-                inherited = page.get_inherited(key)
-                if inherited is not None:
-                    dict.__setitem__(
-                        output, NameObject(key), self._import(inherited, owner, fields)
-                    )
-        return output
-
-    def _import(self, value: Any, owner: Any, fields: Sequence[Any] = ()) -> Any:
-        """Copy a value from another document, with what it refers to.
-
-        Objects are numbered depth first, as pypdf does. Work goes on a stack of generators
-        rather than through recursion, as a real outline can be longer than Python's stack.
-        """
-        outermost = not self._importing
-        if outermost:
-            # pypdf's clone keeps one set of the items it reached along linked lists.
-            self._chain_visited = set()
-            self._importing = True
-        try:
-            pending: list[Iterator[None]] = []
-            output = self._bring(value, owner, pending, fields)
-            while pending:
-                if next(pending[-1], self) is self:
-                    pending.pop()
-        finally:
-            if outermost:
-                self._importing = False
-        return output
-
-    def _bring(
-        self,
-        value: Any,
-        owner: Any,
-        pending: list[Any],
-        fields: Sequence[Any] = (),
-        target: Any = None,
-    ) -> Any:
-        """`target`, if not None, is what `value`, a reference, has just been read as."""
-        if type(value) in _SCALAR_TYPES:
-            return value
-        if isinstance(value, IndirectObject):
-            if value.pdf is self:
-                return value
-            # A page built outside a writer can hold references from several documents.
-            owner = value.pdf
-            translated = self._translation(owner)
-            if value.idnum in translated:
-                return self._numbered_reference(translated[value.idnum])
-            if target is None:
-                target = value.get_object()
-            if target is None:
-                target = NullObject()
-            duplicate = self._empty_copy(target)
-            if duplicate is target:
-                # A plain value is shared with the source, which must keep its own reference.
-                duplicate = copy(target)
-                duplicate.indirect_reference = None
-            reference = self._add_object(duplicate)
-            translated[value.idnum] = reference.idnum
-            if isinstance(target, (DictionaryObject, ArrayObject)):
-                pending.append(self._fill_copy(duplicate, target, owner, pending, fields))
-            return reference
-        duplicate = self._empty_copy(value)
-        if duplicate is value:
-            return value
-        pending.append(self._fill_copy(duplicate, value, owner, pending, fields))
-        # A page built outside a writer can hold a stream directly, which PDF does not allow.
-        return self._add_object(duplicate) if isinstance(duplicate, StreamObject) else duplicate
-
-    def _numbered_reference(self, number: int) -> IndirectObject:
-        """The reference to object `number`: the object's own, shared as pypdf's clone shares
-        it, when it still names that object; otherwise a new one.
-        """
-        found = self._objects[number - 1] if 0 < number <= len(self._objects) else None
-        reference = getattr(found, "indirect_reference", None)
-        if (
-            type(reference) is IndirectObject
-            and reference.pdf is self
-            and reference.idnum == number
-            and reference.generation == 0
-        ):
-            return reference
-        return IndirectObject(number, 0, self)
-
-    @staticmethod
-    def _empty_copy(value: Any) -> Any:
-        if isinstance(value, StreamObject):
-            duplicate = (
-                ContentStream(None, None) if isinstance(value, ContentStream) else type(value)()
-            )
-            # The stored bytes stay encoded, so they keep matching the copied /Filter.
-            duplicate._data = value._stored_data()
-            return duplicate
-        if isinstance(value, DictionaryObject):
-            return DictionaryObject()
-        if isinstance(value, ArrayObject):
-            return ArrayObject()
-        return value
-
-    def _bring_array_item(
-        self, item: Any, owner: Any, pending: list[Any], fields: Sequence[Any]
-    ) -> Any:
-        """pypdf gives a stream in an array its own copy each time, so pages stop sharing it."""
-        if type(item) in _SCALAR_TYPES:
-            return item
-        if isinstance(item, IndirectObject) and item.pdf is not self:
-            target = item.get_object()
-            if isinstance(target, StreamObject):
-                duplicate = self._empty_copy(target)
-                reference = self._add_object(duplicate)
-                pending.append(self._fill_copy(duplicate, target, item.pdf, pending, fields))
-                return reference
-            # Read once: reading it again gives the same value, or another copy of it.
-            return self._bring(item, owner, pending, fields, target)
-        return self._bring(item, owner, pending, fields)
-
-    def _number_chains(
-        self,
-        value: DictionaryObject,
-        duplicate: Any,
-        owner: Any,
-        pending: list[Any],
-        fields: Sequence[Any],
-    ) -> None:
-        """Number a linked list in order before its items are filled, as pypdf does.
-
-        Each copy gets its link first, so the link key comes first in it. Filling the first
-        item then follows its back link to `value`, so `value` finishes before the items, and
-        that item holds the back link second. pypdf does this unless `value` was itself reached
-        along a list, which its clone tracks in `visited`.
-        """
-        kind_resolved = False
-        kind: Any = None
-        for key, back in (("/Next", "/Prev"), ("/Prev", "/Next"), ("/N", "/V"), ("/V", "/N")):
-            if key not in value or key in fields:
-                continue
-            if not kind_resolved:
-                kind = value.get_resolved("/Type")
-                kind_resolved = True
-            start = len(pending)
-            current: Any = value
-            holder = duplicate
-            members: list[tuple[Any, Any]] = []
-            while key in current:
-                link = dict.__getitem__(current, key)
-                if not isinstance(link, IndirectObject) or link.pdf is self:
-                    break
-                current = link.get_object()
-                if not isinstance(current, DictionaryObject):
-                    break
-                other = current.get_resolved("/Type")
-                if kind is not None and other is not None and kind != other:
-                    break
-                if link.idnum in self._translation(link.pdf):
-                    break
-                reference = self._bring(link, owner, pending, fields)
-                if not isinstance(holder, DictionaryObject) or key in holder:
-                    break
-                dict.__setitem__(holder, NameObject(key), reference)
-                self._chain_visited.add((id(link.pdf), link.idnum))
-                holder = reference.get_object() if isinstance(reference, IndirectObject) else None
-                members.append((current, holder))
-            if len(pending) == start and not members:
-                continue
-            chain = list(reversed(pending[start:]))
-            del pending[start:]
-            if members and self._fills_head_first(value, duplicate, members[0], back):
-                # Below the generator filling `value`, so these run once it is done.
-                pending[start - 1 : start - 1] = chain
-            else:
-                pending.extend(chain)
-
-    def _fills_head_first(
-        self, value: DictionaryObject, duplicate: Any, first: tuple[Any, Any], back: str
-    ) -> bool:
-        source, copy = first
-        link = dict.get(source, back)
-        head = getattr(value, "indirect_reference", None)
-        if not isinstance(link, IndirectObject) or head is None or not isinstance(copy, dict):
-            return False
-        if (link.idnum, link.generation) != (head.idnum, head.generation) or back in copy:
-            return False
-        if (id(head.pdf), head.idnum) in self._chain_visited:
-            return False
-        kinds = {source.get_resolved("/Type"), value.get_resolved("/Type")} - {None}
-        if len(kinds) > 1:
-            return False
-        reference = getattr(duplicate, "indirect_reference", None)
-        if reference is None:
-            return False
-        dict.__setitem__(copy, NameObject(back), reference)
-        return True
-
-    def _fill_copy(
-        self, duplicate: Any, value: Any, owner: Any, pending: list[Any], fields: Sequence[Any] = ()
-    ) -> Iterator[None]:
-        if isinstance(value, DictionaryObject):
-            # As pypdf's DictionaryObject._clone: each level counts down the limited keys.
-            if fields:
-                fields = _trimmed_ignore_fields(fields)
-            before = len(pending)
-            self._number_chains(value, duplicate, owner, pending, fields)
-            if len(pending) != before:
-                yield
-            for key, item in dict.items(value):
-                if key in fields:
-                    continue
-                if type(item) in _SCALAR_TYPES:
-                    dict.__setitem__(duplicate, key, item)
-                    continue
-                before = len(pending)
-                dict.__setitem__(duplicate, key, self._bring(item, owner, pending, fields))
-                if len(pending) != before:
-                    yield
-        elif isinstance(value, ArrayObject):
-            # ArrayObject keeps list's iteration; a subclass may not.
-            for item in value if type(value) is ArrayObject else list.__iter__(value):
-                if type(item) in _SCALAR_TYPES:
-                    duplicate.append(item)
-                    continue
-                before = len(pending)
-                duplicate.append(self._bring_array_item(item, owner, pending, fields))
-                if len(pending) != before:
-                    yield
-
-    def clone_reader_document_root(self, reader: Any) -> None:
-        self._info_obj = None
-        if self.incremental:
-            self._clone_in_place(reader)
-        else:
-            self._objects.clear()
-            self._id_translated.clear()
-            root = self._import(reader.trailer.raw_get("/Root"), reader)
-            self._root_object = root.get_object()
-            self._add_object(self._root_object)
-            self._pages = self._add_object(self._root_object["/Pages"])
-            self._root_object[NameObject("/Pages")] = self._pages
-        self._check_trailer_size(reader)
-        # Before flattening, which moves inherited entries into the pages as pypdf does.
-        if self.incremental:
-            # One core form per object serves both the hashes and the reachability walk.
-            self._write_cores = {}
-            try:
-                self._original_hash = [
-                    None if item is None else _digest_core(self._core_form(index))
-                    for index, item in enumerate(self._objects)
-                ]
-                self._original_reachable = set(self._reachable())
-            finally:
-                self._write_cores = None
-        self._flatten()
-        for page in self.flattened_pages:
-            self._replace_object(page.indirect_reference, page)
-            if not self.incremental:
-                page[NameObject("/Parent")] = self._pages
-        if not self.incremental:
-            # pypdf lists every page under the root and leaves /Count alone. The nodes this
-            # leaves unreached are still written, as every object is.
-            references = [page.indirect_reference for page in self.flattened_pages]
-            self._pages.get_object()[NameObject("/Kids")] = ArrayObject(references)
-
-    def _collect_incremental_clone_object_ids(self, reader: Any) -> list[int]:
-        found = {number for entry in reader.xref.values() for number in entry}
-        numbers = sorted((found | set(reader.xref_objStm)) - {0})
-        if len(numbers) > self._count_limit:
-            raise LimitReachedError(
-                f"Incremental clone object count {len(numbers)} exceeds "
-                f"maximum allowed count {self._count_limit}."
-            )
-        if numbers and numbers[-1] > self._id_limit:
-            raise LimitReachedError(
-                f"Incremental clone object ID {numbers[-1]} exceeds "
-                f"maximum allowed ID {self._id_limit}."
-            )
-        return numbers
-
-    def _clone_in_place(self, reader: Any) -> None:
-        """Copy every object under its own number, as an update has to refer to them."""
-        numbers = self._collect_incremental_clone_object_ids(reader)
-        generations = {
-            number: generation for generation, entry in reader.xref.items() for number in entry
-        }
-        self._objects = [None] * (numbers[-1] if numbers else 0)
-        for number in numbers:
-            generation = generations.get(number, 0)
-            target = reader.get_object(IndirectObject(number, generation, reader))
-            if target is None or isinstance(target, NullObject):
-                continue
-            duplicate = self._same_numbers(target)
-            duplicate.indirect_reference = IndirectObject(number, generation, self)
-            self._objects[number - 1] = duplicate
-        reference = reader.trailer.raw_get("/Root")
-        self._root_object = self._objects[reference.idnum - 1]
-        self._pages = self._same_numbers(self._root_object.raw_get("/Pages"))
-
-    def _same_numbers(self, value: Any) -> Any:
-        if isinstance(value, IndirectObject):
-            return IndirectObject(value.idnum, value.generation, self)
-        duplicate = self._empty_copy(value)
-        if isinstance(value, DictionaryObject):
-            for key, item in dict.items(value):
-                dict.__setitem__(duplicate, key, self._same_numbers(item))
-        elif isinstance(value, ArrayObject):
-            duplicate.extend(self._same_numbers(item) for item in list.__iter__(value))
-        elif duplicate is value:
-            duplicate = copy(value)
-            duplicate.indirect_reference = None
-        return duplicate
-
-    def _check_trailer_size(self, reader: Any) -> None:
-        size = reader.trailer.get_resolved("/Size")
-        count = len(self._objects)
-        if isinstance(size, int) and count > size:
-            message = f"Object count {count} exceeds defined trailer size {size}"
-            if self.strict:
-                raise PdfReadError(message)
-            logger.warning(message)
-
-    def _flatten(self, list_only: bool = False) -> None:
-        """List the pages, moving what they inherit from the tree into each of them."""
-        self.flattened_pages = cast(Any, None)
-
-        def make_page(
-            node: DictionaryObject, reference: IndirectObject | None, inherit: dict[str, Any]
-        ) -> PageObject:
-            page = PageObject(self, reference)
-            if reference is not None or not list_only:
-                for key, item in dict.items(node):
-                    dict.__setitem__(page, key, item)
-            for key, item in inherit.items():
-                if key not in page:
-                    dict.__setitem__(page, NameObject(key), item)
-            return page
-
-        pages = self.root_object.get("/Pages", NullObject()).get_object()
-        self.flattened_pages = flatten_page_tree(
-            pages,
-            strict=self.strict,
-            make_page=make_page,
-            inherited_value=lambda node, key: node.raw_get(key),
-            count_own_entries=lambda reference: reference is not None or not list_only,
-        )
-
-    def clone_document_from_reader(self, reader: Any, after_page_append: Any = None) -> None:
-        self.clone_reader_document_root(reader)
-        info = reader.trailer.get("/Info") if not isinstance(reader, PdfWriter) else None
-        if not is_null_or_none(info):
-            target = cast(Any, info).get_object()
-            if isinstance(info, IndirectObject) and self.incremental:
-                self._info_obj = IndirectObject(info.idnum, info.generation, self)
-            elif isinstance(info, IndirectObject):
-                # pypdf 7.0.0 clones the information dictionary with what it refers to: it is
-                # numbered first, then its values.
-                self._info_obj = self._import(info, reader)
-            else:
-                self._info_obj = self._add_object(self._import(target, reader))
-        identifier = reader.trailer.get_resolved("/ID")
-        if isinstance(identifier, ArrayObject):
-            self._ID = ArrayObject(
-                ByteStringObject(item.get_original_bytes())
-                if isinstance(item, TextStringObject)
-                else item
-                for item in identifier
-            )
-        if callable(after_page_append):
-            for page in self.flattened_pages:
-                after_page_append(page)
-
     def append_pages_from_reader(self, reader: Any, after_page_append: Any = None) -> None:
         for index in range(len(reader.pages)):
             page = self.add_page(reader.pages[index])
@@ -1515,243 +1105,6 @@ class PdfWriter(OutlineWriter, MergeWriter, EditWriter, FormWriter, PdfDocCommon
         if index not in cores:
             cores[index] = to_core(self._objects[index])
         return cores[index]
-
-    def write_stream(self, stream: Any) -> None:
-        if hasattr(stream, "mode") and "b" not in stream.mode:
-            logger.warning(
-                "File <%s> to write to is not in binary mode. It may not be written to correctly.",
-                stream.name,
-            )
-        self._resolve_links()
-        self._write_cores = {}
-        try:
-            if (
-                self.incremental
-                and self._reader.is_encrypted
-                and len(self.list_objects_in_increment()) > 0
-            ):
-                raise NotImplementedError(
-                    "Writing incremental updates of encrypted PDF files is currently not supported."
-                )
-            data = self.write_bytes()
-        finally:
-            self._write_cores = None
-            self._write_increment = None
-        stream.write(data)
-
-    def _resolve_links(self) -> None:
-        """Aim the links of added pages at the copies of their target pages, as pypdf does."""
-        known_names: set[str] | None = None
-        for new_link, old_link in self._unresolved_links:
-            old_page = old_link.find_referenced_page()
-            if not old_page:
-                continue
-            new_page = self._merged_in_pages.get(old_page)
-            if new_page is None:
-                continue
-            if isinstance(new_link, NamedReferenceLink):
-                if known_names is None:
-                    known_names = set(self.named_destinations)
-                new_link.patch_reference(self, new_page, known_names=known_names)
-            else:
-                new_link.patch_reference(self, new_page)
-
-    def generate_file_identifiers(self) -> None:
-        """Random file identifiers, as pypdf 7.0.0 makes them (#4366): the first is kept once
-        set, the second changes each time.
-        """
-        if self._ID:
-            first = self._ID[0]
-            second = ByteStringObject(secrets.token_bytes(16))
-        else:
-            first = ByteStringObject(secrets.token_bytes(16))
-            second = first
-        self._ID = ArrayObject((first, second))
-
-    def encrypt(
-        self,
-        user_password: str,
-        owner_password: str | None = None,
-        use_128bit: bool = True,
-        permissions_flag: UserAccessPermissions = ALL_DOCUMENT_PERMISSIONS,
-        *,
-        algorithm: str | None = None,
-    ) -> None:
-        """Encrypt the written file, as pypdf does. Only the key is kept, not the passwords."""
-        if self.incremental:
-            raise NotImplementedError(
-                "Encrypting incremental PDF files is currently not supported."
-            )
-        if algorithm is None:
-            chosen = EncryptAlgorithm.RC4_128 if use_128bit else EncryptAlgorithm.RC4_40
-        else:
-            try:
-                chosen = EncryptAlgorithm[algorithm.replace("-", "_")]
-            except KeyError:
-                raise ValueError(f"Algorithm '{algorithm}' NOT supported") from None
-        self.generate_file_identifiers()
-        self._file_id = bytes(self._ID[0])
-        encryption = Encryption.make(chosen, permissions_flag, self._file_id)
-        self._encrypt_entry = encryption.write_entry(
-            user_password, owner_password or user_password, strict=self.strict
-        )
-        self._encryption = encryption
-
-    @property
-    def is_encrypted(self) -> bool:
-        return self._encryption is not None
-
-    def write(self, stream: Any) -> tuple[bool, Any]:
-        if stream == "":
-            raise ValueError(f"Output({stream=}) is empty.")
-        if isinstance(stream, (str, Path)):
-            with Path(stream).open("wb") as handle:
-                self.write_stream(handle)
-            return True, handle
-        self.write_stream(stream)
-        stream.flush()
-        return False, stream
-
-    def _reachable(self) -> dict[int, Any]:
-        """Core forms of the objects the file reaches, by object number.
-
-        A full rewrite leaves out anything else, so removed pages and images are gone from
-        the output rather than kept as unused objects.
-        """
-        trailer = self._trailer()
-        output: dict[int, Any] = {}
-        pending = references_in(trailer)
-        visited: set[int] = set()
-        while pending:
-            reference = pending.pop()
-            number = reference.object_number
-            if number in visited or not 0 < number <= len(self._objects):
-                continue
-            visited.add(number)
-            item = self._objects[number - 1]
-            if item is None:
-                continue
-            core = self._core_form(number - 1)
-            output[number] = core
-            pending.extend(references_in(core))
-        return output
-
-    def _core_key(self, number: int, item: Any) -> PdfReference:
-        """PdfReference(number, 0), shared with the core forms that refer to the object."""
-        reference = getattr(item, "indirect_reference", None)
-        if (
-            type(reference) is IndirectObject
-            and reference.pdf is self
-            and reference.idnum == number
-            and reference.generation == 0
-        ):
-            return core_reference(reference)
-        return PdfReference(number, 0)
-
-    def _trailer(self) -> dict[str, Any]:
-        trailer = {"Root": to_core(self._root_object.indirect_reference)}
-        if self._info_obj is not None:
-            trailer["Info"] = to_core(self._info_obj)
-        if self._ID is not None:
-            trailer["ID"] = to_core(self._ID)
-        return trailer
-
-    def _serialized(self) -> bytes:
-        header = file_header(self._header)
-        # Every object the writer holds, as pypdf writes them, reached or not. A page removed
-        # through the writer stays in the file, as in pypdf; EditableDocument.save drops it.
-        objects: dict[PdfReference, Any] = {}
-        for index, item in enumerate(self._objects):
-            if item is not None:
-                objects[self._core_key(index + 1, item)] = self._core_form(index)
-        self._objects_written = len(objects)
-        trailer = self._trailer()
-        security = None
-        exempt = set[int]()
-        if self._encryption is not None:
-            security = self._encryption.handler
-            # Past every object in the table, as what is left out keeps its number.
-            entry = PdfReference(len(self._objects) + 1, 0)
-            objects[entry] = self._encrypt_entry
-            exempt.add(entry.object_number)
-            trailer["Encrypt"] = entry
-        return header + serialize_body(
-            len(header), objects, trailer, ObjectLayout.SPACED, security=security, exempt=exempt
-        )
-
-    def _incremental_update(self) -> SavedPdf | bytes:
-        """The source's bytes, unchanged, followed by the objects that changed."""
-        changed = self.list_objects_in_increment()
-        document = self._reader._pdf
-        editable = EditableDocument(document)
-        trailer = self._trailer()
-        same_trailer = all(editable.trailer.get(key) == trailer.get(key) for key in TRAILER_KEYS)
-        if not changed and same_trailer:
-            return bytes(document.raw_data)
-        for reference in changed:
-            core = to_core(reference.get_object())
-            editable.set_object(PdfReference(reference.idnum, reference.generation), core)
-        # pypdf numbers the xref stream after its own table, not after a declared /Size, which
-        # can be too large. Every number in the file's sections stays clear of it.
-        kept, compressed = editable.existing_entries()
-        editable.next_object_number = max(len(self._objects), *kept, *compressed, 0) + 1
-        for key in TRAILER_KEYS:
-            editable.trailer.pop(key, None)
-        editable.trailer.update(trailer)
-        # An xref stream either way, and an encrypted source's update in the clear, as in pypdf.
-        return editable.save_incremental(
-            xref_stream=True, layout=ObjectLayout.SPACED, keep_encryption=False
-        )
-
-    def _report_save(self) -> None:
-        if not self.incremental:
-            # pypdf writes every object it holds, so what the document no longer reaches is
-            # still in the file, and named here.
-            reached = self._reachable().keys()
-            kept = tuple(
-                index + 1
-                for index, item in enumerate(self._objects)
-                if item is not None and index + 1 not in reached
-            )
-            self.last_save = SaveReport("full", self._objects_written, (), kept)
-            if set(kept) - self._superseded_pages:
-                logger.warning(
-                    "Saved %d objects the document no longer reaches, as pypdf does. "
-                    "EditableDocument.save leaves them out.",
-                    len(kept),
-                )
-            return
-        changed = {reference.idnum for reference in self.list_objects_in_increment()}
-        present = {number for number, value in self._reachable().items() if value is not None}
-        removed = tuple(sorted(self._original_reachable - present))
-        superseded = tuple(
-            number for number in sorted(changed) if number <= len(self._original_hash)
-        )
-        self.last_save = SaveReport("incremental", len(changed), superseded, removed)
-        if removed:
-            logger.warning(
-                "Saved incrementally, so the %d removed objects stay readable in the earlier "
-                "revision of the file. Write a full rewrite to remove them.",
-                len(removed),
-            )
-
-    def write_bytes(self) -> SavedPdf:
-        data = self._incremental_update() if self.incremental else self._serialized()
-        self._report_save()
-        if self.incremental and self.last_save is not None:
-            # The writer's own table knows what it removed; the source's numbers are the same.
-            return SavedPdf(
-                bytes(data),
-                incremental=True,
-                encryption=getattr(data, "encryption", None),
-                xref_stream=getattr(data, "xref_stream", False),
-                removed=self.last_save.removed,
-            )
-        handler = None if self._encryption is None else self._encryption.handler
-        encryption = None if handler is None else describe_encryption(handler.config)
-        return SavedPdf(
-            data, incremental=self.incremental, encryption=encryption, xref_stream=False
-        )
 
     def _repr_mimebundle_(
         self, include: Iterable[str] | None = None, exclude: Iterable[str] | None = None
