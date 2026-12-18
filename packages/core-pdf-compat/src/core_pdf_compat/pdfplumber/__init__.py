@@ -1740,13 +1740,6 @@ def crop_to_bbox(objs: Iterable[ObjectDict], bbox: BBox) -> list[ObjectDict]:
     return clipped
 
 
-def cluster_list(values: Iterable[float], tolerance: float = 0) -> list[list[float]]:
-    ordered = sorted(values)
-    if tolerance == 0:
-        return [[value] for value in ordered]
-    return cluster_by(ordered, lambda value: value, tolerance)
-
-
 cluster_objects = cluster_by
 
 
