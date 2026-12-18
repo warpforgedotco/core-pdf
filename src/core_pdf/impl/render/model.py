@@ -479,13 +479,16 @@ class GlyphBitmapItem(PaintItemBase, PayloadItem):
     soft_mask_alpha: float | None
     alpha_is_shape: bool
     graphics_soft_mask: CapturedSoftMask | None
-    __slots__ = ("visible", "bitmap", "bitmap_width", "bitmap_height", "payload")
+    __slots__ = ("visible", "bitmap", "bitmap_width", "bitmap_height", "fill_overprint", "payload")
 
     kind = "glyph"
     visible: object
     bitmap: Any
     bitmap_width: Any
     bitmap_height: Any
+    # The process components the glyph marks while overprinting (graphics.overprint), or
+    # None for all four.
+    fill_overprint: int | None
     payload: dict[str, Any]
 
     __match_args__ = ("seqno", "bbox", "bitmap")
@@ -505,6 +508,7 @@ class GlyphBitmapItem(PaintItemBase, PayloadItem):
             data.get("bitmap"),
             data.get("bitmap_width"),
             data.get("bitmap_height"),
+            data.get("fill_overprint"),
             data,
         )
 
@@ -520,7 +524,15 @@ class ShadingItem(PaintItemBase, PayloadItem):
     soft_mask_alpha: float | None
     alpha_is_shape: bool
     graphics_soft_mask: CapturedSoftMask | None
-    __slots__ = ("rect", "dictionary", "color_rendering", "matrix", "payload")
+    __slots__ = (
+        "rect",
+        "dictionary",
+        "color_rendering",
+        "matrix",
+        "background",
+        "fill_overprint",
+        "payload",
+    )
 
     kind = "shading"
     rect: Any
@@ -528,6 +540,11 @@ class ShadingItem(PaintItemBase, PayloadItem):
     color_rendering: ColorRendering
     # The map from shading space to default user space, or None for the identity.
     matrix: tuple[float, float, float, float, float, float] | None
+    # Whether it paints as a pattern, whose /Background fills the painted area (8.7.4.3).
+    background: bool
+    # The process components the fill or stroke it paints marks while overprinting
+    # (graphics.overprint), or None for all four.
+    fill_overprint: int | None
     payload: dict[str, Any]
 
     __match_args__ = ("seqno", "bbox", "dictionary")
@@ -547,6 +564,8 @@ class ShadingItem(PaintItemBase, PayloadItem):
             data.get("dictionary"),
             data.get("color_rendering", DEFAULT_COLOR_RENDERING),
             data.get("matrix"),
+            data.get("background") is True,
+            data.get("fill_overprint"),
             data,
         )
 
