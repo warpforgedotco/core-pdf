@@ -226,7 +226,7 @@ def page_space_group(color_space: ColorSpace | None) -> GroupBeginItem | None:
     if space == OUTPUT_BLENDING_SPACE:
         return None
     profile = blending_profile(color_space)
-    return GroupBeginItem(-1, None, None, None, True, False, False, False, None, space, profile, {})
+    return GroupBeginItem(-1, None, None, None, True, False, False, False, None, space, profile)
 
 
 def simulates_overprint(color_space: ColorSpace | None) -> bool:
