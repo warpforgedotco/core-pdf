@@ -18,7 +18,6 @@ from core_pdf_cythonized._markers import (
 )
 from core_pdf_cythonized._objects import ObjectScanner
 lazy from core_pdf_cythonized._area_gaps import AreaGapQueue
-lazy from core_pdf_cythonized._bezier import cubic_sample_times
 lazy from core_pdf_cythonized._blend import blend_normal_alpha_array_numpy
 lazy from core_pdf_cythonized._blend_visible import blend_visible_rgba
 lazy from core_pdf_cythonized._char_gaps import CharGapRules
@@ -49,8 +48,6 @@ lazy from core_pdf_cythonized._coverage import (
     fill_glyph_coverage_at,
     fill_glyph_knockout,
     fill_glyph_knockout_at,
-    glyph_coverage_plane,
-    signed_area_coverage,
     windings_mix,
 )
 lazy from core_pdf_cythonized._coverage_blend import blend_coverage_counts
@@ -111,7 +108,6 @@ lazy from core_pdf_cythonized._stroke_segment import stroke_segment_samples
 lazy from core_pdf_cythonized._supersample import supersampled_coverage_plane
 lazy from core_pdf_cythonized._text_array import (
     RunAccumulator,
-    is_visible_text,
     run_origins,
     run_visibility,
     show_decoded,
@@ -175,7 +171,6 @@ __all__ = (
     "show_decoded",
     "show_text",
     "text_advance",
-    "is_visible_text",
     "run_origins",
     "run_visibility",
     "RunAccumulator",
@@ -207,7 +202,6 @@ __all__ = (
     "composite_nonisolated_blend",
     "composite_normal_group",
     "composite_spot_plate",
-    "cubic_sample_times",
     "decode_arithmetic_generic_template0",
     "decrypt_type1",
     "type1_glyph_bounds",
@@ -222,7 +216,6 @@ __all__ = (
     "flatten_path_commands",
     "gather_uint8_rows",
     "glyph_bitmap_rows",
-    "glyph_coverage_plane",
     "glyph_outline_edges",
     "horizontal_glyph_geometry",
     "interleave_soft_mask",
@@ -236,7 +229,6 @@ __all__ = (
     "shading_blend",
     "shading_t",
     "shading_values",
-    "signed_area_coverage",
     "windings_mix",
     "axis_aligned_polylines",
     "short_subpaths",

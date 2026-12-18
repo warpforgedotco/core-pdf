@@ -187,21 +187,3 @@ def sample_times_c(
             out[j] = out[i]
             j += 1
     return j
-
-
-# The package compiles with boundscheck off, which turns p0[1] into an unchecked
-# tuple read: a point with fewer than two coordinates read past the tuple and
-# crashed the interpreter. Checked, it raises IndexError.
-@cython.boundscheck(True)
-def cubic_sample_times(p0: tuple, p1: tuple, p2: tuple, p3: tuple):
-    x0: cython.double = p0[0]
-    y0: cython.double = p0[1]
-    x1: cython.double = p1[0]
-    y1: cython.double = p1[1]
-    x2: cython.double = p2[0]
-    y2: cython.double = p2[1]
-    x3: cython.double = p3[0]
-    y3: cython.double = p3[1]
-    buf = cython.declare(cython.double[CUBIC_SAMPLE_CAPACITY])
-    count: cython.int = sample_times_c(x0, y0, x1, y1, x2, y2, x3, y3, buf)
-    return tuple([buf[i] for i in range(count)])

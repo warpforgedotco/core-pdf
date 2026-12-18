@@ -54,11 +54,6 @@ def visible_text(text: str) -> cython.int:
     return 0
 
 
-def is_visible_text(text: str) -> bool:
-    """Whether text holds a character other than controls and private use."""
-    return visible_text(text) == 1
-
-
 def run_visibility(glyphs: tuple, texts: list, paints_text: cython.bint):
     """show_glyph_run's check of a run's texts: a byte for each glyph, 1 where its text is
     painted and visible, or None when a text is not what the capture would take for its
