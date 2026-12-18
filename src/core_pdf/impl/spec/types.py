@@ -7,6 +7,9 @@ from __future__ import annotations
 import mmap
 from typing import Final, TypeAlias
 
+# Compiled, so that the content and object scanners make strings without calling it.
+from core_pdf_cythonized._strings import PdfString
+
 PdfByteBuffer: TypeAlias = bytes | mmap.mmap
 
 
@@ -112,30 +115,6 @@ class PdfReference:
 
     def __repr__(self) -> str:
         return f"PdfReference({self.object_number}, {self.generation_number})"
-
-
-class PdfString:
-    __slots__ = ("data", "is_literal")
-
-    data: bytes
-    is_literal: bool | None
-
-    def __init__(self, data: bytes, *, is_literal: bool | None = None) -> None:
-        if not isinstance(data, bytes):
-            raise ValueError("invalid PDF string")
-        self.data = data
-        self.is_literal = is_literal
-
-    def __eq__(self, other: object) -> bool:
-        if type(other) is PdfString:
-            return self.data == other.data
-        return False
-
-    def __hash__(self) -> int:
-        return hash(self.data)
-
-    def __repr__(self) -> str:
-        return f"PdfString({self.data!r})"
 
 
 __all__ = (

@@ -268,9 +268,7 @@ def _scanned_operations(
     # A stream shorter than the budget cannot use it up, so that work is no more than the
     # stream's length; a longer one gets each dictionary back, charged before the next is
     # read, as pypdf charges it.
-    scanner.enable_strings(
-        PdfString, fill_slots=True, dictionaries=work is None or len(data) <= work.remaining
-    )
+    scanner.enable_strings(PdfString, dictionaries=work is None or len(data) <= work.remaining)
     operands = scanner.operands
     while True:
         start = scanner.pos = lexer.pos

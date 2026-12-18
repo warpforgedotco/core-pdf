@@ -130,7 +130,7 @@ def iter_content_operations(
 def content_scanner(lexer: PdfLexer, path_state: object | None = None) -> ContentScanner:
     scanner = ContentScanner(lexer.raw_data, KEYWORD_TOKENS, OBJECT_KEYWORDS, PdfName.of)
     if lexer.decipher is None or lexer.current_obj_num is None:
-        scanner.enable_strings(PdfString, fill_slots=True)
+        scanner.enable_strings(PdfString)
     if path_state is not None:
         scanner.set_path_state(path_state)
     return scanner

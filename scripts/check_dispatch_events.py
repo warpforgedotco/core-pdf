@@ -21,18 +21,19 @@ Two comparisons, on the same corpus:
   operands, each sink call the native operators make), the state at each handler call, and
   each page's captured program or error, for core, pdfminer with and without layout_only,
   unstructured's pdfminer, pdfplumber with and without direct chars, and x-ray's capture and
-  drawings probe. Only the calls the native operands remove or move (PdfString.__init__,
-  PdfName.of, ContentFallback.__call__, and PdfName's __hash__ and __eq__, which a
-  dictionary's keys call in the scanner rather than in the lexer) are left out.
+  drawings probe. Only the calls the native operands remove or move (PdfName.of,
+  ContentFallback.__call__, and PdfName's __hash__ and __eq__, which a dictionary's keys
+  call in the scanner rather than in the lexer) are left out. PdfString is compiled, so
+  neither way of making one is a Python call.
 
 The corpus is every page of the benchmarks' three files, the first pages of the upstream
 PDFs, encrypted ones included, content written around the edge cases (strings with escapes,
 odd hex strings, every way a dictionary operand is not plain, operands past the sixteen the
 scanner keeps, numbers at the length limit, more names than the scanner keeps), and random
 token sequences. The check also proves that the native operands ran: on, the scanner reads
-dictionaries without the Python lexer and strings without PdfString's __init__; off, it does
-neither. And that they stay off where they must: a string class not vouched for is called,
-and pypdf's budgeted reader of a stream longer than its budget gets each dictionary back.
+dictionaries without the Python lexer; off, it does not. And that they stay off where they
+must: any string class but PdfString itself, a subclass of it included, is called, and
+pypdf's budgeted reader of a stream longer than its budget gets each dictionary back.
 
 uv run --all-packages python scripts/check_dispatch_events.py [random contents]
 """
@@ -101,9 +102,7 @@ ENCRYPTED = (
 ADDRESS = re.compile(r"0x[0-9a-f]+|'[0-9]{8,}'")
 # Python calls the native operands remove from under the dispatch loop, or bring there from
 # inside the Python lexer: a dictionary's keys hash where the scanner reads it.
-REMOVED_CALLS = frozenset(
-    ("PdfString.__init__", "PdfName.of", "PdfName.__hash__", "PdfName.__eq__")
-)
+REMOVED_CALLS = frozenset(("PdfName.of", "PdfName.__hash__", "PdfName.__eq__"))
 
 
 @contextlib.contextmanager
@@ -544,24 +543,13 @@ def form_pdf(content: bytes) -> bytes:
 # --- Proofs that the native operands ran -----------------------------------------------------
 
 
-def native_reads(content: bytes) -> tuple[int, int]:
-    """Calls to the Python lexer and to PdfString.__init__ while scanning content."""
-    init_calls = 0
-
-    def profile(frame: Any, event: str, _arg: object) -> None:
-        nonlocal init_calls
-        if event == "call" and frame.f_code is PdfString.__init__.__code__:
-            init_calls += 1
-
+def native_reads(content: bytes) -> int:
+    """Calls to the Python lexer while scanning content."""
     FALLBACK_CALLS[0] = 0
     lexer = PdfLexer(content)
-    sys.setprofile(profile)
-    try:
-        for _ in iter_content_operations(lexer):
-            pass
-    finally:
-        sys.setprofile(None)
-    return FALLBACK_CALLS[0], init_calls
+    for _ in iter_content_operations(lexer):
+        pass
+    return FALLBACK_CALLS[0]
 
 
 class UpperString:
@@ -574,18 +562,25 @@ class UpperString:
         self.is_literal = is_literal
 
 
+class UpperPdfString(PdfString):
+    """A PdfString whose __init__ does more than PdfString's."""
+
+    def __init__(self, data: bytes, *, is_literal: bool | None = None) -> None:
+        super().__init__(data.upper(), is_literal=is_literal)
+
+
 STRING_OPERANDS = b"(ab) Tj <6162> Tj [(ab) 1 <6162>] TJ /P <</A (ab) /B <6162>>> BDC"
 
 
 def called_strings() -> list[str]:
-    """A class is filled directly only when the caller vouches for it; any other is called."""
+    """Only PdfString itself is made without the call; any other class is called."""
     failures: list[str] = []
-    for fill_slots in (False, True):
+    for string_type in (UpperString, UpperPdfString):
         with native_operands(True):
             scanner = scanner_kernel.ContentScanner(
                 STRING_OPERANDS, frozenset(), frozenset(), PdfName.of
             )
-            scanner.enable_strings(UpperString, fill_slots=fill_slots)
+            scanner.enable_strings(string_type)
             found: list[bytes] = []
             while isinstance(result := scanner.next_operation(), tuple):
                 for operand in result[1]:
@@ -594,12 +589,10 @@ def called_strings() -> list[str]:
                     found.extend(
                         item.data
                         for item in (operand if isinstance(operand, list) else (operand,))
-                        if isinstance(item, UpperString)
+                        if type(item) is string_type
                     )
-        # Vouched for, the slots hold the bytes as read: what fill_slots promises is the same.
-        expected = [b"ab" if fill_slots else b"AB"] * 6
-        if found != expected:
-            failures.append(f"UpperString, fill_slots={fill_slots}: {found!r}")
+        if found != [b"AB"] * 6:
+            failures.append(f"{string_type.__name__}: {found!r}")
     return failures
 
 
@@ -669,12 +662,9 @@ def main(argv: list[str]) -> int:
         on = native_reads(probe)
     with native_operands(False):
         off = native_reads(probe)
-    # The lexer is handed the end of the stream either way, and off, the dictionary too; the
-    # probe's dictionary holds one string and its operands three.
-    if on != (1, 0) or off != (2, 4):
-        failures.append(
-            f"lexer reads and PdfString calls: {on} with the native operands, {off} without"
-        )
+    # The lexer is handed the end of the stream either way, and off, the dictionary too.
+    if on != 1 or off != 2:
+        failures.append(f"lexer reads: {on} with the native operands, {off} without")
 
     files: dict[str, tuple[int, int]] = dict.fromkeys(STEADY, STEADY_PAGES)
     for pattern in FIRST_PAGES:

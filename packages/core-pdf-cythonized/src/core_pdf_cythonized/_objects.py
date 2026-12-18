@@ -9,6 +9,7 @@ from cython.cimports.core_pdf_cythonized._objects import (
     PyLong_FromString,
     PyOS_string_to_double,
 )
+from cython.cimports.core_pdf_cythonized._strings import PdfString
 from cython.cimports.cpython.bytes import PyBytes_AS_STRING, PyBytes_FromStringAndSize
 from cython.cimports.libc.stdint import int64_t
 from cython.cimports.libc.string import memchr
@@ -55,6 +56,8 @@ class ObjectScanner:
     names: dict
     name_of: object
     string_type: object
+    # Whether string_type is PdfString, which the scanner makes without calling it.
+    native_strings: cython.bint
     reference_type: object
     decipher: object
     object_number: object
@@ -94,6 +97,7 @@ class ObjectScanner:
         self.names = names
         self.name_of = name_of
         self.string_type = string_type
+        self.native_strings = string_type is PdfString
         self.reference_type = reference_type
         self.strict = strict
         self.lenient = False
@@ -472,15 +476,22 @@ class ObjectScanner:
 
     @cython.cfunc
     def string(self, value: typing.Optional[bytes], is_literal: cython.bint) -> object:
+        data: object = value
+        string: PdfString
         if self.decipher is not None:
             try:
-                deciphered = self.decipher(self.object_number, self.generation, value, None)
+                data = self.decipher(self.object_number, self.generation, value, None)
             except Exception:
                 return BAIL
-            if type(deciphered) is memoryview:
-                deciphered = deciphered.tobytes()
-            return self.string_type(deciphered, is_literal=is_literal)
-        return self.string_type(value, is_literal=is_literal)
+            if type(data) is memoryview:
+                data = data.tobytes()
+        if self.native_strings and type(data) is bytes:
+            # PdfString(data, is_literal=...), whose __init__ only checks data is bytes.
+            string = PdfString.__new__(PdfString)
+            string.data = data
+            string.is_literal = True if is_literal else False
+            return string
+        return self.string_type(data, is_literal=True if is_literal else False)
 
     @cython.cfunc
     @cython.exceptval(check=False)

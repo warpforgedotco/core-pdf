@@ -40,9 +40,8 @@ from cython.cimports.core_pdf_cythonized._content import (
     RESET_LINE_STYLE,
     PyList_SetSlice,
     PyOS_string_to_double,
-    new_slots2,
-    slot_offset,
 )
+from cython.cimports.core_pdf_cythonized._strings import PdfString
 from cython.cimports.cpython import array
 from cython.cimports.cpython.bytearray import (
     PyByteArray_AS_STRING,
@@ -55,7 +54,6 @@ from cython.cimports.cpython.float import PyFloat_AS_DOUBLE, PyFloat_AsDouble, P
 from cython.cimports.cpython.list import PyList_Append, PyList_AsTuple, PyList_GET_SIZE
 from cython.cimports.cpython.long import PyLong_AsDouble, PyLong_FromLongLong, PyLong_FromString
 from cython.cimports.cpython.number import PyNumber_Float
-from cython.cimports.cpython.object import PyTypeObject
 from cython.cimports.libc.math import isfinite
 
 OPERAND_LIMIT = cython.declare(cython.Py_ssize_t, OPERAND_CAPACITY)
@@ -301,11 +299,8 @@ class ContentScanner:
     operators: dict
     operands = cython.declare(list, visibility="readonly")
     string_type: object
-    # Where string_type's data and is_literal slots are, to fill a new instance without
-    # calling the class; -1 when the caller did not vouch for it, or it is not a plain class
-    # with exactly those two slots.
-    string_data_offset: cython.Py_ssize_t
-    string_literal_offset: cython.Py_ssize_t
+    # Whether string_type is PdfString, which the scanner makes without calling it.
+    native_strings: cython.bint
     # Whether plain dictionary operands are read here rather than by the Python lexer.
     read_dictionaries: cython.bint
     # scan_operation's last operation's operands, beside the name it returns.
@@ -354,8 +349,7 @@ class ContentScanner:
         self.paths_loaded = False
         self.paths_changed = False
         self.string_type = None
-        self.string_data_offset = -1
-        self.string_literal_offset = -1
+        self.native_strings = False
         self.read_dictionaries = False
         self.arguments = ()
         self.native_operands = NATIVE_OPERANDS
@@ -870,45 +864,26 @@ class ContentScanner:
         self.paths_changed = True
         return True
 
-    def enable_strings(self, string_type, *, fill_slots=False, dictionaries=True):
+    def enable_strings(self, string_type, *, dictionaries=True):
         """Parse plain literal and hex strings as string_type(data, is_literal=...).
 
-        With fill_slots, which the caller passes only for a class whose __init__ stores its
-        two arguments and does nothing else, a plain class whose only slots are data and
-        is_literal is filled directly, without the call; any other class is called. With
-        dictionaries, plain dictionary operands are read here too, several in a call when
-        they run on; without, each is handed back to the Python lexer.
+        PdfString is made without the call, which does nothing else; any other class is
+        called. With dictionaries, plain dictionary operands are read here too, several in
+        a call when they run on; without, each is handed back to the Python lexer.
         """
         self.string_type = string_type
-        self.string_data_offset = -1
-        self.string_literal_offset = -1
+        self.native_strings = string_type is PdfString
         self.read_dictionaries = True if dictionaries else False
-        if (
-            fill_slots
-            and type(string_type) is type
-            and string_type.__bases__ == (object,)
-            and string_type.__new__ is object.__new__
-            and string_type.__dict__.get("__slots__") == ("data", "is_literal")
-            and string_type.__dictoffset__ == 0
-            and string_type.__weakrefoffset__ == 0
-        ):
-            data_offset = slot_offset(string_type.__dict__["data"])
-            literal_offset = slot_offset(string_type.__dict__["is_literal"])
-            if data_offset > 0 and literal_offset > 0:
-                self.string_data_offset = data_offset
-                self.string_literal_offset = literal_offset
 
     @cython.cfunc
     def new_string(self, data: bytes, literal: cython.bint) -> object:
         # string_type(data, is_literal=literal).
-        if self.string_data_offset > 0 and self.native_operands:
-            return new_slots2(
-                cython.cast(cython.pointer(PyTypeObject), self.string_type),
-                self.string_data_offset,
-                data,
-                self.string_literal_offset,
-                True if literal else False,
-            )
+        string: PdfString
+        if self.native_strings and self.native_operands:
+            string = PdfString.__new__(PdfString)
+            string.data = data
+            string.is_literal = True if literal else False
+            return string
         return self.string_type(data, is_literal=True if literal else False)
 
     @cython.cfunc
