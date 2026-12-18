@@ -739,10 +739,10 @@ class PixelWindow:
 @dataclass(frozen=True, eq=False, slots=True)
 class RasterGroup:
     pixels: bytearray
+    view: UInt8Array = field(kw_only=True)
     composite_alpha: float | None = None
     blend_mode: str | None = None
     _: KW_ONLY
-    view: UInt8Array
     backdrop: bytearray | None = None
     source_alpha: numpy.ndarray[Any, numpy.dtype[numpy.float32]] | None = None
     source_shape: numpy.ndarray[Any, numpy.dtype[numpy.float32]] | None = None
