@@ -90,7 +90,7 @@ def paint_marks(item: PaintItemBase) -> int | None:
     if type(item) is ImagePaintItem:
         return item.fill_overprint
     if type(item) is GlyphBitmapItem or type(item) is ShadingItem:
-        return item.payload.get("fill_overprint")
+        return item.fill_overprint
     return None
 
 
