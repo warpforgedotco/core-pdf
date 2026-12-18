@@ -148,32 +148,22 @@ def pdfminer_projected_widths(
     return font_width, normalized_width
 
 
-@pauses_collector
-def project_page(
-    page: PdfPage,
-    params: LAParams | None,
-    *,
-    policy: ProjectionPolicy = PDFMINER_POLICY,
-    products: CapturedProgram | None = None,
-) -> LTPage:
-    page_media_box = pdfminer_media_box(page)
-    page_width = abs(page_media_box[2] - page_media_box[0])
-    page_height = abs(page_media_box[3] - page_media_box[1])
-    if policy.strict_resources:
-        pdfminer_validate_page_resources(page)
-    if products is None:
-        products = pdfminer_page_program(page, strict_cmaps=policy.strict_resources)
-    projected_glyphs: tuple[Any, ...] = products.glyphs
-    # A run kept as placed stands in the glyphs once for each of its glyphs. Its glyphs are
-    # each in a cluster of their own, under a sequence number of their own, so no ligature
-    # takes them in, nor do they hold a neighbour's: the overrides are the observations'.
-    observed = (
-        tuple(glyph for glyph in projected_glyphs if type(glyph) is not PlacedRun)
-        if any(type(glyph) is PlacedRun for glyph in projected_glyphs)
-        else projected_glyphs
-    )
-    ligatures, skipped_ligature_parts = pdfminer_ligature_overrides(observed)
-    glyph_matrices: dict[int, Any] = getattr(products, "glyph_matrices", {})
+def project_left_glyphs(
+    chars: list[Any],
+    projected_glyphs: tuple[Any, ...],
+    glyph_matrices: dict[int, Any],
+    ligatures: dict[int, Any],
+    skipped_ligature_parts: set[int],
+    strict_resources: bool,
+    page_media_box: tuple[float, float, float, float],
+    page_rotation: int,
+    page_width: float,
+    page_height: float,
+) -> None:
+    """Write into chars the char of each glyph the pdfminer_chars kernel left (None), in
+    order. The kernel writes the chars of plain horizontal text in this loop's arithmetic;
+    this loop is its reference.
+    """
     vertical_positions: dict[tuple[str | None, int], tuple[float, int]] = {}
     # Per provenance: [source, its dict, then what the loop derives from that dict alone,
     # each worked out where the loop first needs it (None until then): whether a form
@@ -192,28 +182,6 @@ def project_page(
     # Per font decoder: whether pdfminer cannot use its embedded CMap, and its font name.
     unusable_cmaps: dict[int, tuple[Any, bool]] = {}
     font_names: dict[int, tuple[Any, Any]] = {}
-    strict_resources = policy.strict_resources
-    page_rotation = int(page.rotation) % 360
-    # The kernel writes the chars of plain horizontal text, in this loop's arithmetic; the
-    # loop, its reference, writes the glyphs it leaves (None), in order.
-    chars: list[Any] = pdfminer_chars(
-        projected_glyphs,
-        glyph_matrices,
-        strict_resources,
-        skipped_ligature_parts,
-        ligatures,
-        pdfminer_embedded_cmap_is_unusable,
-        _pdfminer_form_glyph_is_clipped,
-        pdfminer_glyph_text,
-        pdfminer_projected_widths,
-        pdfminer_descent,
-        pdfminer_font_name,
-        LTChar,
-        EMPTY_GLYPH_TEXT,
-        PlacedRun,
-        PdfminerGlyphProbe._make,
-        _ligature_plan,
-    )
     # The glyphs the kernel leaves, which are few or none.
     for glyph_index in [index for index, character in enumerate(chars) if character is None]:
         glyph = projected_glyphs[glyph_index]
@@ -513,15 +481,20 @@ def project_page(
             x1 - x0 if is_vertical else y1 - y0,
         )
         chars[glyph_index] = character
-    # Each glyph's char, or None for a glyph that makes none.
-    no_glyph_char = no_char()
-    chars = [None if character is no_glyph_char else character for character in chars]
-    events = getattr(products, "layout_events", ())
-    painted_paths = getattr(products, "painted_paths", ())
-    rotation = page_rotation
-    layout_width, layout_height = (
-        (page_height, page_width) if rotation % 180 else (page_width, page_height)
-    )
+
+
+def layout_items(
+    chars: list[Any],
+    events: Any,
+    painted_paths: Any,
+    page_media_box: tuple[float, float, float, float],
+    rotation: int,
+    page_width: float,
+    page_height: float,
+) -> list[Any]:
+    """The page's items in pdfminer's layout space: the chars, paths and images of the
+    layout events, each form's inside an LTFigure.
+    """
     media_left, media_bottom = page_media_box[0], page_media_box[1]
 
     def layout_point(x: float, y: float) -> tuple[float, float]:
@@ -586,6 +559,80 @@ def project_page(
     while stack:
         parent, figure = stack.pop()
         parent.append(figure)
+    return page_items
+
+
+@pauses_collector
+def project_page(
+    page: PdfPage,
+    params: LAParams | None,
+    *,
+    policy: ProjectionPolicy = PDFMINER_POLICY,
+    products: CapturedProgram | None = None,
+) -> LTPage:
+    page_media_box = pdfminer_media_box(page)
+    page_width = abs(page_media_box[2] - page_media_box[0])
+    page_height = abs(page_media_box[3] - page_media_box[1])
+    if policy.strict_resources:
+        pdfminer_validate_page_resources(page)
+    if products is None:
+        products = pdfminer_page_program(page, strict_cmaps=policy.strict_resources)
+    projected_glyphs: tuple[Any, ...] = products.glyphs
+    # A run kept as placed stands in the glyphs once for each of its glyphs. Its glyphs are
+    # each in a cluster of their own, under a sequence number of their own, so no ligature
+    # takes them in, nor do they hold a neighbour's: the overrides are the observations'.
+    observed = (
+        tuple(glyph for glyph in projected_glyphs if type(glyph) is not PlacedRun)
+        if any(type(glyph) is PlacedRun for glyph in projected_glyphs)
+        else projected_glyphs
+    )
+    ligatures, skipped_ligature_parts = pdfminer_ligature_overrides(observed)
+    glyph_matrices: dict[int, Any] = getattr(products, "glyph_matrices", {})
+    strict_resources = policy.strict_resources
+    page_rotation = int(page.rotation) % 360
+    # The kernel writes the chars of plain horizontal text; project_left_glyphs, its
+    # reference, writes the glyphs it leaves (None).
+    chars: list[Any] = pdfminer_chars(
+        projected_glyphs,
+        glyph_matrices,
+        strict_resources,
+        skipped_ligature_parts,
+        ligatures,
+        pdfminer_embedded_cmap_is_unusable,
+        _pdfminer_form_glyph_is_clipped,
+        pdfminer_glyph_text,
+        pdfminer_projected_widths,
+        pdfminer_descent,
+        pdfminer_font_name,
+        LTChar,
+        EMPTY_GLYPH_TEXT,
+        PlacedRun,
+        PdfminerGlyphProbe._make,
+        _ligature_plan,
+    )
+    project_left_glyphs(
+        chars,
+        projected_glyphs,
+        glyph_matrices,
+        ligatures,
+        skipped_ligature_parts,
+        strict_resources,
+        page_media_box,
+        page_rotation,
+        page_width,
+        page_height,
+    )
+    # Each glyph's char, or None for a glyph that makes none.
+    no_glyph_char = no_char()
+    chars = [None if character is no_glyph_char else character for character in chars]
+    events = getattr(products, "layout_events", ())
+    painted_paths = getattr(products, "painted_paths", ())
+    layout_width, layout_height = (
+        (page_height, page_width) if page_rotation % 180 else (page_width, page_height)
+    )
+    page_items = layout_items(
+        chars, events, painted_paths, page_media_box, page_rotation, page_width, page_height
+    )
     page_box = (0.0, 0.0, layout_width, layout_height)
     return LTPage(
         page_box,
