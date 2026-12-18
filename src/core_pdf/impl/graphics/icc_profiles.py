@@ -138,18 +138,12 @@ def memoized_cms_transform(
     return result.reshape(rows, 3)
 
 
+@cites("ICC.1", rule="convert samples through an ICC profile to sRGB")
 def cms_transform(
     profile: bytes, color_space: str, intent: int, flags: int, samples: numpy.ndarray[Any, Any]
 ) -> ByteSamples:
     """Convert samples to sRGB on the calling thread. Splitting a large transform across four
     threads was slower: 216-312 ms against 116-171 ms for 300,000 CMYK samples."""
-    return cms_transform_block(profile, color_space, intent, flags, samples)
-
-
-@cites("ICC.1", rule="convert samples through an ICC profile to sRGB")
-def cms_transform_block(
-    profile: bytes, color_space: str, intent: int, flags: int, samples: numpy.ndarray[Any, Any]
-) -> ByteSamples:
     rows, channels = samples.shape
     try:
         converted = imagecodecs.cms_transform(
