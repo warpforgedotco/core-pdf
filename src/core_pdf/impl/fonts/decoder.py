@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import typing
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from core_pdf.impl.adobe_fonts.cmap.ranges import code_in_ranges
 from core_pdf.impl.base.caches import BoundedDict
 from core_pdf.impl.base.glyphs import UnicodeSource
 from core_pdf.impl.base.runs import FONT_STYLE_BOLD, FONT_STYLE_ITALIC
-from core_pdf.impl.base.types import RecordType, Rectangle
+from core_pdf.impl.base.types import Rectangle
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.fonts.cmap import CMapDecoder, ToUnicodeCMap
 from core_pdf.impl.fonts.encoding import FontEncoding
@@ -71,7 +72,8 @@ STRING_GLYPH_CACHE_MAX_BYTES = 8
 STRING_GLYPH_CACHE_MAX_ENTRIES = 8192
 
 
-class DecodedGlyph(DecodedFontGlyph, metaclass=RecordType):
+@dataclass(frozen=True, slots=True)
+class DecodedGlyph(DecodedFontGlyph):
     unicode_source: str
     alternates: tuple[str, ...]
     bitmap_code: int

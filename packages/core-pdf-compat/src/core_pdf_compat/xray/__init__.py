@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 from collections import defaultdict
 from collections.abc import Iterator
+from dataclasses import dataclass
 from http import HTTPStatus
 from math import floor, isfinite
 from os import PathLike
@@ -23,7 +24,7 @@ from core_pdf.impl.base.collector import pauses_collector
 from core_pdf.impl.base.exceptions import PdfPasswordError, PdfUnsupportedError
 from core_pdf.impl.base.geometry import bbox_intersects
 from core_pdf.impl.base.text import collapse_ws
-from core_pdf.impl.base.types import PdfReference, RecordType, ReplaceFields, ReprFields
+from core_pdf.impl.base.types import PdfReference
 from core_pdf.impl.capture.page import capture_annotation_appearances
 from core_pdf.impl.capture.program import DEFAULT_CAPTURE, CaptureOptions, PageProgram
 from core_pdf.impl.capture.recording import TextState
@@ -52,7 +53,8 @@ class XrayDocument(PdfDocument):
         return None
 
 
-class _Rectangle(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class _Rectangle:
     bbox: tuple[float, float, float, float]
     seqno: int
     fill: tuple[float, ...]
@@ -62,7 +64,8 @@ class _Rectangle(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
     __hash__ = None  # type: ignore[assignment]
 
 
-class _Character(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class _Character:
     bbox: tuple[float, float, float, float]
     text: str
     seqno: int
@@ -71,7 +74,8 @@ class _Character(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
     __hash__ = None  # type: ignore[assignment]
 
 
-class _RecoveredFont(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class _RecoveredFont:
     cmap: ToUnicodeCMap
     first_char: int
     widths: tuple[float, ...]

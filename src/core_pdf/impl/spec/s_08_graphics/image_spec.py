@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
 from core_pdf.impl.spec.citations import cites
@@ -17,7 +18,6 @@ from core_pdf.impl.spec.s_08_graphics.color_rendering import (
     parse_rendering_intent,
 )
 from core_pdf.impl.spec.standards import PdfVersion, SemanticContext, require_recognized_version
-from core_records import GeneratedRecord, RecordType, ReplaceFields, ReprFields, field
 
 IMAGE_INPUT_KEYS = STREAM_DECODE_KEYS | {
     "Width",
@@ -34,12 +34,14 @@ IMAGE_INPUT_KEYS = STREAM_DECODE_KEYS | {
 }
 
 
-class SoftMask(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class SoftMask:
     raw: bytes | memoryview
     dictionary: dict[Any, Any]
 
 
-class ImageSource(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False, eq=False):
+@dataclass(eq=False, slots=True)
+class ImageSource:
     raw: bytes | memoryview
     dictionary: dict[Any, Any]
     soft_mask: SoftMask | None = field(default=None, kw_only=True)

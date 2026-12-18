@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from array import array
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Protocol, TypeAlias
 
@@ -19,7 +20,6 @@ from core_pdf.impl.spec.s_08_graphics.color_spec import DEVICE_GRAY, ColorSpace
 from core_pdf.impl.spec.s_08_graphics.matrix import IDENTITY_MATRIX, Matrix
 from core_pdf.impl.spec.s_09_fonts.service import DecodedFontGlyph, FontService
 from core_pdf.impl.spec.types import Rectangle
-from core_records import FrozenFields, PickleFields, RecordType, ReplaceFields, ReprFields, field
 
 if TYPE_CHECKING:
     from core_pdf.impl.spec.s_07_content.inline_images import InlineImage
@@ -39,7 +39,8 @@ PATH_CURVE = ord("c")
 PATH_OPERAND_COUNTS = {PATH_MOVE: 2, PATH_LINE: 2, PATH_CLOSE: 0, PATH_RECT: 4, PATH_CURVE: 13}
 
 
-class PdfPath(ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class PdfPath:
     ops: bytearray = field(default_factory=bytearray)
     coords: array[float] = field(default_factory=lambda: array("d"))
 
@@ -80,7 +81,8 @@ class PdfPath(ReplaceFields, metaclass=RecordType, frozen=False):
         return ["re" if op == PATH_RECT else chr(op) for op in self.ops]
 
 
-class ShadingPattern(FrozenFields, PickleFields, ReprFields, ReplaceFields, metaclass=RecordType):
+@dataclass(frozen=True, slots=True)
+class ShadingPattern:
     """A shading pattern; matrix maps its pattern space to default user space: the pattern's
     Matrix concatenated with the CTM its parent content stream started with (8.7.2)."""
 
@@ -91,7 +93,8 @@ class ShadingPattern(FrozenFields, PickleFields, ReprFields, ReplaceFields, meta
     __match_args__ = ("dictionary",)
 
 
-class TilingPattern(FrozenFields, PickleFields, ReprFields, ReplaceFields, metaclass=RecordType):
+@dataclass(frozen=True, slots=True)
+class TilingPattern:
     """A tiling pattern; bbox, x_step and y_step are in pattern space, and matrix maps it to
     default user space: the pattern's Matrix concatenated with the CTM its parent content
     stream started with (8.7.2)."""
@@ -146,7 +149,8 @@ class Expansion:
         return (Expansion, (self.text,))
 
 
-class MarkedContentEntry(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class MarkedContentEntry:
     layer: str | None = None
     actual_text: str | None = None
     mcid: int | None = None
@@ -155,7 +159,8 @@ class MarkedContentEntry(ReprFields, ReplaceFields, metaclass=RecordType, frozen
     __hash__ = None  # type: ignore[assignment]
 
 
-class GraphicsState(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class GraphicsState:
     ctm: Matrix = IDENTITY_MATRIX
     fill_color: tuple[float, ...] | None = (0.0,)
     fill_pattern: PatternPaint | None = None

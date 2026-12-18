@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import math
 from copy import replace
+from dataclasses import dataclass
 from typing import Any
 
 from core_pdf.impl.base.exceptions import ExtractionScope
 from core_pdf.impl.base.geometry import rect_tuple
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.extract.contracts import ObservationBatch
 from core_pdf.impl.render.model import RenderOptions
 from core_pdf.impl.render.page import compose_page, overprint_simulated, simulation_program
@@ -83,7 +83,8 @@ def region_tasks(
     return raster_tasks(region.raster, region.page_box, ocr_pass, compact_image=compact_image)
 
 
-class OcrPassTasks(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class OcrPassTasks:
     ocr_pass: OcrPass
     tasks: tuple[OcrTask, ...] = ()
     packed_stroked: PackedStrokedTextRaster | None = None

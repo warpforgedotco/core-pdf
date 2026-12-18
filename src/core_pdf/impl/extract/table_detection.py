@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import replace
+from dataclasses import dataclass
 
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.extract.contracts import ObservationBatch, PageAnalysis
 from core_pdf.impl.extract.grids import (
     axis_segments,
@@ -86,7 +86,8 @@ CHARACTER_SPACED_PROSE = TableRule("character-spaced-prose", table_character_spa
 SINGLE_COLUMN_PROSE = TableRule("single-column-prose", table_is_single_column_prose)
 
 
-class TableDetector(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TableDetector:
     gate: TableGate | None
     sources: tuple[TableSource, ...]
     transforms: tuple[TableTransform, ...] = ()

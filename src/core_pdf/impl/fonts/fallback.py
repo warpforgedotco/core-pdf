@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import cache
 from typing import Any, Protocol
 lazy from importlib.resources import files
 
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.fonts.helpers import recover_strip_subset_tag
 from core_pdf.impl.spec.s_09_fonts.descriptor_flags import (
     FIXED_PITCH,
@@ -23,7 +23,8 @@ lazy from core_pdf.impl.fonts.program_truetype import TrueTypeFontProgram
 DATA_PACKAGE = "core_pdf.impl.data"
 
 
-class PdfRasterFontRequest(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PdfRasterFontRequest:
     font_name: str | None
     text: str
     is_cid_font: bool
@@ -38,7 +39,8 @@ class PdfRasterFontRequest(GeneratedRecord):
     serif: bool = False
 
 
-class PdfRasterFontFace(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PdfRasterFontFace:
     identifier: str
     data: bytes
 

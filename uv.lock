@@ -9,7 +9,6 @@ members = [
     "core-pdf-cythonized",
     "core-pdf-ocr",
     "core-pdf-validate",
-    "core-records",
 ]
 
 [[package]]
@@ -276,7 +275,6 @@ source = { editable = "." }
 dependencies = [
     { name = "asn1crypto" },
     { name = "core-pdf-cythonized" },
-    { name = "core-records" },
     { name = "cryptography" },
     { name = "defusedxml" },
     { name = "imagecodecs" },
@@ -314,7 +312,6 @@ test = [
 requires-dist = [
     { name = "asn1crypto", specifier = ">=1.5.1" },
     { name = "core-pdf-cythonized", editable = "packages/core-pdf-cythonized" },
-    { name = "core-records", editable = "packages/core-records" },
     { name = "cryptography", specifier = ">=50.0.0" },
     { name = "defusedxml", specifier = ">=0.7.1" },
     { name = "imagecodecs", specifier = ">=2026.6.26" },
@@ -412,21 +409,14 @@ version = "0.1.1"
 source = { editable = "packages/core-pdf-validate" }
 dependencies = [
     { name = "core-pdf" },
-    { name = "core-records" },
     { name = "defusedxml" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "core-pdf", editable = "." },
-    { name = "core-records", editable = "packages/core-records" },
     { name = "defusedxml", specifier = ">=0.7.1" },
 ]
-
-[[package]]
-name = "core-records"
-version = "0.2.0"
-source = { editable = "packages/core-records" }
 
 [[package]]
 name = "cryptography"

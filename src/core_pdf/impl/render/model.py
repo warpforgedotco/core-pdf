@@ -4,23 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import replace
+from dataclasses import dataclass, field
 from enum import IntEnum
 from functools import cache
 from operator import attrgetter
-from typing import Any, ClassVar, Self, TypeIs, final
+from typing import Any, Self, TypeIs, final
 
 lazy import numpy
 
 from core_pdf.impl.base.arrays import UInt8Array, uint8_image_view
 from core_pdf.impl.base.geometry import clamp01, rect_tuple
-from core_pdf.impl.base.types import (
-    GeneratedRecord,
-    RecordType,
-    ReplaceFields,
-    ReprFields,
-    field,
-    frozen_setattr,
-)
 from core_pdf.impl.capture.records import (
     CapturedPath,
     CapturedSoftMask,
@@ -44,7 +37,8 @@ from core_pdf.impl.spec.s_11_transparency.blending_space import (
 OVERPRINT_MODES = frozenset({"groups", "simulate", "auto", "ignore"})
 
 
-class RenderOptions(ReplaceFields, ReprFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class RenderOptions:
     page_number: int | None = None
     rotate: int = 0
     crop: tuple[float, float, float, float] | None = None
@@ -78,7 +72,8 @@ class RenderOptions(ReplaceFields, ReprFields, metaclass=RecordType, frozen=Fals
         self.rotate %= 360
 
 
-class DisplayListItem(ReplaceFields, ReprFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class DisplayListItem:
     kind: str
     seqno: int
     data: dict[str, Any] = field(default_factory=dict)
@@ -232,9 +227,8 @@ class PaintItemBase:
 
 
 @final
-class PathPaintItem(
-    PaintItemBase, ReplaceFields, ReprFields, metaclass=RecordType, frozen=False, eq=False
-):
+@dataclass(eq=False, slots=True)
+class PathPaintItem(PaintItemBase):
     paint_kind: PathPaintKind
     seqno: int
     bbox: Any
@@ -315,7 +309,8 @@ def is_plain_fill(item: object) -> TypeIs[PathPaintItem]:
 
 
 @final
-class ImagePaintItem(PaintItemBase, ReplaceFields, ReprFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class ImagePaintItem(PaintItemBase):
     paint_kind: str
     seqno: int
     bbox: Any
@@ -474,15 +469,8 @@ class PayloadItem:
 
 
 @final
-class GlyphBitmapItem(
-    PaintItemBase,
-    PayloadItem,
-    ReplaceFields,
-    ReprFields,
-    metaclass=RecordType,
-    frozen=False,
-    eq=False,
-):
+@dataclass(eq=False)
+class GlyphBitmapItem(PaintItemBase, PayloadItem):
     seqno: int
     bbox: Any
     fill: Any
@@ -522,15 +510,8 @@ class GlyphBitmapItem(
 
 
 @final
-class ShadingItem(
-    PaintItemBase,
-    PayloadItem,
-    ReplaceFields,
-    ReprFields,
-    metaclass=RecordType,
-    frozen=False,
-    eq=False,
-):
+@dataclass(eq=False)
+class ShadingItem(PaintItemBase, PayloadItem):
     seqno: int
     bbox: Any
     fill: Any
@@ -573,7 +554,7 @@ class ShadingItem(
         return rect_tuple(self.bbox or self.rect)
 
 
-class ControlItemBase(PayloadItem, ReplaceFields, ReprFields):
+class ControlItemBase(PayloadItem):
     __slots__ = ()
 
     def page_box(self, scale: float = 1.0) -> tuple[float, float, float, float] | None:  # noqa: ARG002
@@ -581,16 +562,11 @@ class ControlItemBase(PayloadItem, ReplaceFields, ReprFields):
 
 
 @final
+@dataclass(eq=False, slots=True)
 class ControlItem(ControlItemBase):
-    __slots__ = ("kind", "seqno", "payload")
-
-    __fields__: ClassVar[tuple[str, ...]] = ("kind", "seqno", "payload")
-    __match_args__ = ("kind", "seqno", "payload")
-
-    def __init__(self, kind: str, seqno: int, payload: dict[str, Any]) -> None:
-        self.kind = kind
-        self.seqno = seqno
-        self.payload = payload
+    kind: str
+    seqno: int
+    payload: dict[str, Any]
 
     def translated(self, tx: float, ty: float, parent_blend_mode: str | None = None) -> Self:
         # A control kind has no parser, so display_item would build this class again.
@@ -602,21 +578,15 @@ class ControlItem(ControlItemBase):
 
 
 @final
+@dataclass(eq=False, slots=True)
 class ClipItem(ControlItemBase):
-    __slots__ = ("seqno", "path", "fill_rule", "payload")
-
     kind = "clip"
+    seqno: int
     path: Any
     fill_rule: Any
+    payload: dict[str, Any]
 
-    __fields__: ClassVar[tuple[str, ...]] = ("seqno", "path", "fill_rule", "payload")
     __match_args__ = ("seqno", "path", "fill_rule")
-
-    def __init__(self, seqno: int, path: Any, fill_rule: Any, payload: dict[str, Any]) -> None:
-        self.seqno = seqno
-        self.path = path
-        self.fill_rule = fill_rule
-        self.payload = payload
 
     @classmethod
     def from_data(cls, seqno: int, data: dict[str, Any]) -> Self:
@@ -624,19 +594,14 @@ class ClipItem(ControlItemBase):
 
 
 @final
+@dataclass(eq=False, slots=True)
 class ScopeBeginItem(ControlItemBase):
-    __slots__ = ("seqno", "path", "payload")
-
     kind = "scope-begin"
+    seqno: int
     path: Any
+    payload: dict[str, Any]
 
-    __fields__: ClassVar[tuple[str, ...]] = ("seqno", "path", "payload")
     __match_args__ = ("seqno", "path")
-
-    def __init__(self, seqno: int, path: Any, payload: dict[str, Any]) -> None:
-        self.seqno = seqno
-        self.path = path
-        self.payload = payload
 
     @classmethod
     def from_data(cls, seqno: int, data: dict[str, Any]) -> Self:
@@ -644,23 +609,10 @@ class ScopeBeginItem(ControlItemBase):
 
 
 @final
+@dataclass(eq=False, slots=True)
 class GroupBeginItem(ControlItemBase):
-    __slots__ = (
-        "seqno",
-        "fill_opacity",
-        "soft_mask_alpha",
-        "blend_mode",
-        "isolated",
-        "knockout",
-        "track_shape",
-        "alpha_is_shape",
-        "graphics_soft_mask",
-        "blending_space",
-        "blending_profile",
-        "payload",
-    )
-
     kind = "group-begin"
+    seqno: int
     fill_opacity: Any
     soft_mask_alpha: Any
     blend_mode: str | None
@@ -673,50 +625,9 @@ class GroupBeginItem(ControlItemBase):
     # for a group that blends in its parent's; and an ICCBased CMYK space's profile.
     blending_space: BlendingSpace | None
     blending_profile: bytes | None
+    payload: dict[str, Any]
 
-    __fields__: ClassVar[tuple[str, ...]] = (
-        "seqno",
-        "fill_opacity",
-        "soft_mask_alpha",
-        "blend_mode",
-        "isolated",
-        "knockout",
-        "track_shape",
-        "alpha_is_shape",
-        "graphics_soft_mask",
-        "blending_space",
-        "blending_profile",
-        "payload",
-    )
     __match_args__ = ("seqno", "isolated", "knockout")
-
-    def __init__(
-        self,
-        seqno: int,
-        fill_opacity: Any,
-        soft_mask_alpha: Any,
-        blend_mode: str | None,
-        isolated: Any,
-        knockout: Any,
-        track_shape: Any,
-        alpha_is_shape: Any,
-        graphics_soft_mask: CapturedSoftMask | None,
-        blending_space: BlendingSpace | None,
-        blending_profile: bytes | None,
-        payload: dict[str, Any],
-    ) -> None:
-        self.seqno = seqno
-        self.fill_opacity = fill_opacity
-        self.soft_mask_alpha = soft_mask_alpha
-        self.blend_mode = blend_mode
-        self.isolated = isolated
-        self.knockout = knockout
-        self.track_shape = track_shape
-        self.alpha_is_shape = alpha_is_shape
-        self.graphics_soft_mask = graphics_soft_mask
-        self.blending_space = blending_space
-        self.blending_profile = blending_profile
-        self.payload = payload
 
     @classmethod
     def from_data(cls, seqno: int, data: dict[str, Any]) -> Self:
@@ -825,7 +736,8 @@ class PixelWindow:
         return slice(self.y0, self.y1), slice(self.x0, self.x1)
 
 
-class RasterGroup(GeneratedRecord, eq=False):
+@dataclass(frozen=True, eq=False, slots=True)
+class RasterGroup:
     pixels: bytearray
     view: UInt8Array
     composite_alpha: float | None
@@ -867,22 +779,22 @@ class RasterGroup(GeneratedRecord, eq=False):
         overprint: tuple[bool, bool, bool, int, bool] | None = None,
         spots: Any = None,
     ) -> None:
-        frozen_setattr(self, "pixels", pixels)
-        frozen_setattr(self, "view", view)
-        frozen_setattr(self, "composite_alpha", composite_alpha)
-        frozen_setattr(self, "blend_mode", blend_mode)
-        frozen_setattr(self, "backdrop", backdrop)
-        frozen_setattr(self, "source_alpha", source_alpha)
-        frozen_setattr(self, "source_shape", source_shape)
-        frozen_setattr(self, "knockout", knockout)
-        frozen_setattr(self, "alpha_is_shape", alpha_is_shape)
-        frozen_setattr(self, "mask_alpha", mask_alpha)
-        frozen_setattr(
+        object.__setattr__(self, "pixels", pixels)
+        object.__setattr__(self, "view", view)
+        object.__setattr__(self, "composite_alpha", composite_alpha)
+        object.__setattr__(self, "blend_mode", blend_mode)
+        object.__setattr__(self, "backdrop", backdrop)
+        object.__setattr__(self, "source_alpha", source_alpha)
+        object.__setattr__(self, "source_shape", source_shape)
+        object.__setattr__(self, "knockout", knockout)
+        object.__setattr__(self, "alpha_is_shape", alpha_is_shape)
+        object.__setattr__(self, "mask_alpha", mask_alpha)
+        object.__setattr__(
             self, "paint_window", PixelWindow() if paint_window is None else paint_window
         )
-        frozen_setattr(self, "painted_boxes", painted_boxes)
-        frozen_setattr(self, "overprint", overprint)
-        frozen_setattr(self, "spots", spots)
+        object.__setattr__(self, "painted_boxes", painted_boxes)
+        object.__setattr__(self, "overprint", overprint)
+        object.__setattr__(self, "spots", spots)
 
     def __replace__(self, /, **changes: Any) -> Self:
         pixels = changes.pop("pixels", self.pixels)
@@ -923,7 +835,8 @@ class RasterGroup(GeneratedRecord, eq=False):
         return clamp01(float(self.composite_alpha)) if is_pdf_number(self.composite_alpha) else 1.0
 
 
-class RasterImage(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class RasterImage:
     pixels: bytes | bytearray | memoryview | numpy.ndarray[Any, Any]
     width: int
     height: int

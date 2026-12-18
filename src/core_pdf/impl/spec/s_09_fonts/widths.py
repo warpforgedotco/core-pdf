@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from core_pdf.impl.adobe_fonts.cmap.decoder import MAX_CID, MIN_CID
@@ -12,7 +13,6 @@ from core_pdf.impl.spec.s_07_syntax_primitives.coercion import (
     require_pdf_numbers,
 )
 from core_pdf.impl.spec.s_09_fonts.dictionaries import font_descriptor, get_descendant
-from core_records import GeneratedRecord
 
 
 class CompactCIDWidthMap(Mapping[int, float]):
@@ -83,7 +83,8 @@ def parse_cid_widths(value: Any) -> Mapping[int, float]:
     return widths
 
 
-class FontMetrics(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class FontMetrics:
     widths: Mapping[int, float]
     default_width: float
     default_width_explicit: bool

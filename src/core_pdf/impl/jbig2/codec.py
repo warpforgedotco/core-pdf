@@ -4,10 +4,10 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import ClassVar
 
 from core_pdf.impl.spec.s_07_filters.errors import FilterParseError, FilterUnsupportedError
-from core_records import GeneratedRecord, RecordType, ReplaceFields, ReprFields
 lazy from core_pdf.impl.jbig2.bitmap import compose_packed_bitmap_data, uint8_matrix_view
 
 JBIG2_PAGE_INFO = 48
@@ -22,7 +22,8 @@ JBIG2_IMMEDIATE_LOSSLESS_GENERIC_REGION = 39
 GENERIC_TEMPLATE_0_DEFAULT_AT = ((3, -1), (-3, -1), (2, -2), (-2, -2))
 
 
-class JBIG2Segment(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class JBIG2Segment:
     number: int
     flags: int
     retention_flags: int
@@ -36,7 +37,8 @@ class JBIG2Segment(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False
         return self.flags & 0x3F
 
 
-class JBIG2PageInfo(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class JBIG2PageInfo:
     width: int
     height: int
     x_resolution: int
@@ -46,7 +48,8 @@ class JBIG2PageInfo(ReprFields, ReplaceFields, metaclass=RecordType, frozen=Fals
     __hash__ = None  # type: ignore[assignment]
 
 
-class JBIG2Region(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class JBIG2Region:
     width: int
     height: int
     x: int
@@ -55,7 +58,8 @@ class JBIG2Region(GeneratedRecord):
     raw: bytes
 
 
-class JBIG2GenericRegionHeader(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class JBIG2GenericRegionHeader:
     region: JBIG2Region
     mmr: bool
     template: int
@@ -64,7 +68,8 @@ class JBIG2GenericRegionHeader(GeneratedRecord):
     bitmap_start: int
 
 
-class JBIG2SegmentHeader(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class JBIG2SegmentHeader:
     number: int
     flags: int
     retention_flags: int
@@ -77,7 +82,8 @@ class JBIG2SegmentHeader(ReprFields, ReplaceFields, metaclass=RecordType, frozen
     __hash__ = None  # type: ignore[assignment]
 
 
-class JBIG2Image(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class JBIG2Image:
     width: int
     height: int
     stride: int

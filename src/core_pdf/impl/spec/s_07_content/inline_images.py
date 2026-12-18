@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_filters.decode_spec import normalize_stream_decode_spec
 from core_pdf.impl.spec.s_07_filters.registry import FILTER_DESCRIPTOR_BY_NAME
@@ -11,7 +13,6 @@ from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict, PdfObject
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import decoded_name, is_pdf_null
 from core_pdf.impl.spec.types import PdfName
-from core_records import GeneratedRecord
 
 INLINE_IMAGE_KEY_MAP = {
     "BPC": "BitsPerComponent",
@@ -46,7 +47,8 @@ def normalize_inline_color_space(value: PdfObject) -> PdfObject:
     return value
 
 
-class InlineImage(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class InlineImage:
     dictionary: PdfDict
     data: bytes
 

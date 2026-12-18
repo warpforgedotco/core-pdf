@@ -15,15 +15,16 @@ and extensions as "PREFIX/base version/level" of `IMPLEMENTED_EXTENSIONS`.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TypeVar
 
 from core_pdf.impl.spec.standards import IMPLEMENTED_EXTENSIONS, PdfVersion, get_standard_profile
-from core_records import GeneratedRecord
 
 Cited = TypeVar("Cited", bound=Callable[..., object])
 
 
-class Specification(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Specification:
     title: str
     edition: str
     reference_url: str

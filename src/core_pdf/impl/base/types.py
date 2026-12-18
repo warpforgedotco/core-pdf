@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from os import PathLike
 from typing import Protocol, TypeAlias, TypeVar
 
@@ -13,17 +14,6 @@ from core_pdf.impl.spec.types import (
     PdfReference,
     PdfString,
     Rectangle,
-)
-from core_records import (
-    FrozenFields,
-    GeneratedRecord,
-    PickleFields,
-    Record,
-    RecordType,
-    ReplaceFields,
-    ReprFields,
-    field,
-    frozen_setattr,
 )
 
 
@@ -48,7 +38,8 @@ PdfSource: TypeAlias = (
 RecordT = TypeVar("RecordT")
 
 
-class PageScoped[RecordT](GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PageScoped[RecordT]:
     page_index: int
     page_number: int
     page_label: str | None
@@ -72,8 +63,6 @@ class PageScoped[RecordT](GeneratedRecord):
 
 __all__ = (
     "BinaryReader",
-    "FrozenFields",
-    "GeneratedRecord",
     "MISSING",
     "MissingObject",
     "PageScoped",
@@ -83,13 +72,6 @@ __all__ = (
     "PdfReference",
     "PdfSource",
     "PdfString",
-    "PickleFields",
-    "Record",
-    "RecordType",
     "Rectangle",
-    "ReplaceFields",
-    "ReprFields",
-    "field",
     "SeekableBinaryReader",
-    "frozen_setattr",
 )

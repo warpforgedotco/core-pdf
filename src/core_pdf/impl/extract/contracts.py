@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field, fields
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Self
 
@@ -11,7 +12,6 @@ lazy import numpy
 from core_pdf.impl.base.arrays import make_column, readonly, validate_selection_mask
 from core_pdf.impl.base.geometry import interval_overlap, rect_tuple
 from core_pdf.impl.base.runs import TextRun
-from core_pdf.impl.base.types import GeneratedRecord, field
 from core_pdf.impl.capture.program import PageProgram
 from core_pdf.impl.output.model import Table, TextLine
 from core_pdf.impl.spec.s_07_content.model import Expansion
@@ -59,7 +59,8 @@ class TextReference(Protocol):
     def is_italic(self) -> bool: ...
 
 
-class ObservationBatch(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ObservationBatch:
     text: tuple[str, ...]
     bbox: FloatArray
     source: ByteArray
@@ -242,7 +243,8 @@ class ObservationBatch(GeneratedRecord):
         )
 
 
-class TextQualityStats(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TextQualityStats:
     token_count: int = 0
     wordlike_ratio: float = 0.0
     short_token_ratio: float = 0.0
@@ -265,7 +267,8 @@ class TextQualityStats(GeneratedRecord):
         )
 
 
-class GlyphEvidence(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class GlyphEvidence:
     glyph_count: int = 0
     authoritative_glyphs: int = 0
     heuristic_glyphs: int = 0
@@ -302,7 +305,8 @@ class GlyphEvidence(GeneratedRecord):
         return self.glyph_count / max(1, characters)
 
 
-class RunSelection(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class RunSelection:
     runs: tuple[TextRun, ...]
     native_characters: int = field(kw_only=True)
     visible_native_characters: int = field(kw_only=True)
@@ -314,7 +318,8 @@ class RunSelection(GeneratedRecord):
     trusted_hidden_text: bool = field(kw_only=True)
 
 
-class PageEvidence(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PageEvidence:
     page_area: float
     native_characters: int
     visible_native_characters: int
@@ -402,7 +407,7 @@ class PageEvidence(GeneratedRecord):
         )
 
     def extended[Evidence: PageEvidence](self, cls: type[Evidence], **extra: Any) -> Evidence:
-        values = {name: getattr(self, name) for name in self.__fields__}
+        values = {spec.name: getattr(self, spec.name) for spec in fields(self)}
         values.update(extra)
         return cls(**values)
 
@@ -430,7 +435,8 @@ IMAGE_OBSTACLE_MIN_AREA = 0.01
 IMAGE_MAX_AREA = 0.65
 
 
-class ReadingOrderPolicy(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ReadingOrderPolicy:
     use_xy_cut: bool = True
     image_obstacles: tuple[tuple[float, float, float, float], ...] = ()
 
@@ -451,7 +457,8 @@ class ReadingOrderPolicy(GeneratedRecord):
         )
 
 
-class PageAnalysis(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PageAnalysis:
     page: PdfPage
     width: float
     height: float
@@ -463,12 +470,13 @@ class PageAnalysis(GeneratedRecord):
     evidence: PageEvidence
 
     def extended[Analysis: PageAnalysis](self, cls: type[Analysis], **changes: Any) -> Analysis:
-        values = {name: getattr(self, name) for name in self.__fields__}
+        values = {spec.name: getattr(self, spec.name) for spec in fields(self)}
         values.update(changes)
         return cls(**values)
 
 
-class PageFrame(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PageFrame:
     width: float
     height: float
     rotation: int = 0
@@ -513,7 +521,8 @@ class PageFrame(GeneratedRecord):
         return (boxes[:, 0] + boxes[:, 2]) * 0.5
 
 
-class ParsedLine(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ParsedLine:
     line: TextLine
     sequence: int = 0
     rotation: int = 0
@@ -524,7 +533,8 @@ class ParsedLine(GeneratedRecord):
             raise ValueError("ParsedLine requires a positioned line")
 
 
-class ParsedBlock(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ParsedBlock:
     lines: tuple[ParsedLine, ...]
     bbox: tuple[float, float, float, float]
     column_index: int | None = None
@@ -532,7 +542,8 @@ class ParsedBlock(GeneratedRecord):
     level: int | None = None
 
 
-class PageState(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PageState:
     observations: ObservationBatch
     tables: tuple[Table, ...] = ()
     blocks: tuple[ParsedBlock, ...] = ()

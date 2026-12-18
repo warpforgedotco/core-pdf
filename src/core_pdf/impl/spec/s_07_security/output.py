@@ -8,7 +8,8 @@ import secrets
 import struct
 from collections.abc import Callable
 from copy import replace
-from typing import Any, ClassVar
+from dataclasses import dataclass, field
+from typing import Any
 
 from core_pdf.impl.spec.s_07_security.standard import (
     PDF_MAC_PERMISSION_MASK,
@@ -28,7 +29,6 @@ from core_pdf.impl.spec.s_07_security.standard import (
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import decoded_name
 from core_pdf.impl.spec.types import PdfName, PdfReference, PdfString
-from core_records import GeneratedRecord
 lazy from core_pdf.impl.crypto.ciphers import aes_cbc_encrypt, aes_ecb_encrypt, rc4_crypt
 
 # Name: (V, R, key bits, crypt filter method), with None for the V < 4 implicit RC4.
@@ -43,16 +43,15 @@ ALL_PERMISSIONS = -4
 SIGNATURE_TYPES = ("Sig", "DocTimeStamp")
 
 
-class NewEncryption(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class NewEncryption:
     """A request to encrypt a saved file. The passwords stay out of its repr."""
 
-    __repr_fields__: ClassVar[tuple[str, ...] | None] = ("algorithm", "permissions")
-
-    user_password: str | bytes
-    owner_password: str | bytes | None = None
+    user_password: str | bytes = field(repr=False)
+    owner_password: str | bytes | None = field(default=None, repr=False)
     algorithm: str = "AES-256"
     permissions: int = ALL_PERMISSIONS
-    encrypt_metadata: bool = True
+    encrypt_metadata: bool = field(default=True, repr=False)
 
 
 def create_security_handler(request: NewEncryption, document_id: bytes) -> StandardSecurityHandler:

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import re
 from copy import replace
+from dataclasses import dataclass
 
-from core_pdf.impl.base.types import GeneratedRecord, Rectangle
+from core_pdf.impl.base.types import Rectangle
 
 
-class TextWord(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TextWord:
     text: str
     bbox: Rectangle | None = None
     line_index: int = 0

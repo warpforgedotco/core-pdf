@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from contextlib import suppress
+from dataclasses import dataclass
 from itertools import batched
 from typing import Any
 
 lazy import numpy
 
 from core_pdf.impl.base.arrays import readonly
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.graphics.color import convert_cmyk, convert_image_data
 from core_pdf.impl.graphics.color_spec import ColorSpace, parse_color_space, raw_color_space_paints
@@ -95,7 +95,8 @@ def samples_equal(left: object, right: object) -> bool:
     return bool(left == right)
 
 
-class DecodedRaster(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class DecodedRaster:
     data: bytes | memoryview | numpy.ndarray[Any, Any]
     width: int
     height: int
@@ -117,7 +118,8 @@ class DecodedRaster(GeneratedRecord):
         return hash((self.width, self.height, self.channels))
 
 
-class ImageRaster(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ImageRaster:
     array: numpy.ndarray[Any, Any]
     color_model: str
 
@@ -165,7 +167,8 @@ class ImageRaster(GeneratedRecord):
         return int(self.array.strides[0])
 
 
-class PreparedImage(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PreparedImage:
     raster: ImageRaster
     soft_mask: ImageRaster | None = None
     is_stencil: bool = False
@@ -764,7 +767,8 @@ def decode_image(source: ImageSource) -> ImageRaster | None:
     return prepared.raster if prepared is not None else None
 
 
-class DecodedImage(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class DecodedImage:
     array: numpy.ndarray[Any, Any]
     source: str
 
@@ -799,7 +803,8 @@ class DecodedImage(GeneratedRecord):
         return 1 if self.array.ndim == 2 else int(self.array.shape[2])
 
 
-class NativeImagePlan(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class NativeImagePlan:
     decoder: FilterDecoder
     native: NativeImageCodec
     params: object

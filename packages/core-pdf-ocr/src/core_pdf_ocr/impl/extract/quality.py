@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 lazy import numpy
 
-from core_pdf.impl.base.types import GeneratedRecord, field
 from core_pdf.impl.extract.capture import TextAnalysis, analyze_text
 from core_pdf.impl.extract.contracts import ObservationBatch
 
 
-class CandidateMetrics(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class CandidateMetrics:
     characters: int
     alphanumeric_characters: int
     tokens: int
@@ -23,7 +24,8 @@ class CandidateMetrics(GeneratedRecord):
     median_text_height: float = 0.0
 
 
-class Candidate(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Candidate:
     mode: int
     observations: ObservationBatch
     metrics: CandidateMetrics

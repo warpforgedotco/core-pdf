@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from heapq import heappop, heappush
 from typing import Any, Literal, TypeAlias
 
 lazy import numpy
 
 from core_pdf.impl.base.geometry import bbox_area
-from core_pdf.impl.base.types import GeneratedRecord, Rectangle
+from core_pdf.impl.base.types import Rectangle
 lazy from core_pdf_cythonized import AreaGapQueue
 
 ClusterLinkage: TypeAlias = Literal["chain", "anchor", "mean"]
 BandLinkage: TypeAlias = Literal["anchor", "window"]
 
 
-class BoxIndex(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class BoxIndex:
     boxes: numpy.ndarray[Any, Any]
     areas: numpy.ndarray[Any, Any]
 

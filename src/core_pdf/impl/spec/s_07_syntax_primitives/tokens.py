@@ -5,11 +5,11 @@
 from __future__ import annotations
 
 import re
-from typing import Any, ClassVar, Self
+from dataclasses import dataclass, field
+from typing import Any, Self
 
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.standards import PdfVersion, SemanticContext, require_recognized_version
-from core_records import FrozenFields, PickleFields, RecordType, ReprFields, frozen_setattr
 
 WHITESPACE = b"\x00\t\n\x0c\r "
 DELIMITERS = b"()<>[]/%"
@@ -19,24 +19,19 @@ SEPARATOR_TABLE = bytes([1 if i in WHITESPACE or i in DELIMITERS else 0 for i in
 WS_TABLE = bytes([1 if i in WHITESPACE else 0 for i in range(256)])
 
 
-class LexicalRules(FrozenFields, PickleFields, ReprFields, metaclass=RecordType):
+@dataclass(frozen=True, slots=True)
+class LexicalRules:
     whitespace: bytes
     name_escapes: bool
     delimiters: bytes
     canonical_identifiers: bool
-    whitespace_table: bytes
-    separator_table: bytes
-    separator_re: re.Pattern[bytes]
-    ignored_re: re.Pattern[bytes]
-    split_whitespace_compatible: bool
-    content_token_re: re.Pattern[bytes]
+    whitespace_table: bytes = field(repr=False)
+    separator_table: bytes = field(repr=False)
+    separator_re: re.Pattern[bytes] = field(repr=False)
+    ignored_re: re.Pattern[bytes] = field(repr=False)
+    split_whitespace_compatible: bool = field(repr=False)
+    content_token_re: re.Pattern[bytes] = field(repr=False)
 
-    __repr_fields__: ClassVar[tuple[str, ...] | None] = (
-        "whitespace",
-        "name_escapes",
-        "delimiters",
-        "canonical_identifiers",
-    )
     __match_args__ = ("whitespace", "name_escapes", "delimiters", "canonical_identifiers")
 
     def __init__(
@@ -46,10 +41,10 @@ class LexicalRules(FrozenFields, PickleFields, ReprFields, metaclass=RecordType)
         delimiters: bytes = DELIMITERS,
         canonical_identifiers: bool = True,
     ) -> None:
-        frozen_setattr(self, "whitespace", whitespace)
-        frozen_setattr(self, "name_escapes", name_escapes)
-        frozen_setattr(self, "delimiters", delimiters)
-        frozen_setattr(self, "canonical_identifiers", canonical_identifiers)
+        object.__setattr__(self, "whitespace", whitespace)
+        object.__setattr__(self, "name_escapes", name_escapes)
+        object.__setattr__(self, "delimiters", delimiters)
+        object.__setattr__(self, "canonical_identifiers", canonical_identifiers)
         self._post_init()
 
     def __replace__(self, /, **changes: Any) -> Self:

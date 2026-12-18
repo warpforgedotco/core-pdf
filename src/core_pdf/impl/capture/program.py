@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field  # noqa: TID251
+from dataclasses import dataclass, field
 from functools import partial
 from itertools import chain
 from typing import Any, Literal, NamedTuple, TypeAlias
 
 from core_pdf.impl.base.glyphs import GlyphObservation
 from core_pdf.impl.base.runs import TextRun
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.capture.records import (
     EMPTY_LINES,
     CapturedDrawing,
@@ -23,7 +22,8 @@ PageCommand: TypeAlias = (
 )
 
 
-class CaptureOptions(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class CaptureOptions:
     ink_bounds: bool = True
     text_runs: bool = True
     render_details: bool = True
@@ -78,7 +78,8 @@ class CapturedProgram:
         return commands
 
 
-class AppearanceProgram(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class AppearanceProgram:
     kind: Literal["widget", "annotation"]
     source: object
     clip_bbox: tuple[float, float, float, float]

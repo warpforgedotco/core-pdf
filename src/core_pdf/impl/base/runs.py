@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
-from typing import Any, Self, TypeAlias
+from dataclasses import dataclass, field
+from typing import Any, TypeAlias
 
 from core_pdf.impl.base.geometry import extend_baseline, union_bbox
 from core_pdf.impl.base.glyphs import GlyphClusterLike, min_optional_confidence
-from core_pdf.impl.base.types import GeneratedRecord, RecordType, ReprFields
 
 
-class LayoutLineTextSegment(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class LayoutLineTextSegment:
     text: str
     separator_before: str
     advance_bbox: tuple[float, float, float, float]
     rotation_angle: int
 
 
-class LayoutLineText(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class LayoutLineText:
     text: str
     segments: tuple[LayoutLineTextSegment, ...]
 
@@ -32,17 +34,8 @@ FONT_STYLE_BOLD = 1
 FONT_STYLE_ITALIC = 2
 
 
-class DerivedRunText:
-    """Values derived from a run's text once, since layout reads them per comparison.
-    Change a run's text with TextRun.set_text so they stay current."""
-
-    __slots__ = ("stripped_text", "has_text")
-
-    stripped_text: str
-    has_text: bool
-
-
-class TextRun(DerivedRunText, ReprFields, metaclass=RecordType, frozen=False, eq=False):
+@dataclass(eq=False, slots=True)
+class TextRun:
     text: str
     x0: float
     y0: float
@@ -70,12 +63,10 @@ class TextRun(DerivedRunText, ReprFields, metaclass=RecordType, frozen=False, eq
     confidence: float | None
     glyph_clusters: tuple[GlyphClusterLike, ...]
     font_style: int
-
-    def __replace__(self, /, **changes: Any) -> Self:
-        values = {name: changes.pop(name, getattr(self, name)) for name in self.__fields__}
-        if changes:
-            raise TypeError(f"__replace__() got unexpected keyword arguments {sorted(changes)!r}")
-        return self.__class__(**values)
+    # Values derived from the text once, since layout reads them per comparison. Change a
+    # run's text with set_text so they stay current.
+    stripped_text: str = field(init=False, repr=False)
+    has_text: bool = field(init=False, repr=False)
 
     @property
     def height(self) -> float:

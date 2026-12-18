@@ -8,13 +8,13 @@ import re
 import struct
 import unicodedata
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from functools import cache, lru_cache
 from statistics import median_low
 lazy from importlib.resources import files
 
 from core_pdf.impl.base.geometry import interval_overlap
 from core_pdf.impl.base.runs import TextRun
-from core_pdf.impl.base.types import GeneratedRecord
 
 WORDLIST_PACKAGE = "core_pdf.impl.data.wordlists"
 
@@ -37,7 +37,8 @@ WORD_RANK_HEADER = struct.Struct("<8sI")
 UINT32 = struct.Struct("<I")
 
 
-class WordFrequency(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class WordFrequency:
     count: int
     rank: int
 

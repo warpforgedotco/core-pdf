@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from core_pdf.impl.base.types import GeneratedRecord, field
+from dataclasses import dataclass, field
 
 
-class ReadingOrderRules(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ReadingOrderRules:
     full_width_ratio: float = 0.70
     column_band_overlap: float = 0.50
     stacking_tolerance: float = 2.0
@@ -32,7 +33,8 @@ class ReadingOrderRules(GeneratedRecord):
     column_major_min_transition_ratio: float = 0.25
 
 
-class XyCutRules(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class XyCutRules:
     max_depth: int = 32
     row_band_floor: float = 1.0
     row_band_ratio: float = 0.5
@@ -58,14 +60,16 @@ class XyCutRules(GeneratedRecord):
     peel_min_column_boxes: int = 18
 
 
-class ClassificationRules(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ClassificationRules:
     heading_size_ratio: float = 1.2
     heading_max_lines: int = 3
     heading_max_characters: int = 240
     heading_max_level: int = 3
 
 
-class PageRegionRules(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PageRegionRules:
     header_top_ratio: float = 0.88
     footer_bottom_ratio: float = 0.12
     band_height_ratio: float = 0.08
@@ -75,7 +79,8 @@ class PageRegionRules(GeneratedRecord):
     caption_height_ratio: float = 2.5
 
 
-class LayoutRules(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class LayoutRules:
     reading_order: ReadingOrderRules = field(default_factory=ReadingOrderRules)
     xy_cut: XyCutRules = field(default_factory=XyCutRules)
     classification: ClassificationRules = field(default_factory=ClassificationRules)

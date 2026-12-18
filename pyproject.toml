@@ -17,7 +17,6 @@ dependencies = [
     "imagecodecs>=2026.6.26",
     "defusedxml>=0.7.1",
     "core-pdf-cythonized>=0.1.2,<0.2.0",
-    "core-records>=0.2.0,<0.3.0",
     "asn1crypto>=1.5.1",
     "cryptography>=50.0.0",
 ]
@@ -33,13 +32,11 @@ members = [
     "packages/core-pdf-ocr",
     "packages/core-pdf-compat",
     "packages/core-pdf-validate",
-    "packages/core-records",
     "packages/core-pdf-cythonized",
 ]
 
 [tool.uv.sources]
 core-pdf-cythonized = { workspace = true }
-core-records = { workspace = true }
 
 [project.urls]
 Repository = "https://github.com/warpforgedotco/core-pdf"
@@ -70,7 +67,7 @@ benchmark = [
 ]
 
 [tool.ruff]
-src = ["src", "packages/core-pdf-ocr/src", "packages/core-pdf-compat/src", "packages/core-pdf-validate/src", "packages/core-records/src", "packages/core-pdf-cythonized/src", "."]
+src = ["src", "packages/core-pdf-ocr/src", "packages/core-pdf-compat/src", "packages/core-pdf-validate/src", "packages/core-pdf-cythonized/src", "."]
 extend-exclude = [
     ".claude/worktrees",
     "tests/upstream",
@@ -93,7 +90,7 @@ split-on-trailing-comma = false
 "packages/core-pdf-compat/src/core_pdf_compat/xray/pdf_utils.py" = ["ARG001"]
 "packages/core-pdf-compat/src/core_pdf_compat/pypdf/constants.py" = ["E501"]
 "packages/core-pdf-compat/src/core_pdf_compat/pdfminer/utils.py" = ["ARG001", "UP046", "UP047"]
-"packages/core-pdf-compat/src/core_pdf_compat/pdfplumber/structure.py" = ["F401", "PERF401", "SIM102", "TID251", "UP035"]
+"packages/core-pdf-compat/src/core_pdf_compat/pdfplumber/structure.py" = ["F401", "PERF401", "SIM102", "UP035"]
 "packages/core-pdf-compat/src/core_pdf_compat/pdfplumber/utils/text.py" = ["ARG002", "B007", "UP035"]
 "packages/core-pdf-compat/src/core_pdf_compat/pdfplumber/utils/clustering.py" = ["UP035", "UP047"]
 # Import hook methods share the importlib signatures.
@@ -158,9 +155,6 @@ split-on-trailing-comma = false
 "src/core_pdf/impl/render/raster_*.py" = ["ARG001"]
 "src/core_pdf/impl/document/page_tree.py" = ["ARG001"]
 "src/core_pdf/impl/document/xref_recovery.py" = ["ARG001"]
-[tool.ruff.lint.flake8-tidy-imports.banned-api]
-"dataclasses.dataclass".msg = "Subclass core_records.GeneratedRecord, or use core_records.RecordType, instead"
-
 [tool.ruff.lint.mccabe]
 max-complexity = 60
 
@@ -185,7 +179,6 @@ select = [
     "RET504",  # unnecessary assignment before return
     "RET505",  # superfluous else after return
     "SIM",     # flake8-simplify
-    "TID251",  # banned APIs
     "UP035",   # deprecated typing imports
     "UP037",   # quoted annotations under future annotations
     "UP046",   # PEP 695 generic classes
@@ -197,9 +190,8 @@ select = [
 ]
 
 ignore = [
-    # The getattr() calls flagged read attributes their types do not declare (a slot
-    # descriptor in core_records, a pypdf object in the merge writer); `ty` rejects
-    # direct attribute access there.
+    # The getattr() call flagged reads an attribute its type does not declare (a pypdf
+    # object in the merge writer); `ty` rejects direct attribute access there.
     "B009",   # getattr with a constant attribute value
     # Every zip() flagged here is either preceded by an explicit length check or
     # is an intentional pairwise zip(xs, xs[1:]); strict=True would be wrong.
@@ -211,8 +203,8 @@ ignore = [
 
 [tool.mypy]
 python_version = "3.15"
-files = ["src/core_pdf", "packages/core-pdf-ocr/src/core_pdf_ocr", "packages/core-pdf-compat/src/core_pdf_compat", "packages/core-pdf-validate/src/core_pdf_validate", "packages/core-records/src/core_records", "packages/core-pdf-cythonized/src/core_pdf_cythonized"]
-mypy_path = ["src", "packages/core-pdf-ocr/src", "packages/core-pdf-compat/src", "packages/core-pdf-validate/src", "packages/core-records/src", "packages/core-pdf-cythonized/src"]
+files = ["src/core_pdf", "packages/core-pdf-ocr/src/core_pdf_ocr", "packages/core-pdf-compat/src/core_pdf_compat", "packages/core-pdf-validate/src/core_pdf_validate", "packages/core-pdf-cythonized/src/core_pdf_cythonized"]
+mypy_path = ["src", "packages/core-pdf-ocr/src", "packages/core-pdf-compat/src", "packages/core-pdf-validate/src", "packages/core-pdf-cythonized/src"]
 show_error_codes = true
 ignore_missing_imports = true
 disallow_untyped_defs = true
@@ -221,7 +213,7 @@ warn_redundant_casts = true
 warn_unused_ignores = true
 
 [tool.ty.environment]
-root = [".", "src", "packages/core-pdf-ocr/src", "packages/core-pdf-compat/src", "packages/core-pdf-validate/src", "packages/core-records/src", "packages/core-pdf-cythonized/src"]
+root = [".", "src", "packages/core-pdf-ocr/src", "packages/core-pdf-compat/src", "packages/core-pdf-validate/src", "packages/core-pdf-cythonized/src"]
 
 [tool.ty.src]
 exclude = [

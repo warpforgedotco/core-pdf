@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from math import ceil
-from typing import Any, ClassVar
+from typing import Any
 
 from core_pdf.impl.base.geometry import bbox_union
 from core_pdf.impl.base.spatial import AreaGapQueue
-from core_pdf.impl.base.types import RecordType, ReplaceFields, ReprFields
 lazy from core_pdf_cythonized import pdfminer_line_breaks, pdfminer_line_items, pdfminer_text_boxes
 
 
-class LAParams(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class LAParams:
     line_overlap: float = 0.5
     char_margin: float = 2.0
     line_margin: float = 0.5
@@ -25,7 +26,7 @@ class LTItem:
         del laparams
 
 
-class LTComponent(ReprFields, ReplaceFields, LTItem):
+class LTComponent(LTItem):
     # The coordinates _post_init derives from the box are slots too, so a component keeps
     # no attribute dictionary and pdfminer_chars can write an LTChar's fields directly.
     __slots__ = ("bbox", "x0", "y0", "x1", "y1", "width", "height")
@@ -38,12 +39,15 @@ class LTComponent(ReprFields, ReplaceFields, LTItem):
     width: float
     height: float
 
-    __fields__: ClassVar[tuple[str, ...]] = ("bbox",)
     __match_args__ = ("bbox",)
 
     def __init__(self, bbox: tuple[float, float, float, float]) -> None:
         self.bbox = bbox
         self._post_init()
+
+    def __repr__(self) -> str:
+        values = ", ".join([f"{name}={getattr(self, name)!r}" for name in self.__match_args__])
+        return f"{self.__class__.__qualname__}({values})"
 
     def __eq__(self, other: object) -> bool:
         if self is other:
@@ -100,7 +104,8 @@ class LTText(LTItem):
         raise NotImplementedError
 
 
-class LTAnno(ReprFields, ReplaceFields, LTText, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class LTAnno(LTText):
     text: str
 
     def get_text(self) -> str:
@@ -114,7 +119,6 @@ class LTChar(LTComponent, LTText):
     fontname: str | None
     size: float
 
-    __fields__: ClassVar[tuple[str, ...]] = ("bbox", "text", "fontname", "size")
     __match_args__ = ("bbox", "text", "fontname", "size")
 
     def __init__(
@@ -163,7 +167,6 @@ class _LTTextGroup[ItemT: LTText](LTComponent, LTText):
 
     _objs: list[ItemT]
 
-    __fields__: ClassVar[tuple[str, ...]] = ("bbox", "_objs")
     __match_args__ = ("bbox", "_objs")
 
     def __init__(
@@ -246,7 +249,6 @@ class LTImage(LTComponent):
     name: str
     stream: object | None
 
-    __fields__: ClassVar[tuple[str, ...]] = ("bbox", "name", "stream")
     __match_args__ = ("bbox", "name", "stream")
 
     def __init__(
@@ -271,7 +273,6 @@ class LTFigure(LTComponent):
     name: str
     _objs: list[LTItem]
 
-    __fields__: ClassVar[tuple[str, ...]] = ("bbox", "name", "_objs")
     __match_args__ = ("bbox", "name", "_objs")
 
     def __init__(
@@ -303,7 +304,6 @@ class LTPage(LTComponent):
     rotate: float
     _objs: list[LTItem]
 
-    __fields__: ClassVar[tuple[str, ...]] = ("bbox", "pageid", "rotate", "_objs")
     __match_args__ = ("bbox", "pageid", "rotate", "_objs")
 
     def __init__(
@@ -624,7 +624,8 @@ def _group_lines(
     return boxes
 
 
-class _TextGroup(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class _TextGroup:
     children: list[LTTextBox | _TextGroup]
     bbox: tuple[float, float, float, float]
     vertical: bool = False

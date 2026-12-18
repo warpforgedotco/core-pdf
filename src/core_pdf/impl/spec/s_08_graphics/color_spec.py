@@ -5,8 +5,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import ClassVar, TypeAlias
+from typing import TypeAlias
 
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
@@ -20,13 +21,13 @@ from core_pdf.impl.spec.s_07_syntax_primitives.coercion import (
     require_pdf_number_pairs,
 )
 from core_pdf.impl.spec.standards import PdfVersion, SemanticContext, require_recognized_version
-from core_records import GeneratedRecord, field
 
 ColorParams: TypeAlias = Mapping[str, object]
 ComponentRanges: TypeAlias = tuple[tuple[float, float], ...]
 
 
-class ColorSpace(GeneratedRecord, eq=False):
+@dataclass(frozen=True, eq=False, slots=True)
+class ColorSpace:
     kind: str
     component_ranges: ComponentRanges
     params: ColorParams = field(default_factory=lambda: MappingProxyType({}))
@@ -36,30 +37,19 @@ class ColorSpace(GeneratedRecord, eq=False):
     hival: int = 0
     lookup: bytes | None = None
     tint_fn: object = None
-    icc_profile: bytes | None = None
+    icc_profile: bytes | None = field(default=None, repr=False)
     devicen_attributes: DeviceNAttributes | None = None
 
-    __repr_fields__: ClassVar[tuple[str, ...] | None] = (
-        "kind",
-        "component_ranges",
-        "params",
-        "base",
-        "alternate",
-        "colorants",
-        "hival",
-        "lookup",
-        "tint_fn",
-        "devicen_attributes",
-    )
 
-
-class DeviceNProcess(GeneratedRecord, eq=False):
+@dataclass(frozen=True, eq=False, slots=True)
+class DeviceNProcess:
     color_space: ColorSpace
     components: tuple[str, ...]
     component_indices: tuple[int | None, ...]
 
 
-class DeviceNAttributes(GeneratedRecord, eq=False):
+@dataclass(frozen=True, eq=False, slots=True)
+class DeviceNAttributes:
     subtype: str
     process: DeviceNProcess | None
     colorants: Mapping[str, ColorSpace]

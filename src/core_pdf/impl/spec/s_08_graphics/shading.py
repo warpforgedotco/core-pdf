@@ -5,19 +5,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import ClassVar, Final
+from dataclasses import dataclass, field
+from typing import Final
 
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import require_pdf_number_array
 from core_pdf.impl.spec.s_08_graphics.pdf_function import PdfFunctionEvaluator, compile_pdf_function
-from core_records import GeneratedRecord
 
 # The key under which a shading dictionary read from a stream (types 4 to 7) keeps that
 # stream, for its data: bytes, which no name key (a str) equals.
 SHADING_STREAM_KEY: Final = b"stream"
 
 
-class ShadingSpec(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ShadingSpec:
     shading_type: int
     coords: tuple[float, ...]
     domain: tuple[float, float]
@@ -25,17 +26,7 @@ class ShadingSpec(GeneratedRecord):
     extend_end: bool
     color_space: object
     bbox: tuple[float, float, float, float] | None
-    evaluator: PdfFunctionEvaluator
-
-    __repr_fields__: ClassVar[tuple[str, ...] | None] = (
-        "shading_type",
-        "coords",
-        "domain",
-        "extend_start",
-        "extend_end",
-        "color_space",
-        "bbox",
-    )
+    evaluator: PdfFunctionEvaluator = field(repr=False)
 
     def __eq__(self, other: object) -> bool:
         if self is other:
@@ -113,7 +104,8 @@ def parse_shading(
     )
 
 
-class FunctionShadingSpec(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class FunctionShadingSpec:
     """A type 1 shading: its Function maps each point (x, y) of Domain, [xmin xmax ymin ymax],
     to a colour, and Matrix maps Domain into the shading's target space."""
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from copy import replace
+from dataclasses import dataclass, field
 from enum import StrEnum
 from operator import attrgetter
 from typing import Any, ClassVar, NoReturn, Protocol, Self, TypeAlias
@@ -11,7 +12,7 @@ from typing import Any, ClassVar, NoReturn, Protocol, Self, TypeAlias
 from core_pdf.impl.base.geometry import bbox_union
 from core_pdf.impl.base.pages import PageSelection
 from core_pdf.impl.base.text import TextWord, reconcile_text_words
-from core_pdf.impl.base.types import GeneratedRecord, Rectangle, field, frozen_setattr
+from core_pdf.impl.base.types import Rectangle
 
 SCHEMA_VERSION = "5.0"
 
@@ -130,7 +131,8 @@ class BlockKind(StrEnum):
     UNKNOWN = "unknown"
 
 
-class TableCell(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TableCell:
     row: int
     column: int
     text: str
@@ -139,27 +141,31 @@ class TableCell(GeneratedRecord):
     bbox: Rectangle | None = None
 
 
-class TableRowBand(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TableRowBand:
     index: int
     bbox: Rectangle | None = None
     kind: str = "body"
     confidence: float | None = None
 
 
-class TableColumnBand(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TableColumnBand:
     index: int
     bbox: Rectangle | None = None
     confidence: float | None = None
 
 
-class TableAssociatedText(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TableAssociatedText:
     text: str
     bbox: Rectangle | None = None
     kind: str = "caption"
     confidence: float | None = None
 
 
-class Table(FrozenMetadataFields, GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Table(FrozenMetadataFields):
     order: int
     rows: tuple[tuple[TableCell, ...], ...] = ()
     bbox: Rectangle | None = None
@@ -195,7 +201,8 @@ class Table(FrozenMetadataFields, GeneratedRecord):
         return bbox_union(boxes) if boxes else self.bbox
 
 
-class Figure(FrozenMetadataFields, GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Figure(FrozenMetadataFields):
     order: int
     bbox: Rectangle | None = None
     kind: str = "figure"
@@ -208,14 +215,16 @@ class Figure(FrozenMetadataFields, GeneratedRecord):
         return metadata_provenance(self.metadata)
 
 
-class Link(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Link:
     bbox: Rectangle | None = None
     url: str | None = None
     link_type: str | None = None
     text: str = ""
 
 
-class Annotation(FrozenMetadataFields, GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Annotation(FrozenMetadataFields):
     subtype: str | None = None
     bbox: Rectangle | None = None
     contents: str = ""
@@ -231,7 +240,8 @@ class Annotation(FrozenMetadataFields, GeneratedRecord):
     __frozen_fields__: ClassVar[tuple[str, ...]] = ("destination",)
 
 
-class FormField(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class FormField:
     name: str
     field_type: str
     value_text: str = ""
@@ -246,7 +256,8 @@ class FormField(GeneratedRecord):
     alignment: str | None = None
 
 
-class TextSpan(TextStyleFields, GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TextSpan(TextStyleFields):
     text: str
     bold: bool = False
     italic: bool = False
@@ -259,7 +270,8 @@ class TextSpan(TextStyleFields, GeneratedRecord):
     expansion: str | None = field(default=None, kw_only=True)
 
 
-class TextLine(TextStyleFields, GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TextLine(TextStyleFields):
     text: str
     break_before: int = 1
     bbox: Rectangle | None = None
@@ -300,7 +312,8 @@ class TextLine(TextStyleFields, GeneratedRecord):
         return (TextSpan(self.text, *self.style_values()),)
 
 
-class Block(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Block:
     order: int
     kind: BlockKind
     lines: tuple[TextLine, ...] = ()
@@ -326,7 +339,8 @@ class Block(GeneratedRecord):
 PageElement: TypeAlias = Block | Table | Figure
 
 
-class ContentNode(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ContentNode:
     node_id: int
     kind: str
     payload: PageElement
@@ -342,7 +356,8 @@ class ContentNode(GeneratedRecord):
         return tuple(element.provenance)
 
 
-class TextView(ViewCache, GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TextView(ViewCache):
     elements: tuple[PageElement, ...]
     page_number: int | None = None
 
@@ -395,18 +410,21 @@ class TextView(ViewCache, GeneratedRecord):
         return "\n\n".join(parts)
 
 
-class TableView(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TableView:
     tables: tuple[Table, ...]
     page_number: int | None = None
 
 
-class TableReference(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TableReference:
     page_number: int
     table_index: int
     table: Table
 
 
-class DocumentTextView(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class DocumentTextView:
     pages: tuple[TextView, ...]
 
     @property
@@ -429,7 +447,8 @@ class DocumentTextView(GeneratedRecord):
         return "\f".join(page.text for page in self.pages) + "\f"
 
 
-class DocumentTableView(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class DocumentTableView:
     pages: tuple[TableView, ...]
 
     @property
@@ -449,7 +468,8 @@ class DocumentTableView(GeneratedRecord):
         )
 
 
-class Page(ViewCache, GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Page(ViewCache):
     page_number: int
     page_label: str | None
     width: float
@@ -469,7 +489,7 @@ class Page(ViewCache, GeneratedRecord):
     diagnostics: tuple[Diagnostic, ...]
     cropbox: Rectangle | None
     user_unit: float
-    _elements: tuple[PageElement, ...]
+    _elements: tuple[PageElement, ...] = field(repr=False)
 
     __match_args__ = (
         "page_number",
@@ -491,7 +511,6 @@ class Page(ViewCache, GeneratedRecord):
         "diagnostics",
         "cropbox",
     )
-    __repr_fields__: ClassVar[tuple[str, ...] | None] = (*__match_args__, "user_unit")
 
     def __init__(
         self,
@@ -516,26 +535,26 @@ class Page(ViewCache, GeneratedRecord):
         *,
         user_unit: float = 1.0,
     ) -> None:
-        frozen_setattr(self, "page_number", page_number)
-        frozen_setattr(self, "page_label", page_label)
-        frozen_setattr(self, "width", width)
-        frozen_setattr(self, "height", height)
-        frozen_setattr(self, "rotation", rotation)
-        frozen_setattr(self, "blocks", blocks)
-        frozen_setattr(self, "page_class", page_class)
-        frozen_setattr(self, "base_route", base_route)
-        frozen_setattr(self, "confidence", confidence)
-        frozen_setattr(self, "tables", tables)
-        frozen_setattr(self, "figures", figures)
-        frozen_setattr(self, "links", links)
-        frozen_setattr(self, "annotations", annotations)
-        frozen_setattr(self, "form_fields", form_fields)
-        frozen_setattr(self, "header", header)
-        frozen_setattr(self, "footer", footer)
-        frozen_setattr(self, "diagnostics", diagnostics)
-        frozen_setattr(self, "cropbox", cropbox)
-        frozen_setattr(self, "user_unit", user_unit)
-        frozen_setattr(self, "_elements", ())
+        object.__setattr__(self, "page_number", page_number)
+        object.__setattr__(self, "page_label", page_label)
+        object.__setattr__(self, "width", width)
+        object.__setattr__(self, "height", height)
+        object.__setattr__(self, "rotation", rotation)
+        object.__setattr__(self, "blocks", blocks)
+        object.__setattr__(self, "page_class", page_class)
+        object.__setattr__(self, "base_route", base_route)
+        object.__setattr__(self, "confidence", confidence)
+        object.__setattr__(self, "tables", tables)
+        object.__setattr__(self, "figures", figures)
+        object.__setattr__(self, "links", links)
+        object.__setattr__(self, "annotations", annotations)
+        object.__setattr__(self, "form_fields", form_fields)
+        object.__setattr__(self, "header", header)
+        object.__setattr__(self, "footer", footer)
+        object.__setattr__(self, "diagnostics", diagnostics)
+        object.__setattr__(self, "cropbox", cropbox)
+        object.__setattr__(self, "user_unit", user_unit)
+        object.__setattr__(self, "_elements", ())
         self.__post_init__()
 
     def __eq__(self, other: object) -> bool:
@@ -692,14 +711,16 @@ class Page(ViewCache, GeneratedRecord):
         return page_to_html(self)
 
 
-class Diagnostic(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Diagnostic:
     code: str
     message: str
     severity: str = "warning"
     page_number: int | None = None
 
 
-class EmbeddedFile(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class EmbeddedFile:
     """A file specification dictionary and, when the file is embedded, its stream's entries.
 
     The names and description are decoded text; dates stay PDF date strings and the checksum
@@ -736,7 +757,8 @@ class AssociatedFileOwner(StrEnum):
     MARKED_CONTENT = "marked-content"
 
 
-class AssociatedFile(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class AssociatedFile:
     """A file an object's AF array associates with it, and which object that is.
 
     page_number is set for every owner but the document; annotation_index is the annotation's
@@ -758,7 +780,8 @@ class AssociatedFile(GeneratedRecord):
         return self.file.relationship
 
 
-class Document(FrozenMetadataFields, ViewCache, GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Document(FrozenMetadataFields, ViewCache):
     pages: tuple[Page, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
     diagnostics: tuple[Diagnostic, ...] = ()

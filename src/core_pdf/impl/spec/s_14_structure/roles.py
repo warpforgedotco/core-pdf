@@ -5,13 +5,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Literal
 
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_syntax_primitives.text_string import decode_pdf_text_string
 from core_pdf.impl.spec.standards import PdfVersion, SemanticContext, require_recognized_version
 from core_pdf.impl.spec.types import PdfName, PdfReference, PdfString
-from core_records import GeneratedRecord
 
 PDF_1_7_NAMESPACE = "http://iso.org/pdf/ssn"
 PDF_2_0_NAMESPACE = "http://iso.org/pdf2/ssn"
@@ -87,12 +87,14 @@ PDF_2_0_STRUCTURE_TYPES = PDF_1_7_STRUCTURE_TYPES - frozenset(
 ) | frozenset(["DocumentFragment", "Aside", "Title", "FENote", "Sub", "Em", "Strong", "Artifact"])
 
 
-class StructureType(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StructureType:
     name: str
     namespace: str | None
 
 
-class StructureRole(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StructureRole:
     name: str
     namespace: str | None
     status: Literal["standard", "domain", "unmapped", "cycle"]

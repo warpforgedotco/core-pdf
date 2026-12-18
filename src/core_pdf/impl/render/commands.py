@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from typing import Any
 
 from core_pdf.impl.base.glyphs import GlyphObservation, GlyphStyle
 from core_pdf.impl.base.runs import TextRun
-from core_pdf.impl.base.types import RecordType, ReprFields, field
 from core_pdf.impl.capture.program import CapturedProgram, PageCommand
 from core_pdf.impl.capture.records import (
     CapturedDrawing,
@@ -92,7 +92,8 @@ class GlyphStyleLowering:
             self.stroke_matrix = style.stroke_matrix
 
 
-class TextObjectState(ReprFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class TextObjectState:
     active: bool = False
     group_open: bool = False
     group_pending: bool = False

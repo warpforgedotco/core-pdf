@@ -3,18 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import MISSING, dataclass, fields
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias, overload
 
 lazy import numpy
 
 from core_pdf.impl.base.geometry import bbox_union, normalize_rect, points_bbox
-from core_pdf.impl.base.types import (
-    GeneratedRecord,
-    RecordType,
-    Rectangle,
-    ReplaceFields,
-    ReprFields,
-)
+from core_pdf.impl.base.types import Rectangle
 from core_pdf.impl.spec.s_07_content.streams import StreamKey
 from core_pdf.impl.spec.s_08_graphics.color_rendering import DEFAULT_COLOR_RENDERING, ColorRendering
 from core_pdf.impl.spec.s_08_graphics.matrix import Matrix
@@ -30,7 +25,8 @@ if TYPE_CHECKING:
 LayoutFormId: TypeAlias = tuple[tuple[StreamKey | None, Rectangle | None], ...] | None
 
 
-class CapturedSoftMask(GeneratedRecord, eq=False):
+@dataclass(frozen=True, eq=False, slots=True)
+class CapturedSoftMask:
     program: CapturedProgram
     transfer: PdfFunctionEvaluator | None = None
     offset: tuple[float, float] = (0.0, 0.0)
@@ -45,13 +41,15 @@ class CapturedSoftMask(GeneratedRecord, eq=False):
     colorimetric: bool = False
 
 
-class CapturedTextBoundary(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class CapturedTextBoundary:
     seqno: int
     kind: Literal["begin", "end", "glyph-begin", "glyph-end", "stream-begin", "stream-end"]
     knockout: bool = True
 
 
-class CapturedLine(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False, eq=False):
+@dataclass(eq=False, slots=True)
+class CapturedLine:
     x0: float
     y0: float
     x1: float
@@ -142,7 +140,8 @@ def read_only(array: numpy.ndarray[Any, Any]) -> numpy.ndarray[Any, Any]:
 EMPTY_LINES = CapturedLines()
 
 
-class CapturedInlineImage(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class CapturedInlineImage:
     seqno: int
     dictionary: dict[Any, Any]
     data: bytes
@@ -492,7 +491,8 @@ StrokeStyleKey = tuple[
 ]
 
 
-class CapturedDrawing(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class CapturedDrawing:
     seqno: int
     fill: tuple[float, ...] | None
     fill_opacity: float | None
@@ -574,13 +574,9 @@ class CapturedDrawing(ReprFields, ReplaceFields, metaclass=RecordType, frozen=Fa
         return normalize_rect(bbox)
 
 
-PATH_PAINT_DEFAULTS: dict[str, Any] = dict(
-    zip(
-        CapturedDrawing.__fields__[-len(CapturedDrawing.__init__.__defaults__ or ()) :],
-        CapturedDrawing.__init__.__defaults__ or (),
-        strict=True,
-    )
-)
+PATH_PAINT_DEFAULTS: dict[str, Any] = {
+    field.name: field.default for field in fields(CapturedDrawing) if field.default is not MISSING
+}
 
 
 def marker_drawing(
@@ -611,14 +607,16 @@ def marker_drawing(
     )
 
 
-class ShadingPattern(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ShadingPattern:
     dictionary: dict[Any, Any]
     color_rendering: ColorRendering = DEFAULT_COLOR_RENDERING
     # The map from pattern space to default user space, or None for the identity.
     matrix: Matrix | None = None
 
 
-class TilingPattern(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TilingPattern:
     # bbox, x_step and y_step are in pattern space; the program is in default user space.
     bbox: Rectangle
     x_step: float

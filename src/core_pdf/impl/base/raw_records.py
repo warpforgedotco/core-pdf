@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from core_pdf.impl.base.types import PdfName, PdfString, RecordType, Rectangle, ReplaceFields
+from dataclasses import dataclass
+
+from core_pdf.impl.base.types import PdfName, PdfString, Rectangle
 from core_pdf.impl.base.values import decode_pdf_text_string
 from core_pdf.impl.spec.s_07_syntax.types import PdfArray, PdfDict, PdfObject
 
 
-class RawOutlineItem(ReplaceFields, metaclass=RecordType, frozen=False, eq=False):
+@dataclass(eq=False, slots=True)
+class RawOutlineItem:
     title: str
     level: int
     dest: PdfObject | str | None
@@ -15,7 +18,8 @@ class RawOutlineItem(ReplaceFields, metaclass=RecordType, frozen=False, eq=False
     count: int
 
 
-class RawNamedDestination(ReplaceFields, metaclass=RecordType, frozen=False, eq=False):
+@dataclass(eq=False, slots=True)
+class RawNamedDestination:
     page_index: int | None
     type: str | None
     args: PdfArray

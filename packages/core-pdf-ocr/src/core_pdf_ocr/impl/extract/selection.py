@@ -6,13 +6,13 @@ import math
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from core_pdf.impl.base.exceptions import ExtractionScope
 from core_pdf.impl.base.geometry import bbox_tuple
 from core_pdf.impl.base.glyphs import GlyphUnicodeSemantics, glyph_unicode_semantics
-from core_pdf.impl.base.types import GeneratedRecord, field
 from core_pdf.impl.extract.contracts import ObservationBatch
 from core_pdf.impl.extract.selection import assemble_document, prepare_document_pages
 from core_pdf.impl.output.model import Document
@@ -37,7 +37,8 @@ DOCUMENT_STROKED_MIN_RUN_COVERAGE = 0.70
 DOCUMENT_STROKED_MIN_GLYPH_COVERAGE = 0.70
 
 
-class FontEnrichment(GeneratedRecord, eq=False):
+@dataclass(frozen=True, eq=False, slots=True)
+class FontEnrichment:
     learned_unicode: LearnedUnicodeMap = field(default_factory=lambda: MappingProxyType({}))
     recognition_by_index: Mapping[int, RecognitionResult] = field(
         default_factory=lambda: MappingProxyType({})

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -10,7 +11,6 @@ lazy import numpy
 
 from core_pdf.impl.base.arrays import contiguous_bytes, uint8_image_view
 from core_pdf.impl.base.geometry import bbox_union
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.capture.records import CapturedDrawing
 from core_pdf.impl.extract.contracts import FULL_PAGE_IMAGE_COVERAGE
 from core_pdf.impl.graphics.images import decode_image, decode_pdf_image
@@ -144,7 +144,8 @@ OCR_IMAGE_TEXT_STRONG_HORIZONTAL_EDGES = 0.09
 OCR_IMAGE_TEXT_MIN_HORIZONTAL_EDGE_SHARE = 0.85
 
 
-class RasterTextSignal(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class RasterTextSignal:
     likely_text: bool
     horizontal_edge_ratio: float
 

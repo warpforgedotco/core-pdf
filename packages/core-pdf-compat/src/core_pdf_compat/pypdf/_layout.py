@@ -11,6 +11,7 @@ import math
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from copy import replace
+from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,6 @@ from core_pdf.impl.base.types import PdfString
 from core_pdf.impl.spec.s_08_graphics.matrix import IDENTITY_MATRIX, multiply_affine
 from core_pdf_compat._text_state import orientation
 from core_pdf_compat.pypdf.errors import PdfReadError
-from core_records import GeneratedRecord
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +36,8 @@ def _mult(left: Matrix, right: Matrix) -> Matrix:
     return list(multiply_affine(left, right))
 
 
-class _Transform(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class _Transform:
     matrix: tuple[float, ...]
     is_text: bool = False
 

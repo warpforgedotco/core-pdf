@@ -46,7 +46,6 @@ from typing import TYPE_CHECKING, Any
 lazy import numpy
 
 from core_pdf.impl.base.arrays import UInt8Array
-from core_pdf.impl.base.types import frozen_setattr
 from core_pdf.impl.graphics.overprint import replaces_plate
 from core_pdf.impl.render.model import (
     GlyphBitmapItem,
@@ -238,7 +237,7 @@ def group_plates(self: RasterTarget, group: RasterGroup) -> SpotPlates:
     spots = group.spots
     if spots is None:
         spots = SpotPlates(None, plate_channels(self.space_mode))
-        frozen_setattr(group, "spots", spots)
+        object.__setattr__(group, "spots", spots)
     return spots
 
 
@@ -677,7 +676,7 @@ def apply_plates(group: RasterGroup) -> None:
     spots = group.spots
     if spots is None:
         return
-    frozen_setattr(group, "spots", None)
+    object.__setattr__(group, "spots", None)
     view = group.view
     for key in spots.numbers():
         plate = spots.own.get(key) if spots.base is None else None

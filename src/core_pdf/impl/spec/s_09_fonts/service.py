@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
 from core_pdf.impl.spec.s_08_graphics.matrix import Matrix
-from core_records import GeneratedRecord
 
 
-class DecodedFontGlyph(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class DecodedFontGlyph:
     code_bytes: bytes
     char_code: int
     cid: int

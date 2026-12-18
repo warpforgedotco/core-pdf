@@ -7,8 +7,8 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 
-from core_records import GeneratedRecord
 lazy from core_pdf.impl.postscript.calculator_batch import batch_calculator
 
 STACK_LIMIT = 100
@@ -67,7 +67,8 @@ type Operand = int | float | bool
 type Instruction = Operand | str | Conditional
 
 
-class Conditional(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Conditional:
     when_true: tuple[Instruction, ...]
     when_false: tuple[Instruction, ...] = ()
 

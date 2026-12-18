@@ -9,9 +9,9 @@ import shutil
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, Literal
 
-from core_records import GeneratedRecord
 lazy from core_pdf_compat.pypdf.errors import DeprecationError
 
 
@@ -26,7 +26,8 @@ def _determine_jbig2dec_binary() -> str | None:
     return shutil.which("jbig2dec")
 
 
-class Configuration(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Configuration:
     """
     Configuration used while processing PDF files.
 

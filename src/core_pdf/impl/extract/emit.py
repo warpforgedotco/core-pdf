@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from bisect import bisect_left, bisect_right
 from copy import replace
+from dataclasses import dataclass
 from statistics import fmean
 
 lazy import numpy
@@ -21,7 +22,7 @@ from core_pdf.impl.base.geometry import (
 )
 from core_pdf.impl.base.spatial import BoxIndex
 from core_pdf.impl.base.text import collapse_ws, complete_text_covered, content_tokens
-from core_pdf.impl.base.types import GeneratedRecord, Rectangle
+from core_pdf.impl.base.types import Rectangle
 from core_pdf.impl.capture.records import CapturedDrawing
 from core_pdf.impl.extract.block_layout import layout_element_order
 from core_pdf.impl.extract.block_order import has_repeated_block_columns
@@ -393,14 +394,16 @@ def remove_block_duplicate_table_rows(
     return tuple(filtered)
 
 
-class IndexedRow(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class IndexedRow:
     cells: tuple[TableCell, ...]
     texts: tuple[str, ...]
     tokens: tuple[tuple[str, ...], ...]
     frame_indexes: tuple[int, ...]
 
 
-class TableIndex(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TableIndex:
     table: Table
     rows: tuple[IndexedRow, ...]
     frame: BoxIndex | None

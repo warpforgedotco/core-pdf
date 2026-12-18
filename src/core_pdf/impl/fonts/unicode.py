@@ -7,6 +7,7 @@ import threading
 import unicodedata
 from collections import OrderedDict
 from collections.abc import Collection, Iterable
+from dataclasses import dataclass
 from functools import cache
 from itertools import islice
 from typing import Any
@@ -16,7 +17,6 @@ lazy from importlib.resources.abc import Traversable
 
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.glyphs import UnicodeSource
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.fonts.cmap import (
     CMapDecoder,
@@ -95,7 +95,8 @@ UNRESOLVED_UNICODE_SOURCES = frozenset(
 )
 
 
-class UnicodeChoice(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class UnicodeChoice:
     text: str
     source: UnicodeSource
     alternates: tuple[str, ...] = ()

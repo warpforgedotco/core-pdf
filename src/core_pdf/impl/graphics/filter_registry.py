@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 lazy import numpy
 
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.spec.s_07_filters import registry
 from core_pdf.impl.spec.s_07_filters.registry import FilterDecoder, FilterDescriptor
@@ -30,7 +30,8 @@ PREDICTOR_FILTERS = frozenset(
 )
 
 
-class NativeImageSpec(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class NativeImageSpec:
     channels: Mapping[str | None, int]
     color_names: frozenset[str | None]
     bits: frozenset[int | None] | None = None
@@ -63,14 +64,16 @@ type NativeDecodeFn = Callable[
 ]
 
 
-class NativeImageCodec(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class NativeImageCodec:
     spec: NativeImageSpec
     decode: NativeDecodeFn
     requires_identity_decode: bool = True
     after_filters: bool = False
 
 
-class TolerantFilter(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TolerantFilter:
     decoder: FilterDecoder
     decode: FilterFn
     passthrough: PassthroughFilterFn | None = None

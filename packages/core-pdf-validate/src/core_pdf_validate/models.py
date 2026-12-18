@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
-
-from core_records import GeneratedRecord
 
 __all__ = [
     "Conformance",
@@ -30,12 +29,14 @@ type ExecutionStatus = Literal[
 ]
 
 
-class ProfileSupport(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ProfileSupport:
     identifier: str
     edition: str
 
 
-class RuleResult(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class RuleResult:
     specification: str
     clause: str
     test_number: str
@@ -44,7 +45,8 @@ class RuleResult(GeneratedRecord):
     locations: tuple[str, ...] = ()
 
 
-class ProfileResult(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ProfileResult:
     profile: str
     execution_status: ExecutionStatus
     conformance: Conformance
@@ -58,7 +60,8 @@ class ProfileResult(GeneratedRecord):
     profile_edition: str | None = None
 
 
-class ValidationReport(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ValidationReport:
     source_sha256: str
     targets: tuple[str, ...]
     results: tuple[ProfileResult, ...]

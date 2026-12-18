@@ -8,9 +8,10 @@ import stringprep
 import struct
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from hashlib import md5, sha256, sha384, sha512
 from types import MappingProxyType
-from typing import ClassVar, Literal
+from typing import Literal
 lazy import secrets
 lazy from hmac import compare_digest
 
@@ -30,7 +31,6 @@ from core_pdf.impl.spec.s_07_syntax_primitives.coercion import (
     require_pdf_integer,
 )
 from core_pdf.impl.spec.types import MISSING, PdfReference
-from core_records import GeneratedRecord
 lazy from core_pdf.impl.crypto.ciphers import (
     aes_cbc_decrypt,
     aes_cbc_encrypt,
@@ -67,7 +67,8 @@ PDF_MAC_PERMISSION_BIT = 13
 PDF_MAC_PERMISSION_MASK = 1 << (PDF_MAC_PERMISSION_BIT - 1)
 
 
-class StandardSecurityConfig(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StandardSecurityConfig:
     version: int
     revision: int
     permissions: int
@@ -87,13 +88,12 @@ class StandardSecurityConfig(GeneratedRecord):
     pdf_mac_required: bool = False
 
 
-class StandardSecurityHandler(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StandardSecurityHandler:
     # The file key stays out of any repr, and so out of logs and tracebacks.
-    __repr_fields__: ClassVar[tuple[str, ...] | None] = ("config",)
-
     config: StandardSecurityConfig
-    file_key: bytes
-    password_kind: PasswordKind = "user"
+    file_key: bytes = field(repr=False)
+    password_kind: PasswordKind = field(default="user", repr=False)
 
     def crypt_method(self, attrs: PdfDict | None, name: str | None) -> CryptMethod | None:
         config = self.config

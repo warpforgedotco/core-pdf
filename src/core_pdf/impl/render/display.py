@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import fields
 from math import isfinite
-from typing import Any, ClassVar, Self
+from typing import Any, Self
 
 from core_pdf.impl.base.geometry import finite_rect, rect_tuple, union_bbox
 from core_pdf.impl.base.glyphs import GlyphStyle
@@ -170,7 +171,7 @@ def plain_fill_members_box(
     return True, ((scan.x0, scan.y0, scan.x1, scan.y1) if scan.found else None)
 
 
-PATH_PAINT_LAYOUT = SlotLayout(PathPaintItem, PathPaintItem.__fields__)
+PATH_PAINT_LAYOUT = SlotLayout(PathPaintItem, tuple(field.name for field in fields(PathPaintItem)))
 
 
 class DisplayList:
@@ -194,18 +195,6 @@ class DisplayList:
     shape_tracking_groups: list[bool]
     group_scope_floors: list[int]
 
-    __fields__: ClassVar[tuple[str, ...]] = (
-        "width",
-        "height",
-        "items",
-        "preserve_object_boundaries",
-        "shape_tracking_groups",
-        "group_scope_floors",
-        "open_group_indexes",
-        "group_member_boxes",
-        "glyph_paint_fields",
-        "open_group_scans",
-    )
     __match_args__ = ("width", "height", "items")
 
     def __init__(

@@ -8,6 +8,7 @@ import warnings
 import zlib
 from collections.abc import Callable, Iterable, Mapping
 from copy import copy
+from dataclasses import dataclass
 from functools import cached_property
 from io import BytesIO
 from itertools import accumulate, groupby, pairwise
@@ -19,7 +20,7 @@ from core_pdf import PdfDocument
 from core_pdf.impl.base.collector import pauses_collector
 from core_pdf.impl.base.exceptions import PdfEmptySourceError, PdfError, PdfPasswordError
 from core_pdf.impl.base.geometry import bbox_contains, bbox_union, flip_rect_vertical
-from core_pdf.impl.base.types import GeneratedRecord, PdfName, PdfReference, PdfString
+from core_pdf.impl.base.types import PdfName, PdfReference, PdfString
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.capture.glyphs import plumber_char_dicts
 from core_pdf.impl.capture.program import CapturedProgram, CaptureOptions
@@ -1186,7 +1187,8 @@ class FilteredPage(Page):
         return result
 
 
-class _ImageOriginal(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class _ImageOriginal:
     width: int
     height: int
 
