@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, ClassVar, Self
+from dataclasses import KW_ONLY, dataclass, field
+from typing import TYPE_CHECKING, ClassVar
 
 from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_content.model import GraphicsState
@@ -60,96 +60,20 @@ class ContentStreamFrame:
     ctm: Matrix
     depth: int
     clip_bbox: Rectangle | None
-    group_alpha: float | None
-    group_isolated: bool
-    group_knockout: bool
-    group_color_space: ColorSpace | None
+    group_alpha: float | None = None
+    _: KW_ONLY
+    group_isolated: bool = True
+    group_knockout: bool = False
+    group_color_space: ColorSpace | None = None
     # The group's colour space as resolved from the PDF.
-    group_color_value: object
-    form_bbox_operand: object
-    form_bbox: Rectangle | None
-    is_form: bool
-    source_key: StreamKey | None
-    stream_key: StreamKey | None
-    lexer: PdfLexer | None
-    old_state: StreamState | None
-
-    __match_args__ = ("stream", "resources", "ctm", "depth", "clip_bbox", "group_alpha")
-
-    def __init__(
-        self,
-        stream: PdfStream,
-        resources: PdfDict,
-        ctm: Matrix,
-        depth: int,
-        clip_bbox: Rectangle | None,
-        group_alpha: float | None = None,
-        *,
-        group_isolated: bool = True,
-        group_knockout: bool = False,
-        group_color_space: ColorSpace | None = None,
-        group_color_value: object = None,
-        form_bbox_operand: object = None,
-        form_bbox: Rectangle | None = None,
-        is_form: bool = False,
-        source_key: StreamKey | None = None,
-        stream_key: StreamKey | None = None,
-    ) -> None:
-        self.stream = stream
-        self.resources = resources
-        self.ctm = ctm
-        self.depth = depth
-        self.clip_bbox = clip_bbox
-        self.group_alpha = group_alpha
-        self.group_isolated = group_isolated
-        self.group_knockout = group_knockout
-        self.group_color_space = group_color_space
-        self.group_color_value = group_color_value
-        self.form_bbox_operand = form_bbox_operand
-        self.form_bbox = form_bbox
-        self.is_form = is_form
-        self.source_key = source_key
-        self.stream_key = stream_key
-        self.lexer = None
-        self.old_state = None
-
-    __hash__ = None  # type: ignore[assignment]
-
-    def __replace__(self, /, **changes: Any) -> Self:
-        stream = changes.pop("stream", self.stream)
-        resources = changes.pop("resources", self.resources)
-        ctm = changes.pop("ctm", self.ctm)
-        depth = changes.pop("depth", self.depth)
-        clip_bbox = changes.pop("clip_bbox", self.clip_bbox)
-        group_alpha = changes.pop("group_alpha", self.group_alpha)
-        group_isolated = changes.pop("group_isolated", self.group_isolated)
-        group_knockout = changes.pop("group_knockout", self.group_knockout)
-        group_color_space = changes.pop("group_color_space", self.group_color_space)
-        group_color_value = changes.pop("group_color_value", self.group_color_value)
-        form_bbox_operand = changes.pop("form_bbox_operand", self.form_bbox_operand)
-        form_bbox = changes.pop("form_bbox", self.form_bbox)
-        is_form = changes.pop("is_form", self.is_form)
-        source_key = changes.pop("source_key", self.source_key)
-        stream_key = changes.pop("stream_key", self.stream_key)
-        if changes:
-            raise TypeError(f"__replace__() got unexpected keyword arguments {sorted(changes)!r}")
-        return self.__class__(
-            stream,
-            resources,
-            ctm,
-            depth,
-            clip_bbox,
-            group_alpha,
-            group_isolated=group_isolated,
-            group_knockout=group_knockout,
-            group_color_space=group_color_space,
-            group_color_value=group_color_value,
-            form_bbox_operand=form_bbox_operand,
-            form_bbox=form_bbox,
-            is_form=is_form,
-            source_key=source_key,
-            stream_key=stream_key,
-        )
+    group_color_value: object = None
+    form_bbox_operand: object = None
+    form_bbox: Rectangle | None = None
+    is_form: bool = False
+    source_key: StreamKey | None = None
+    stream_key: StreamKey | None = None
+    lexer: PdfLexer | None = field(default=None, init=False)
+    old_state: StreamState | None = field(default=None, init=False)
 
 
 class ContentStreamExecutor:

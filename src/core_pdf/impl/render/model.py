@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import replace
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from enum import IntEnum
 from functools import cache
 from operator import attrgetter
@@ -739,96 +739,26 @@ class PixelWindow:
 @dataclass(frozen=True, eq=False, slots=True)
 class RasterGroup:
     pixels: bytearray
+    composite_alpha: float | None = None
+    blend_mode: str | None = None
+    _: KW_ONLY
     view: UInt8Array
-    composite_alpha: float | None
-    blend_mode: str | None
-    backdrop: bytearray | None
-    source_alpha: numpy.ndarray[Any, numpy.dtype[numpy.float32]] | None
-    source_shape: numpy.ndarray[Any, numpy.dtype[numpy.float32]] | None
-    knockout: bool
-    alpha_is_shape: bool
-    mask_alpha: SoftMaskPlane | None
-    paint_window: PixelWindow
-    painted_boxes: list[tuple[int, int, int, int]] | None
+    backdrop: bytearray | None = None
+    source_alpha: numpy.ndarray[Any, numpy.dtype[numpy.float32]] | None = None
+    source_shape: numpy.ndarray[Any, numpy.dtype[numpy.float32]] | None = None
+    knockout: bool = False
+    alpha_is_shape: bool = False
+    mask_alpha: SoftMaskPlane | None = None
+    paint_window: PixelWindow = field(default_factory=PixelWindow)
+    painted_boxes: list[tuple[int, int, int, int]] | None = None
     # For a layer holding one overprinting paint (raster_overprint), which of the pass's
     # three components the paint marks, the plate its spot colorants stand on (0 for none),
     # and whether it erases the components it does not mark, as a paint naming a spot that
     # does not overprint does; it composites them by the special blend mode of ISO 32000-2
     # 11.7.4.3.
-    overprint: tuple[bool, bool, bool, int, bool] | None
+    overprint: tuple[bool, bool, bool, int, bool] | None = None
     # The group's spot plates in a CMYK pass (raster_spots.SpotPlates), or None for none.
-    spots: Any
-
-    __match_args__ = ("pixels", "composite_alpha", "blend_mode")
-
-    def __init__(
-        self,
-        pixels: bytearray,
-        composite_alpha: float | None = None,
-        blend_mode: str | None = None,
-        *,
-        view: UInt8Array,
-        backdrop: bytearray | None = None,
-        source_alpha: numpy.ndarray[Any, numpy.dtype[numpy.float32]] | None = None,
-        source_shape: numpy.ndarray[Any, numpy.dtype[numpy.float32]] | None = None,
-        knockout: bool = False,
-        alpha_is_shape: bool = False,
-        mask_alpha: SoftMaskPlane | None = None,
-        paint_window: PixelWindow | None = None,
-        painted_boxes: list[tuple[int, int, int, int]] | None = None,
-        overprint: tuple[bool, bool, bool, int, bool] | None = None,
-        spots: Any = None,
-    ) -> None:
-        object.__setattr__(self, "pixels", pixels)
-        object.__setattr__(self, "view", view)
-        object.__setattr__(self, "composite_alpha", composite_alpha)
-        object.__setattr__(self, "blend_mode", blend_mode)
-        object.__setattr__(self, "backdrop", backdrop)
-        object.__setattr__(self, "source_alpha", source_alpha)
-        object.__setattr__(self, "source_shape", source_shape)
-        object.__setattr__(self, "knockout", knockout)
-        object.__setattr__(self, "alpha_is_shape", alpha_is_shape)
-        object.__setattr__(self, "mask_alpha", mask_alpha)
-        object.__setattr__(
-            self, "paint_window", PixelWindow() if paint_window is None else paint_window
-        )
-        object.__setattr__(self, "painted_boxes", painted_boxes)
-        object.__setattr__(self, "overprint", overprint)
-        object.__setattr__(self, "spots", spots)
-
-    def __replace__(self, /, **changes: Any) -> Self:
-        pixels = changes.pop("pixels", self.pixels)
-        view = changes.pop("view", self.view)
-        composite_alpha = changes.pop("composite_alpha", self.composite_alpha)
-        blend_mode = changes.pop("blend_mode", self.blend_mode)
-        backdrop = changes.pop("backdrop", self.backdrop)
-        source_alpha = changes.pop("source_alpha", self.source_alpha)
-        source_shape = changes.pop("source_shape", self.source_shape)
-        knockout = changes.pop("knockout", self.knockout)
-        alpha_is_shape = changes.pop("alpha_is_shape", self.alpha_is_shape)
-        mask_alpha = changes.pop("mask_alpha", self.mask_alpha)
-        paint_window = changes.pop("paint_window", self.paint_window)
-        painted_boxes = changes.pop("painted_boxes", self.painted_boxes)
-        overprint = changes.pop("overprint", self.overprint)
-        spots = changes.pop("spots", self.spots)
-        if changes:
-            raise TypeError(f"__replace__() got unexpected keyword arguments {sorted(changes)!r}")
-        return self.__class__(
-            pixels,
-            composite_alpha,
-            blend_mode,
-            view=view,
-            backdrop=backdrop,
-            source_alpha=source_alpha,
-            source_shape=source_shape,
-            knockout=knockout,
-            alpha_is_shape=alpha_is_shape,
-            mask_alpha=mask_alpha,
-            paint_window=paint_window,
-            painted_boxes=painted_boxes,
-            overprint=overprint,
-            spots=spots,
-        )
+    spots: Any = None
 
     @property
     def source_scale(self) -> float:

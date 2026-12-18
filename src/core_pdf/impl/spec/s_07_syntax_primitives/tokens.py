@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Self
 
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.standards import PdfVersion, SemanticContext, require_recognized_version
@@ -23,40 +22,16 @@ WS_TABLE = bytes([1 if i in WHITESPACE else 0 for i in range(256)])
 class LexicalRules:
     whitespace: bytes
     name_escapes: bool
-    delimiters: bytes
-    canonical_identifiers: bool
-    whitespace_table: bytes = field(repr=False)
-    separator_table: bytes = field(repr=False)
-    separator_re: re.Pattern[bytes] = field(repr=False)
-    ignored_re: re.Pattern[bytes] = field(repr=False)
-    split_whitespace_compatible: bool = field(repr=False)
-    content_token_re: re.Pattern[bytes] = field(repr=False)
+    delimiters: bytes = DELIMITERS
+    canonical_identifiers: bool = True
+    whitespace_table: bytes = field(init=False, repr=False)
+    separator_table: bytes = field(init=False, repr=False)
+    separator_re: re.Pattern[bytes] = field(init=False, repr=False)
+    ignored_re: re.Pattern[bytes] = field(init=False, repr=False)
+    split_whitespace_compatible: bool = field(init=False, repr=False)
+    content_token_re: re.Pattern[bytes] = field(init=False, repr=False)
 
-    __match_args__ = ("whitespace", "name_escapes", "delimiters", "canonical_identifiers")
-
-    def __init__(
-        self,
-        whitespace: bytes,
-        name_escapes: bool,
-        delimiters: bytes = DELIMITERS,
-        canonical_identifiers: bool = True,
-    ) -> None:
-        object.__setattr__(self, "whitespace", whitespace)
-        object.__setattr__(self, "name_escapes", name_escapes)
-        object.__setattr__(self, "delimiters", delimiters)
-        object.__setattr__(self, "canonical_identifiers", canonical_identifiers)
-        self._post_init()
-
-    def __replace__(self, /, **changes: Any) -> Self:
-        whitespace = changes.pop("whitespace", self.whitespace)
-        name_escapes = changes.pop("name_escapes", self.name_escapes)
-        delimiters = changes.pop("delimiters", self.delimiters)
-        canonical_identifiers = changes.pop("canonical_identifiers", self.canonical_identifiers)
-        if changes:
-            raise TypeError(f"__replace__() got unexpected keyword arguments {sorted(changes)!r}")
-        return self.__class__(whitespace, name_escapes, delimiters, canonical_identifiers)
-
-    def _post_init(self) -> None:
+    def __post_init__(self) -> None:
         object.__setattr__(
             self, "whitespace_table", bytes(int(i in self.whitespace) for i in range(256))
         )

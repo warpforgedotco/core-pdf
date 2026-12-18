@@ -7,7 +7,7 @@ from copy import replace
 from dataclasses import dataclass, field
 from enum import StrEnum
 from operator import attrgetter
-from typing import Any, ClassVar, NoReturn, Protocol, Self, TypeAlias
+from typing import Any, ClassVar, NoReturn, Protocol, TypeAlias
 
 from core_pdf.impl.base.geometry import bbox_union
 from core_pdf.impl.base.pages import PageSelection
@@ -471,187 +471,26 @@ class DocumentTableView:
 @dataclass(frozen=True, slots=True)
 class Page(ViewCache):
     page_number: int
-    page_label: str | None
-    width: float
-    height: float
-    rotation: int
-    blocks: tuple[Block, ...]
-    page_class: str
-    base_route: str
-    confidence: float | None
-    tables: tuple[Table, ...]
-    figures: tuple[Figure, ...]
-    links: tuple[Link, ...]
-    annotations: tuple[Annotation, ...]
-    form_fields: tuple[FormField, ...]
-    header: str
-    footer: str
-    diagnostics: tuple[Diagnostic, ...]
-    cropbox: Rectangle | None
-    user_unit: float
-    _elements: tuple[PageElement, ...] = field(repr=False)
-
-    __match_args__ = (
-        "page_number",
-        "page_label",
-        "width",
-        "height",
-        "rotation",
-        "blocks",
-        "page_class",
-        "base_route",
-        "confidence",
-        "tables",
-        "figures",
-        "links",
-        "annotations",
-        "form_fields",
-        "header",
-        "footer",
-        "diagnostics",
-        "cropbox",
-    )
-
-    def __init__(
-        self,
-        page_number: int,
-        page_label: str | None = None,
-        width: float = 0.0,
-        height: float = 0.0,
-        rotation: int = 0,
-        blocks: tuple[Block, ...] = (),
-        page_class: str = UNKNOWN,
-        base_route: str = UNKNOWN,
-        confidence: float | None = None,
-        tables: tuple[Table, ...] = (),
-        figures: tuple[Figure, ...] = (),
-        links: tuple[Link, ...] = (),
-        annotations: tuple[Annotation, ...] = (),
-        form_fields: tuple[FormField, ...] = (),
-        header: str = "",
-        footer: str = "",
-        diagnostics: tuple[Diagnostic, ...] = (),
-        cropbox: Rectangle | None = None,
-        *,
-        user_unit: float = 1.0,
-    ) -> None:
-        object.__setattr__(self, "page_number", page_number)
-        object.__setattr__(self, "page_label", page_label)
-        object.__setattr__(self, "width", width)
-        object.__setattr__(self, "height", height)
-        object.__setattr__(self, "rotation", rotation)
-        object.__setattr__(self, "blocks", blocks)
-        object.__setattr__(self, "page_class", page_class)
-        object.__setattr__(self, "base_route", base_route)
-        object.__setattr__(self, "confidence", confidence)
-        object.__setattr__(self, "tables", tables)
-        object.__setattr__(self, "figures", figures)
-        object.__setattr__(self, "links", links)
-        object.__setattr__(self, "annotations", annotations)
-        object.__setattr__(self, "form_fields", form_fields)
-        object.__setattr__(self, "header", header)
-        object.__setattr__(self, "footer", footer)
-        object.__setattr__(self, "diagnostics", diagnostics)
-        object.__setattr__(self, "cropbox", cropbox)
-        object.__setattr__(self, "user_unit", user_unit)
-        object.__setattr__(self, "_elements", ())
-        self.__post_init__()
-
-    def __eq__(self, other: object) -> bool:
-        if self is other:
-            return True
-        if other.__class__ is not self.__class__:
-            return NotImplemented
-        return (
-            self.page_number == other.page_number
-            and self.page_label == other.page_label
-            and self.width == other.width
-            and self.height == other.height
-            and self.rotation == other.rotation
-            and self.blocks == other.blocks
-            and self.page_class == other.page_class
-            and self.base_route == other.base_route
-            and self.confidence == other.confidence
-            and self.tables == other.tables
-            and self.figures == other.figures
-            and self.links == other.links
-            and self.annotations == other.annotations
-            and self.form_fields == other.form_fields
-            and self.header == other.header
-            and self.footer == other.footer
-            and self.diagnostics == other.diagnostics
-            and self.cropbox == other.cropbox
-            and self.user_unit == other.user_unit
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (
-                self.page_number,
-                self.page_label,
-                self.width,
-                self.height,
-                self.rotation,
-                self.blocks,
-                self.page_class,
-                self.base_route,
-                self.confidence,
-                self.tables,
-                self.figures,
-                self.links,
-                self.annotations,
-                self.form_fields,
-                self.header,
-                self.footer,
-                self.diagnostics,
-                self.cropbox,
-                self.user_unit,
-            )
-        )
-
-    def __replace__(self, /, **changes: Any) -> Self:
-        page_number = changes.pop("page_number", self.page_number)
-        page_label = changes.pop("page_label", self.page_label)
-        width = changes.pop("width", self.width)
-        height = changes.pop("height", self.height)
-        rotation = changes.pop("rotation", self.rotation)
-        blocks = changes.pop("blocks", self.blocks)
-        page_class = changes.pop("page_class", self.page_class)
-        base_route = changes.pop("base_route", self.base_route)
-        confidence = changes.pop("confidence", self.confidence)
-        tables = changes.pop("tables", self.tables)
-        figures = changes.pop("figures", self.figures)
-        links = changes.pop("links", self.links)
-        annotations = changes.pop("annotations", self.annotations)
-        form_fields = changes.pop("form_fields", self.form_fields)
-        header = changes.pop("header", self.header)
-        footer = changes.pop("footer", self.footer)
-        diagnostics = changes.pop("diagnostics", self.diagnostics)
-        cropbox = changes.pop("cropbox", self.cropbox)
-        user_unit = changes.pop("user_unit", self.user_unit)
-        if changes:
-            raise TypeError(f"__replace__() got unexpected keyword arguments {sorted(changes)!r}")
-        return self.__class__(
-            page_number,
-            page_label,
-            width,
-            height,
-            rotation,
-            blocks,
-            page_class,
-            base_route,
-            confidence,
-            tables,
-            figures,
-            links,
-            annotations,
-            form_fields,
-            header,
-            footer,
-            diagnostics,
-            cropbox,
-            user_unit=user_unit,
-        )
+    page_label: str | None = None
+    width: float = 0.0
+    height: float = 0.0
+    rotation: int = 0
+    blocks: tuple[Block, ...] = ()
+    page_class: str = UNKNOWN
+    base_route: str = UNKNOWN
+    confidence: float | None = None
+    tables: tuple[Table, ...] = ()
+    figures: tuple[Figure, ...] = ()
+    links: tuple[Link, ...] = ()
+    annotations: tuple[Annotation, ...] = ()
+    form_fields: tuple[FormField, ...] = ()
+    header: str = ""
+    footer: str = ""
+    diagnostics: tuple[Diagnostic, ...] = ()
+    cropbox: Rectangle | None = None
+    user_unit: float = field(default=1.0, kw_only=True)
+    # The blocks, tables and figures in reading order; __post_init__ derives it.
+    _elements: tuple[PageElement, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(
