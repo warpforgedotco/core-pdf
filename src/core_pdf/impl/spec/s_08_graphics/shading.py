@@ -26,35 +26,7 @@ class ShadingSpec:
     extend_end: bool
     color_space: object
     bbox: tuple[float, float, float, float] | None
-    evaluator: PdfFunctionEvaluator = field(repr=False)
-
-    def __eq__(self, other: object) -> bool:
-        if self is other:
-            return True
-        if other.__class__ is not self.__class__:
-            return NotImplemented
-        return (
-            self.shading_type == other.shading_type
-            and self.coords == other.coords
-            and self.domain == other.domain
-            and self.extend_start == other.extend_start
-            and self.extend_end == other.extend_end
-            and self.color_space == other.color_space
-            and self.bbox == other.bbox
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (
-                self.shading_type,
-                self.coords,
-                self.domain,
-                self.extend_start,
-                self.extend_end,
-                self.color_space,
-                self.bbox,
-            )
-        )
+    evaluator: PdfFunctionEvaluator = field(repr=False, compare=False)
 
 
 def parse_shading(
