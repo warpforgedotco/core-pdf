@@ -45,7 +45,7 @@ from core_pdf.impl.spec.s_08_graphics.image_spec import (
 )
 from core_pdf.impl.spec.standards import SemanticContext
 lazy from core_pdf.impl.graphics.device_profiles import cmyk_bytes_to_srgb, convert_cmyk_bytes
-lazy from core_pdf_cythonized import interleave_soft_mask
+lazy from core_pdf_cythonized._sample_blit import interleave_soft_mask
 
 
 def image_has_color_key_mask(dictionary: dict[Any, Any]) -> bool:

@@ -12,8 +12,8 @@ from typing import Any
 
 lazy import numpy
 
-lazy from core_pdf_cythonized import (
-    plumber_cell_chars,
+lazy from core_pdf_cythonized._chars import plumber_cell_chars
+lazy from core_pdf_cythonized._plumber_tables import (
     plumber_cell_groups,
     plumber_cell_tables,
     plumber_intersections,

@@ -15,7 +15,7 @@ from core_pdf.impl.fonts.metrics import FontMetricsModel
 from core_pdf.impl.fonts.program_base import NULL_PROGRAM, GlyphProgram
 from core_pdf.impl.spec.s_09_fonts.descriptor_flags import NO_DESCRIPTOR_STYLE, FontDescriptorStyle
 lazy from core_pdf.impl.fonts.raster_kernel import Contours
-lazy from core_pdf_cythonized import outline_coordinate_arrays, outline_simple
+lazy from core_pdf_cythonized._outline import outline_coordinate_arrays, outline_simple
 
 if TYPE_CHECKING:
     from core_pdf.impl.fonts.fallback import RasterFontProviderLike

@@ -11,7 +11,7 @@ lazy import numpy
 
 from core_pdf.impl.base.geometry import bbox_area
 from core_pdf.impl.base.types import Rectangle
-lazy from core_pdf_cythonized import AreaGapQueue
+lazy from core_pdf_cythonized._area_gaps import AreaGapQueue
 
 ClusterLinkage: TypeAlias = Literal["chain", "anchor", "mean"]
 BandLinkage: TypeAlias = Literal["anchor", "window"]

@@ -33,7 +33,7 @@ from core_pdf.impl.spec.s_07_syntax_primitives.scanning import (
 from core_pdf.impl.spec.s_07_syntax_primitives.tokens import SEPARATOR_TABLE, WS_TABLE, LexicalRules
 from core_pdf.impl.spec.standards import SemanticContext
 lazy from core_pdf.impl.recovery.objects import PdfObjectStream
-lazy from core_pdf_cythonized import xref_stream_entries, xref_table_entries
+lazy from core_pdf_cythonized._xref_entries import xref_stream_entries, xref_table_entries
 
 
 def parse_object_marker_prefix(

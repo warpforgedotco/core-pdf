@@ -32,7 +32,7 @@ import numpy
 
 from core_pdf import PdfDocument
 from core_pdf.impl.render import commands
-from core_pdf_cythonized import glyph_outline_edges, outline_coordinate_arrays
+from core_pdf_cythonized._outline import glyph_outline_edges, outline_coordinate_arrays
 
 CORPUS = (
     "tests/upstream/pdfplumber/tests/pdfs/*.pdf",

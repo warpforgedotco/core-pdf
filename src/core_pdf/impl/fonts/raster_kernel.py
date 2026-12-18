@@ -5,7 +5,7 @@ from math import ceil
 
 lazy import numpy
 
-lazy from core_pdf_cythonized import glyph_bitmap_rows
+lazy from core_pdf_cythonized._glyph_bitmap import glyph_bitmap_rows
 
 Point = tuple[float, float]
 Contours = tuple[tuple[Point, ...], ...]

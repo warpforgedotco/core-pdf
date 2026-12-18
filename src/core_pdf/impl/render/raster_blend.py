@@ -22,7 +22,7 @@ from core_pdf.impl.render.blend import (
 )
 from core_pdf.impl.render.model import SpaceMode
 from core_pdf.impl.spec.s_11_transparency.blend import blend_color, blend_component
-lazy from core_pdf_cythonized import blend_coverage_counts
+lazy from core_pdf_cythonized._coverage_blend import blend_coverage_counts
 
 if TYPE_CHECKING:
     from core_pdf.impl.render.target import RasterTarget

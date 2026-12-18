@@ -50,7 +50,7 @@ lazy from core_pdf_compat.pypdf._core_metrics import core_font_widths
 lazy from core_pdf_compat.pypdf._generic_content import inline_image_spans
 lazy from core_pdf_compat.pypdf._layout import layout_text
 lazy from core_pdf_compat.pypdf.errors import LimitReachedError, PdfReadError
-lazy from core_pdf_cythonized import PypdfGlyphs, PypdfTextWalker
+lazy from core_pdf_cythonized._pypdf_text import PypdfGlyphs, PypdfTextWalker
 
 
 def pypdf_data(stream: PdfStream) -> bytes:

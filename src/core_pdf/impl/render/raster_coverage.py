@@ -18,11 +18,8 @@ from core_pdf.impl.capture.records import CapturedPath
 from core_pdf.impl.render.blend import declared_blend
 from core_pdf.impl.render.model import DisplayItem, PathPaintItem, PathPaintKind, RasterGroup
 from core_pdf.impl.render.raster_support import EMPTY_PIXEL_BOX, PixelBox
-lazy from core_pdf_cythonized import (
-    accumulate_source_plane,
-    fill_glyph_coverage_at,
-    fill_glyph_knockout_at,
-)
+lazy from core_pdf_cythonized._coverage import fill_glyph_coverage_at, fill_glyph_knockout_at
+lazy from core_pdf_cythonized._source_plane import accumulate_source_plane
 
 if TYPE_CHECKING:
     from core_pdf.impl.render.target import RasterTarget

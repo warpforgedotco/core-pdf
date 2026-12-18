@@ -31,7 +31,7 @@ lazy from core_pdf_compat.pypdf.errors import (
     PdfReadError,
     PdfStreamError,
 )
-lazy from core_pdf_cythonized import pypdf_stream_entries, pypdf_table_entries
+lazy from core_pdf_cythonized._xref_entries import pypdf_stream_entries, pypdf_table_entries
 
 logger = logging.getLogger(__name__)
 
