@@ -3,16 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from typing import Protocol, TypeAlias, overload
 
-from core_pdf.impl.base.types import (
-    PdfReference,
-    PdfString,
-    RecordType,
-    ReplaceFields,
-    ReprFields,
-    field,
-)
+from core_pdf.impl.base.types import PdfReference, PdfString
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax_primitives import text_string
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import decoded_name, parse_float, parse_int
@@ -75,7 +69,8 @@ class ReferenceResolver(Protocol):
     def resolve(self, value: object, /) -> object: ...
 
 
-class CoercionFrame(ReplaceFields, ReprFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class CoercionFrame:
     original: object
     entries: Iterator[tuple[object, object]]
     values: list[tuple[object, object]] = field(default_factory=list)

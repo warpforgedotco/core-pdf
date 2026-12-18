@@ -122,41 +122,6 @@ jobs:
         if: ${{ always() && !cancelled() }}
         run: uv cache prune --ci
 
-  standalone:
-    # Each floor package and the specification library must install with only
-    # their own declared dependencies.
-    # One job for all six: each check takes seconds, and a job per package held a runner each.
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    name: Standalone packages
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
-        with:
-          version: "0.13.6"
-          python-version: "3.15"
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
-      - name: Install each package alone and prove higher tiers are absent
-        run: |
-          for package in core-records; do
-            echo "::group::$package"
-            # Each sync replaces the environment with only this package and its dependencies.
-            uv sync --locked --package "$package"
-            uv run --locked --no-sync python scripts/check_package_isolation.py "$package"
-            echo "::endgroup::"
-          done
-
-      - name: Prune uv cache
-        if: ${{ always() && !cancelled() }}
-        run: uv cache prune --ci
-
   core-isolation:
     # Core must never import or discover its companions: with only core-pdf and
     # its declared dependencies installed, core-pdf-ocr, core-pdf-validate, and

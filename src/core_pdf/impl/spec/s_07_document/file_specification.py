@@ -4,17 +4,19 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict, PdfObject, PdfValueResolver
 from core_pdf.impl.spec.types import PdfString
-from core_records import GeneratedRecord
 
 # The EF keys naming an embedded file stream, in the order a reader takes them.
 EMBEDDED_FILE_KEYS = ("F", "UF")
 
 
-class FileSpecificationStrings(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class FileSpecificationStrings:
     """A file specification dictionary's names and description, as the strings it holds."""
 
     file_name: bytes | None = None
@@ -22,7 +24,8 @@ class FileSpecificationStrings(GeneratedRecord):
     description: bytes | None = None
 
 
-class EmbeddedFileParameters(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class EmbeddedFileParameters:
     """An embedded file stream's Subtype and the entries of its Params dictionary."""
 
     subtype: str | None = None

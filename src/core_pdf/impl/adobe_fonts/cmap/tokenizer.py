@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import binascii
 import typing
+from dataclasses import dataclass
 from typing import Self
 
 from core_pdf.impl.adobe_fonts.cmap.lexical import (
@@ -14,7 +15,6 @@ from core_pdf.impl.adobe_fonts.cmap.lexical import (
     WS_TABLE,
     read_literal_string,
 )
-from core_records import GeneratedRecord
 
 
 def decode_literal_string(data: bytes | bytearray | memoryview) -> bytes:
@@ -32,14 +32,16 @@ def decode_literal_string(data: bytes | bytearray | memoryview) -> bytes:
 CMapTokenKind = typing.Literal["array", "delimiter", "hex", "literal", "procedure", "word"]
 
 
-class CMapToken(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class CMapToken:
     value: bytes
     start: int
     end: int
     kind: CMapTokenKind
 
 
-class CMapTokenRun(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class CMapTokenRun:
     data: bytes
     tokens: tuple[CMapToken, ...]
 

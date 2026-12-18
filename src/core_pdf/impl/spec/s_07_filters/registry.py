@@ -4,16 +4,16 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Literal, TypeAlias
-
-from core_records import GeneratedRecord
 
 FilterDecoder: TypeAlias = Literal[
     "ascii85", "ascii_hex", "ccitt", "crypt", "flate", "jbig2", "jpeg", "jpx", "lzw", "run_length"
 ]
 
 
-class FilterDescriptor(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class FilterDescriptor:
     name: str
     decoder: FilterDecoder | None
     predictor: bool = False

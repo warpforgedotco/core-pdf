@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import ClassVar
 
-from core_records import GeneratedRecord
 lazy from core_pdf.impl.spec.s_07_syntax.trees import MalformedFn, raise_malformed
 
 
@@ -30,7 +30,8 @@ STRICT = Recovery(False)
 LENIENT = Recovery(True)
 
 
-class RecoveryMode(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class RecoveryMode:
     objects: bool
     dictionary_structure: bool
 

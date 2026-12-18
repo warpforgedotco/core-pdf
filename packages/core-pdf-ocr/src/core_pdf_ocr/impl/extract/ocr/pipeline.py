@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from copy import replace
+from dataclasses import dataclass
 
 lazy import numpy
 
 from core_pdf.impl.base.exceptions import ExtractionScope
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.extract.contracts import ObservationBatch
 from core_pdf_ocr.impl.extract.capture import promoted_hidden_observations
 from core_pdf_ocr.impl.extract.contracts import (
@@ -53,7 +53,8 @@ from core_pdf_ocr.impl.extract.ocr.vector import (
 from core_pdf_ocr.impl.extract.quality import Candidate
 
 
-class OcrPassState(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class OcrPassState:
     selected: Candidate | None = None
     selected_tasks: tuple[OcrTask, ...] = ()
     previous_region_additions: int = 0

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
 
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
 from core_pdf.impl.spec.types import MISSING
-from core_records import GeneratedRecord
 
 
 def parse_role_map(
@@ -22,7 +22,8 @@ def parse_role_map(
     return mapping
 
 
-class StructureAttribute(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StructureAttribute:
     value: PdfDict | PdfStream
     revision: int
     explicit_revision: bool

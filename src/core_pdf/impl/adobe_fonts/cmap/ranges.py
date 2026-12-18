@@ -5,13 +5,13 @@
 from __future__ import annotations
 
 import typing
-
-from core_records import GeneratedRecord
+from dataclasses import dataclass
 
 CodeSpaceRanges = list[tuple[bytes, bytes]] | tuple[tuple[bytes, bytes], ...]
 
 
-class CIDRange(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class CIDRange:
     start: bytes
     end: bytes
     first_cid: int
@@ -22,7 +22,8 @@ class CIDRange(GeneratedRecord):
         )
 
 
-class NotdefRange(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class NotdefRange:
     start: bytes
     end: bytes
     cid: int

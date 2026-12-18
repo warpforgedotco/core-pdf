@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import ClassVar
 
 from core_pdf.impl.adobe_fonts.cmap.ranges import CodeSpaceRanges, validate_effective_codespace
@@ -14,26 +15,28 @@ from core_pdf.impl.adobe_fonts.cmap.tokenizer import (
     cmap_tokens,
     decode_cmap_hex_token,
 )
-from core_records import GeneratedRecord
 
 
 def decode_utf16be(data: bytes) -> str:
     return data.decode("utf-16-be")
 
 
-class ParsedToUnicodeCMap(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ParsedToUnicodeCMap:
     code_space_ranges: tuple[tuple[bytes, bytes], ...]
     mappings: dict[bytes, str]
     usecmap_name: str | None
 
 
-class CMapMappingRecord(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class CMapMappingRecord:
     source: bytes
     destination: bytes
     source_end: bytes | None = None
 
 
-class CMapMappingBlock(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class CMapMappingBlock:
     operator: bytes
     operands: tuple[bytes, ...]
     stride: int
@@ -71,7 +74,8 @@ def cmap_mapping_blocks(
         )
 
 
-class CMapSourceRange(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class CMapSourceRange:
     first: int
     last: int
     width: int

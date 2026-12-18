@@ -4,20 +4,21 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
+from dataclasses import dataclass
 from math import ceil, floor
 from typing import Any
 
 lazy import numpy
 
 from core_pdf.impl.base.caches import IdentityCache
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.capture.records import CapturedPath
 from core_pdf.impl.render.paths import fill_path_crossing_spans, intersect_box
 
 type FloatArray = numpy.ndarray[Any, numpy.dtype[numpy.floating[Any]]]
 
 
-class DeviceGrid(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class DeviceGrid:
     crop_x0: float
     crop_y0: float
     crop_y1: float
@@ -80,7 +81,8 @@ type RowSpanArrays = tuple[
 EMPTY_CLIP_BOX = (0.0, 0.0, 0.0, 0.0)
 
 
-class ClipRegion(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ClipRegion:
     box: tuple[float, float, float, float] | None
     pixel_box: tuple[int, int, int, int] | None
     rectangular: bool

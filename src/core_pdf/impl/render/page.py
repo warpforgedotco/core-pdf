@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from math import isfinite
 from typing import TYPE_CHECKING, Any
 
@@ -11,7 +12,6 @@ lazy import numpy
 from core_pdf.impl.base.arrays import uint8_image_view
 from core_pdf.impl.base.exceptions import PdfRasterTooLargeError
 from core_pdf.impl.base.geometry import rect_tuple
-from core_pdf.impl.base.types import RecordType, ReplaceFields, ReprFields, field
 from core_pdf.impl.capture.program import PageProgram
 from core_pdf.impl.capture.records import CapturedPath
 from core_pdf.impl.render.clipping import ClipState, DeviceGrid
@@ -58,7 +58,8 @@ def pixel_dimension(length: float, scale: float) -> int:
     return max(1, int(round(pixels)))
 
 
-class RenderedPage(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class RenderedPage:
     page_number: int
     width: float
     height: float

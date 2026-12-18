@@ -3,26 +3,28 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 lazy import numpy
 
 from core_pdf.impl.base.arrays import finite_median
 from core_pdf.impl.base.geometry import array_bbox
 from core_pdf.impl.base.spatial import band_rows
-from core_pdf.impl.base.types import GeneratedRecord, RecordType, ReplaceFields, ReprFields
 from core_pdf.impl.extract.layout_rules import LAYOUT_RULES
 
 XY_CUT = LAYOUT_RULES.xy_cut
 
 
-class LayoutRegion(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class LayoutRegion:
     indexes: numpy.ndarray
     x_start_order: numpy.ndarray
     y_start_order: numpy.ndarray
     y_center_order: numpy.ndarray
 
 
-class LayoutGeometry(ReplaceFields, ReprFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class LayoutGeometry:
     boxes: numpy.ndarray
     x_centers: numpy.ndarray
     y_centers: numpy.ndarray

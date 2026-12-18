@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import cache, lru_cache
 from typing import Any
 lazy import hashlib
@@ -10,7 +11,6 @@ lazy import imagecodecs
 lazy import numpy
 
 from core_pdf.impl.base.caches import BoundedDict
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_08_graphics.color_rendering import (
     DEFAULT_COLOR_RENDERING,
@@ -53,7 +53,8 @@ def srgb_profile() -> bytes:
     return bytes(imagecodecs.cms_profile("srgb"))
 
 
-class IccTransform(GeneratedRecord, eq=False):
+@dataclass(frozen=True, eq=False, slots=True)
+class IccTransform:
     profile: bytes
     color_space: str
     input_channels: int

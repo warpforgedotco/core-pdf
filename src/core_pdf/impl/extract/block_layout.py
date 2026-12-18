@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 from copy import replace
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import cast
 
@@ -14,7 +15,6 @@ from core_pdf.impl.base.arrays import finite_median
 from core_pdf.impl.base.geometry import array_bbox, bbox_tuple, interval_overlap
 from core_pdf.impl.base.runs import TextRun
 from core_pdf.impl.base.text import TextWord, collapse_ws, reconcile_text_words, text_word_tokens
-from core_pdf.impl.base.types import GeneratedRecord, frozen_setattr
 from core_pdf.impl.extract.block_order import (
     REORDER_PASSES,
     full_width_blocks,
@@ -51,19 +51,20 @@ SPAN_TRAILING_SPACE = (" ", "\t", "\n")
 type GroupOrder = Callable[[ObservationBatch, numpy.ndarray], numpy.ndarray]
 
 
-class LayoutHooks(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class LayoutHooks:
     source_labels: Mapping[int, str]
     group_order: GroupOrder | None
 
     def __init__(
         self, source_labels: Mapping[int, str] | None = None, group_order: GroupOrder | None = None
     ) -> None:
-        frozen_setattr(
+        object.__setattr__(
             self,
             "source_labels",
             MappingProxyType({NATIVE_SOURCE: "native"} if source_labels is None else source_labels),
         )
-        frozen_setattr(self, "group_order", group_order)
+        object.__setattr__(self, "group_order", group_order)
 
     def __hash__(self) -> int:
         return hash((tuple(self.source_labels.items()), self.group_order))
@@ -72,13 +73,15 @@ class LayoutHooks(GeneratedRecord):
 NATIVE_LAYOUT_HOOKS = LayoutHooks()
 
 
-class LineGroupPlan(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class LineGroupPlan:
     indexes: numpy.ndarray
     starts: numpy.ndarray
     stops: numpy.ndarray
 
 
-class BuiltLines(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class BuiltLines:
     lines: tuple[ParsedLine, ...]
     boxes: numpy.ndarray
 

@@ -30,6 +30,7 @@ Where the clauses leave a choice open:
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 lazy import numpy
@@ -54,13 +55,13 @@ from core_pdf.impl.spec.s_08_graphics.pdf_function import (
     with_batch,
 )
 from core_pdf.impl.spec.types import PdfReference
-from core_records import GeneratedRecord
 
 if TYPE_CHECKING:
     from core_pdf.impl.spec.s_11_transparency.blending_space import BlendingSpace
 
 
-class SoftMask(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class SoftMask:
     subtype: Literal["Alpha", "Luminosity"]
     group: PdfStream
     ctm: Matrix

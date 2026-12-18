@@ -5,14 +5,15 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from functools import total_ordering
 
 from core_pdf.impl.spec.exceptions import PdfUnsupportedError
-from core_records import GeneratedRecord
 
 
 @total_ordering
-class PdfVersion(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PdfVersion:
     major: int
     minor: int
 
@@ -41,7 +42,8 @@ class PdfVersion(GeneratedRecord):
         return f"{self.major}.{self.minor}"
 
 
-class SpecificationBaseline(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class SpecificationBaseline:
     edition: str
     reference_url: str
     errata_revision: str | None = None
@@ -59,7 +61,8 @@ PDF_2_0_BASELINE = SpecificationBaseline(
 )
 
 
-class PdfExtension(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PdfExtension:
     prefix: str
     base_version: PdfVersion
     extension_level: int
@@ -67,20 +70,23 @@ class PdfExtension(GeneratedRecord):
     extension_revision: str | None = None
 
 
-class ProfileClaim(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ProfileClaim:
     identifier: str | None
     family: str
     source: str
     properties: tuple[tuple[str, str], ...] = ()
 
 
-class StandardsDiagnostic(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StandardsDiagnostic:
     code: str
     message: str
     source: str
 
 
-class SemanticContext(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class SemanticContext:
     version: PdfVersion | None
     extensions: tuple[PdfExtension, ...] = ()
     baseline: SpecificationBaseline = PDF_2_0_BASELINE
@@ -102,7 +108,8 @@ def require_recognized_version(context: SemanticContext | None, message: str) ->
     return version
 
 
-class DocumentStandards(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class DocumentStandards:
     header_version: PdfVersion | None = None
     catalog_version: PdfVersion | None = None
     effective_version: PdfVersion | None = None
@@ -117,7 +124,8 @@ class DocumentStandards(GeneratedRecord):
         return SemanticContext(self.effective_version, self.extensions)
 
 
-class StandardProfile(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StandardProfile:
     identifier: str
     family: str
     edition: str
@@ -239,7 +247,8 @@ def get_standard_profile(identifier: str) -> StandardProfile | None:
     )
 
 
-class ExtensionCoverage(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ExtensionCoverage:
     prefix: str
     base_version: PdfVersion
     extension_level: int

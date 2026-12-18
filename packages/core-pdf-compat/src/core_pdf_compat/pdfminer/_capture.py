@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field  # noqa: TID251
+from dataclasses import dataclass, field
 from itertools import repeat
 from typing import Any, NamedTuple
 

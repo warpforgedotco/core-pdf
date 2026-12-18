@@ -7,6 +7,7 @@ import re
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any
 
@@ -20,7 +21,6 @@ from core_pdf.impl.base.glyphs import (
 )
 from core_pdf.impl.base.runs import TextRun
 from core_pdf.impl.base.text import collapse_ws
-from core_pdf.impl.base.types import GeneratedRecord, field
 from core_pdf.impl.capture.program import EXTRACTION_CAPTURE, CaptureOptions, PageProgram
 from core_pdf.impl.capture.records import LayoutFormId
 from core_pdf.impl.extract.contracts import (
@@ -36,7 +36,8 @@ from core_pdf.impl.extract.contracts import (
 from core_pdf.impl.spec.s_07_content.model import Expansion
 
 
-class TextAnalysis(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TextAnalysis:
     quality: TextQualityStats = field(default_factory=TextQualityStats)
     characters: int = 0
     suspicious_characters: int = 0

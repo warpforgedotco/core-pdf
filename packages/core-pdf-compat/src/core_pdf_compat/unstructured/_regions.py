@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
 lazy import numpy
 
 from core_pdf.impl.base.geometry import flip_rect_vertical
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf_compat.pdfminer._layout import LTChar, LTFigure, LTText, LTTextBox
 
 from ._classification import BULLET, classify_elements
@@ -14,7 +14,8 @@ from ._elements import Element, ListItem
 from ._links import ElementLink, PageLink, box_links, duplicate_character
 
 
-class TextRegion(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TextRegion:
     text: str
     bbox: tuple[float, float, float, float]
     element_class: type[Element] | None = None

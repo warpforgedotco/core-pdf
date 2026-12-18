@@ -9,6 +9,7 @@ evidence (the font program's cmap subtables, the font name) as the fallback.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from core_pdf.impl.adobe_fonts.encodings import MAC_ROMAN_ENCODING_GLYPH_NAMES
@@ -16,7 +17,6 @@ from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import decoded_name
 from core_pdf.impl.spec.s_07_syntax_primitives.text_string import decode_pdf_text_string
 from core_pdf.impl.spec.types import PdfString
-from core_records import GeneratedRecord
 
 # Table 121: bit positions 1 to 32, low-order first.
 FIXED_PITCH = 1 << 0
@@ -33,7 +33,8 @@ FORCE_BOLD = 1 << 18
 BOLD_FONT_WEIGHT = 600.0
 
 
-class FontDescriptorStyle(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class FontDescriptorStyle:
     # None where the descriptor is absent or the entry is missing or not a number.
     flags: int | None = None
     italic_angle: float | None = None

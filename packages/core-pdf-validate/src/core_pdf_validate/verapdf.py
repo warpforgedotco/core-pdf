@@ -8,6 +8,7 @@ import signal
 import subprocess
 from contextlib import suppress
 from copy import replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Literal
 from xml.etree import ElementTree
@@ -17,7 +18,6 @@ from defusedxml.common import DefusedXmlException
 
 from core_pdf.impl.spec.standards import STANDARD_PROFILES, StandardProfile
 from core_pdf_validate.models import ExecutionStatus, ProfileResult, ProfileSupport, RuleResult
-from core_records import GeneratedRecord
 
 __all__ = ["VeraPdfBackend"]
 
@@ -212,7 +212,8 @@ def parse_report(raw: bytes, *, profile: str, returncode: int, stderr: bytes) ->
         return failed("invalid_report", str(error))
 
 
-class VeraPdfBackend(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class VeraPdfBackend:
     executable: str | os.PathLike[str] = "verapdf"
     timeout: float = 60.0
 

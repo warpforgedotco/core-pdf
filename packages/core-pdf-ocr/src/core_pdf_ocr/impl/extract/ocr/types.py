@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from core_pdf.impl.base.geometry import bbox_area
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.render.model import RasterImage
 
 
-class Raster(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Raster:
     image: RasterImage
     resolution: int
 
@@ -20,24 +22,28 @@ class Raster(GeneratedRecord):
         return self.image.height
 
 
-class RasterRegion(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class RasterRegion:
     raster: Raster
     page_box: tuple[float, float, float, float]
 
 
-class StrokedTextCell(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StrokedTextCell:
     source_box: tuple[float, float, float, float]
     packed_box: tuple[float, float, float, float]
     drawing_indexes: tuple[int, ...]
 
 
-class PackedStrokedTextRaster(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PackedStrokedTextRaster:
     raster: Raster
     packed_box: tuple[float, float, float, float]
     cells: tuple[StrokedTextCell, ...]
 
 
-class OcrRegion(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class OcrRegion:
     page_box: tuple[float, float, float, float]
     score: float
     reasons: tuple[str, ...]
@@ -47,7 +53,8 @@ class OcrRegion(GeneratedRecord):
         return bbox_area(self.page_box)
 
 
-class OcrTask(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class OcrTask:
     mode: int
     image: RasterImage
     rectangle: tuple[int, int, int, int]

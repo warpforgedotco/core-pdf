@@ -1,8 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, ClassVar, NamedTuple
-
-from core_pdf.impl.base.types import Record, frozen_setattr
 
 
 class CoordinatesMetadata(NamedTuple):
@@ -26,18 +25,14 @@ class ElementMetadata(dict[str, Any]):
         return dict(self)
 
 
-class Element(Record):
-    __slots__ = ("text", "metadata")
-
+@dataclass(frozen=True, slots=True)
+class Element:
     text: str
     metadata: ElementMetadata
 
-    __fields__: ClassVar[tuple[str, ...]] = ("text", "metadata")
-    __match_args__ = ("text", "metadata")
-
     def __init__(self, text: str, metadata: ElementMetadata | None = None) -> None:
-        frozen_setattr(self, "text", text)
-        frozen_setattr(self, "metadata", ElementMetadata() if metadata is None else metadata)
+        object.__setattr__(self, "text", text)
+        object.__setattr__(self, "metadata", ElementMetadata() if metadata is None else metadata)
         self._post_init()
 
     def __eq__(self, other: object) -> bool:

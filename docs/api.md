@@ -229,8 +229,7 @@ no pure-Python fallback, so core needs a wheel for the target platform or a C co
 install time. The referenced-standard kernels for the PostScript calculator, JBIG2,
 ciphers and PDF MAC, and the Adobe font formats with their CMap data ship inside
 `core-pdf` as `core_pdf.impl.postscript`, `core_pdf.impl.jbig2`, `core_pdf.impl.crypto`,
-and `core_pdf.impl.adobe_fonts`, with `core-records`, the value-class mixins every
-workspace package's records share, beneath them. The JBIG2 MQ
+and `core_pdf.impl.adobe_fonts`. The JBIG2 MQ
 arithmetic decoder lives in `core-pdf-cythonized`. The PNG and TIFF predictor kernels are
 small enough that they live in spec itself, as
 `core_pdf.impl.spec.s_07_filters.predictors`. Core's public exceptions keep their names

@@ -13,13 +13,13 @@ components, or the single parametric t a Function maps to a colour.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 lazy import numpy
 
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import require_pdf_number_array
-from core_records import GeneratedRecord
 
 COORDINATE_BITS = frozenset({1, 2, 4, 8, 12, 16, 24, 32})
 COMPONENT_BITS = frozenset({1, 2, 4, 8, 12, 16})
@@ -34,7 +34,8 @@ SHARED_POINTS = {1: (3, 7, 11, 15), 2: (15, 14, 13, 12), 3: (12, 8, 4, 0)}
 SHARED_CORNERS = {1: (1, 2), 2: (2, 3), 3: (3, 0)}
 
 
-class MeshData(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class MeshData:
     """A mesh's geometry in the shading's target space. triangles is (T, 3, 2 + k): each
     vertex's x, y and k values, for types 4 and 5. patches is (P, 16, 2), p_ij at i * 4 + j,
     and corners (P, 4, k), the values at p00, p03, p33 and p30, for types 6 and 7."""

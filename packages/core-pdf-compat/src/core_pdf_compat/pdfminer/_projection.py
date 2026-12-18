@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, cast
 
 from core_pdf import PdfPage
 from core_pdf.impl.base.collector import pauses_collector
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.capture.glyphs import no_char, pdfminer_chars
 from core_pdf.impl.capture.program import CapturedProgram
 from core_pdf.impl.spec.s_07_content.model import (
@@ -51,7 +51,8 @@ from ._layout import (
 from .layout import LTCurve, LTLine, LTRect
 
 
-class ProjectionPolicy(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ProjectionPolicy:
     strict_resources: bool
     tolerant_pages: bool
 

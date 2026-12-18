@@ -5,20 +5,14 @@ import re
 import string
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from functools import cache
 from importlib.util import find_spec
 from typing import Any, Literal, cast
 
 from core_pdf.impl.adobe_fonts.agl.glyph_list import GLYPH_DATA
 from core_pdf.impl.adobe_fonts.cff.font import CFF_STANDARD_STRINGS, CFFFont
-from core_pdf.impl.base.types import (
-    PdfName,
-    PdfReference,
-    PdfString,
-    RecordType,
-    ReplaceFields,
-    ReprFields,
-)
+from core_pdf.impl.base.types import PdfName, PdfReference, PdfString
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.capture.recovery import ContentFallback, content_scanner
 from core_pdf.impl.fonts.cmap import ToUnicodeCMap
@@ -51,7 +45,6 @@ from core_pdf_compat.pypdf._font_scan import (
 )
 from core_pdf_compat.pypdf._glyph_names import extra_glyphs
 from core_pdf_compat.pypdf.generic import FloatObject, IndirectObject, NumberObject, to_generic
-from core_records import GeneratedRecord
 lazy from core_pdf_compat.pypdf._charsets import SYMBOL_ENCODING, ZAPF_DINGBATS_ENCODING
 lazy from core_pdf_compat.pypdf._core_metrics import core_font_widths
 lazy from core_pdf_compat.pypdf._generic_content import inline_image_spans
@@ -341,7 +334,8 @@ def pypdf_numbers(operations: Iterator[ContentOperation]) -> Iterator[ContentOpe
         yield operator, operands
 
 
-class LegacyFont(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class LegacyFont:
     decoder: FontDecoder
     cmap: ToUnicodeCMap | None
     widths: Mapping[int, float]
@@ -650,7 +644,8 @@ class FontLeftOut(Exception):  # noqa: N818
     """A font pypdf leaves out of the page's fonts, without caching it."""
 
 
-class TextOptions(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TextOptions:
     """The extract_text arguments. ``reader`` turns visited objects into pypdf's."""
 
     orientations: tuple[int, ...] = ALL_ORIENTATIONS

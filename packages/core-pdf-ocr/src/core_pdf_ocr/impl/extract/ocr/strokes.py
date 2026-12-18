@@ -6,6 +6,7 @@ import string
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import TypeAlias
 
 from core_pdf.impl.base.geometry import (
@@ -15,7 +16,7 @@ from core_pdf.impl.base.geometry import (
     points_bbox,
     rect_tuple,
 )
-from core_pdf.impl.base.types import GeneratedRecord, Rectangle
+from core_pdf.impl.base.types import Rectangle
 from core_pdf.impl.capture.records import CapturedDrawing, CapturedPath
 
 GlyphSignature: TypeAlias = tuple[tuple[tuple[bool, tuple[tuple[int, int], ...]], ...], ...]
@@ -34,14 +35,16 @@ STROKED_TEXT_SEED_RUN_MAX_WIDTH = 64.0
 STROKED_TEXT_ALLOWED_CHARACTERS = frozenset(string.ascii_letters + string.digits + "+-./_")
 
 
-class StrokedTextSeed(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StrokedTextSeed:
     text: str
     bbox: Rectangle
     confidence: float
     sequence: int
 
 
-class StrokedTextObservation(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StrokedTextObservation:
     text: str
     bbox: Rectangle
     first_drawing: int
@@ -49,7 +52,8 @@ class StrokedTextObservation(GeneratedRecord):
     confidence: float = 96.0
 
 
-class StrokedTextDecode(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StrokedTextDecode:
     observations: tuple[StrokedTextObservation, ...] = ()
     aligned_seeds: int = 0
     learned_signatures: int = 0
@@ -68,13 +72,15 @@ class StrokedTextDecode(GeneratedRecord):
         return self.decoded_candidate_glyphs / max(1, self.candidate_glyphs)
 
 
-class StrokedTextRun(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StrokedTextRun:
     bbox: Rectangle
     drawing_indexes: tuple[int, ...]
     glyph_count: int
 
 
-class PathRecord(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PathRecord:
     index: int
     path: CapturedPath
     bbox: Rectangle
@@ -83,19 +89,22 @@ class PathRecord(GeneratedRecord):
 Glyph: TypeAlias = tuple[PathRecord, ...]
 
 
-class StrokedTextProfile(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StrokedTextProfile:
     records: tuple[PathRecord, ...] = ()
     run_profiles: tuple[StrokedTextRunProfile, ...] = ()
     seed_runs: tuple[StrokedTextRun, ...] = ()
 
 
-class SeedSample(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class SeedSample:
     seed: StrokedTextSeed
     text: str
     signatures: tuple[GlyphSignature, ...]
 
 
-class StrokedTextRunProfile(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StrokedTextRunProfile:
     glyphs: tuple[Glyph, ...]
     signatures: tuple[GlyphSignature | None, ...]
     bbox: Rectangle

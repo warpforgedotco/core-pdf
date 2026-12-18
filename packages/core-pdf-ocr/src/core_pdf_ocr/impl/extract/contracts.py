@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from core_pdf.impl.base.types import GeneratedRecord, RecordType, field
 from core_pdf.impl.extract import contracts as extract_contracts
 from core_pdf.impl.extract.contracts import ObservationBatch
 
@@ -77,14 +77,16 @@ class FusionPolicy(StrEnum):
     UNCOVERED_VECTOR = "uncovered-vector"
 
 
-class StrokedVectorTextEvidence(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StrokedVectorTextEvidence:
     trusted: bool = False
     drawing_indexes: tuple[int, ...] = ()
     bbox: tuple[float, float, float, float] | None = None
     candidate_paths: int = 0
 
 
-class PageEvidence(extract_contracts.PageEvidence, metaclass=RecordType):
+@dataclass(frozen=True, slots=True)
+class PageEvidence(extract_contracts.PageEvidence):
     vector_complexity: int = 0
     image_filters: tuple[str, ...] = ()
     uncovered_vector_area: float | None = None
@@ -94,13 +96,13 @@ class PageEvidence(extract_contracts.PageEvidence, metaclass=RecordType):
     )
 
 
+@dataclass(frozen=True, slots=True)
 class PageAnalysis(extract_contracts.PageAnalysis):
-    __slots__ = ()
-
     evidence: PageEvidence
 
 
-class OcrPass(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class OcrPass:
     name: str
     scope: OcrPassScope
     scale: float
@@ -125,7 +127,8 @@ class OcrPass(GeneratedRecord):
     collect_symbols: bool = False
 
 
-class WorkPlan(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class WorkPlan:
     route: PageRoute
     reason: PagePlanReason = PagePlanReason.UNSPECIFIED
     ocr_passes: tuple[OcrPass, ...] = ()
@@ -141,6 +144,7 @@ class WorkPlan(GeneratedRecord):
         )
 
 
-class RecognitionResult(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class RecognitionResult:
     observations: ObservationBatch
     stroked_vector_alphabet: tuple[tuple[Any, str], ...] = ()

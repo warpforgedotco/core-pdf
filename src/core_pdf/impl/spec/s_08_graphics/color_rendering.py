@@ -3,11 +3,11 @@
 """ISO 32000-2 8.6.5.8: rendering intents, and black point compensation (8.6.5.9)."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Literal
 
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import decoded_name
-from core_records import GeneratedRecord
 
 RenderingIntent = Literal[
     "RelativeColorimetric", "AbsoluteColorimetric", "Perceptual", "Saturation"
@@ -40,7 +40,8 @@ def parse_black_point_compensation(value: object) -> BlackPointCompensation:
             raise ValueError("UseBlackPtComp must be Default, ON, or OFF")
 
 
-class ColorRendering(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ColorRendering:
     intent: RenderingIntent = "RelativeColorimetric"
     black_point_compensation: BlackPointCompensation = "Default"
 

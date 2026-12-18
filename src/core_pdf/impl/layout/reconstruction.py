@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from core_pdf.impl.base.runs import (
     EMPTY_LAYOUT_LINE_TEXT,
@@ -11,7 +12,6 @@ from core_pdf.impl.base.runs import (
     TextRun,
 )
 from core_pdf.impl.base.text import WORD_GAP_SIZE_FACTOR, word_gap_threshold
-from core_pdf.impl.base.types import RecordType, ReplaceFields, ReprFields
 from core_pdf.impl.layout import text_rules
 lazy from core_pdf_cythonized import CharGapRules
 
@@ -33,7 +33,8 @@ SUPERSCRIPT_DIGIT_TRANSLATION = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶�
 SUBSCRIPT_DIGIT_TRANSLATION = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
 
 
-class LayoutLineTextAtom(ReplaceFields, ReprFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class LayoutLineTextAtom:
     text: str
     run: TextRun
     advance_bbox: tuple[float, float, float, float]

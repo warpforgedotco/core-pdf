@@ -12,7 +12,6 @@ requires-python = ">=3.15"
 classifiers = ["Development Status :: 3 - Alpha"]
 dependencies = [
     "core-pdf>=0.0.7,<0.1.0",
-    "core-records>=0.2.0,<0.3.0",
     "defusedxml>=0.7.1",
 ]
 
@@ -25,7 +24,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.uv.sources]
 core-pdf = { workspace = true }
-core-records = { workspace = true }
 
 [tool.setuptools]
 package-dir = {"" = "src"}

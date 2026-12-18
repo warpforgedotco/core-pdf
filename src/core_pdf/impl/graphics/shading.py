@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any, ClassVar
+from typing import Any
 
 lazy import numpy
 
 from core_pdf.impl.base.caches import IdentityCache
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.base.values import lenient_int
 from core_pdf.impl.graphics.color import color_operands_to_srgb
 from core_pdf.impl.graphics.color_spec import (
@@ -37,7 +37,8 @@ lazy from core_pdf.impl.spec.s_08_graphics.shading_mesh import decode_mesh
 DEVICE_COMPONENTS = {"DeviceGray": 1, "DeviceRGB": 3, "DeviceCMYK": 4}
 
 
-class FunctionGeometry(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class FunctionGeometry:
     """A type 1 shading's Domain, normalized to (xmin, xmax, ymin, ymax), and its Matrix from
     Domain to the shading's target space."""
 
@@ -45,7 +46,8 @@ class FunctionGeometry(GeneratedRecord):
     matrix: tuple[float, float, float, float, float, float]
 
 
-class MeshGeometry(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class MeshGeometry:
     """A type 4 to 7 shading's triangles (T, 3, 2 + k), or its patches' control points
     (P, 16, 2) and corner values (P, 4, k), in its target space; each value's range, and
     whether the single value is the parametric t of a Function."""
@@ -57,7 +59,8 @@ class MeshGeometry(GeneratedRecord):
     parametric: bool
 
 
-class PreparedShading(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PreparedShading:
     shading_type: int
     coords: tuple[float, ...]
     domain: tuple[float, float]
@@ -66,23 +69,11 @@ class PreparedShading(GeneratedRecord):
     color_model: str
     bbox: tuple[float, float, float, float] | None
     # The colour of each function input, or for types 1 and 4 to 7 of each tuple of values.
-    evaluator: Callable[..., tuple[float, ...]]
+    evaluator: Callable[..., tuple[float, ...]] = field(repr=False)
     color_rendering: ColorRendering = DEFAULT_COLOR_RENDERING
-    geometry: FunctionGeometry | MeshGeometry | None = None
+    geometry: FunctionGeometry | MeshGeometry | None = field(default=None, repr=False)
     # Background's colour components, converted as the evaluator converts its colours.
     background: tuple[float, ...] | None = None
-
-    __repr_fields__: ClassVar[tuple[str, ...] | None] = (
-        "shading_type",
-        "coords",
-        "domain",
-        "extend_start",
-        "extend_end",
-        "color_model",
-        "bbox",
-        "color_rendering",
-        "background",
-    )
 
     def __eq__(self, other: object) -> bool:
         if self is other:

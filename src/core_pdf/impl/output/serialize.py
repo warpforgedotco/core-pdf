@@ -8,6 +8,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from csv import writer
+from dataclasses import dataclass
 from functools import partial
 from html import escape
 from io import StringIO
@@ -16,7 +17,6 @@ from typing import NamedTuple, Protocol
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 from core_pdf.impl.base.pages import PageSelection, resolve_page_selection
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.output.model import (
     Annotation,
     AssociatedFile,
@@ -471,7 +471,8 @@ def document_to_tei(document: Document, *, pages: PageSelection | None = None) -
     return tostring(root, encoding="unicode", short_empty_elements=True)
 
 
-class InlineMarkup(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class InlineMarkup:
     escape_text: bool
     strikeout: tuple[str, str]
     bold: tuple[str, str]

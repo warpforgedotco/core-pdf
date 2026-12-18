@@ -5,18 +5,19 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from math import isfinite
 
 from core_pdf.impl.spec.s_07_syntax.inherited_values import add_inherited_values
 from core_pdf.impl.spec.s_07_syntax.types import InheritedValueMap, PdfDict
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import decoded_name
 from core_pdf.impl.spec.types import Rectangle
-from core_records import GeneratedRecord
 
 PAGE_INHERITED_KEYS = ("MediaBox", "CropBox", "Rotate", "Resources")
 
 
-class PageNode(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PageNode:
     dictionary: PdfDict
     inherited_values: InheritedValueMap
 

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
@@ -62,7 +63,6 @@ from core_pdf_compat.pypdf.generic import (
     create_string_object,
     is_null_or_none,
 )
-from core_records import RecordType, ReplaceFields, ReprFields
 lazy from core_pdf_compat.pypdf.errors import DeprecationError, LimitReachedError, PdfReadError
 
 from ._generic_trees import _parse_pdf_date
@@ -72,7 +72,8 @@ logger = logging.getLogger(__name__)
 _UNSET = object()
 
 
-class TraversalState(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class TraversalState:
     """pypdf._utils._TraversalState: counts the entries a traversal has seen."""
 
     entry_count: int = 0

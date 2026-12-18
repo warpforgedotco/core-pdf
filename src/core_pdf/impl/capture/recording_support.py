@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable
+from dataclasses import dataclass, fields
 from math import copysign, hypot
 from typing import Any, TypeAlias
 
@@ -14,7 +15,7 @@ lazy import numpy
 
 from core_pdf.impl.base.glyphs import GlyphStyle
 from core_pdf.impl.base.runs import TextRun
-from core_pdf.impl.base.types import RecordType, Rectangle, ReplaceFields, ReprFields
+from core_pdf.impl.base.types import Rectangle
 from core_pdf.impl.capture.glyphs import GlyphPaint
 from core_pdf.impl.capture.records import (
     EMPTY_LINES,
@@ -41,7 +42,8 @@ CaptureMarks: TypeAlias = tuple[int, int, int, int, int, int]
 NO_MARKS: CaptureMarks = (0, 0, 0, 0, 0, 0)
 
 
-class MarkedContentEntry(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class MarkedContentEntry:
     layer: str | None = None
     actual_text: str | None = None
     mcid: int | None = None
@@ -231,13 +233,14 @@ def soft_mask_mean_alpha(source: ImageSource) -> float | None:
     return int(samples.sum(dtype=numpy.uint64)) / (255.0 * samples.size)
 
 
-class CaptureGraphicsSave(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class CaptureGraphicsSave:
     clip_bbox: Rectangle | None
     group_alpha: float | None
     clip_scope_emitted: bool = False
 
 
-GRAPHICS_STATE_FIELDS = GraphicsState.__fields__
+GRAPHICS_STATE_FIELDS = tuple(field.name for field in fields(GraphicsState))
 
 
 MASK_OVERRIDDEN_FIELDS = frozenset(
@@ -261,7 +264,7 @@ def state_key(value: object) -> object:
 CaptureColorMemo: TypeAlias = tuple[object, tuple[float, ...], object, object, tuple[float, ...]]
 
 
-DRAWING_LAYOUT = SlotLayout(CapturedDrawing, CapturedDrawing.__fields__)
+DRAWING_LAYOUT = SlotLayout(CapturedDrawing, tuple(field.name for field in fields(CapturedDrawing)))
 DRAWING_RAW_DATA = PATH_PAINT_DEFAULTS["raw_data"]
 DRAWING_DICTIONARY = PATH_PAINT_DEFAULTS["dictionary"]
 DRAWING_IMAGE_SOURCE = PATH_PAINT_DEFAULTS["image_source"]

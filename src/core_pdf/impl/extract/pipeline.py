@@ -5,11 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from copy import replace
+from dataclasses import dataclass
 from functools import cache, cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 from core_pdf.impl.base.exceptions import ExtractionScope
-from core_pdf.impl.base.types import GeneratedRecord, Record
 from core_pdf.impl.base.values import plain_pdf_value, resolve_destination_references
 from core_pdf.impl.extract.block_layout import (
     NATIVE_LAYOUT_HOOKS,
@@ -104,7 +104,8 @@ def stage_matches(stage: Stage, anchor: StageAnchor) -> bool:
     return isinstance(stage, anchor) if isinstance(anchor, type) else stage is anchor
 
 
-class PagePipeline(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class PagePipeline:
     stages: tuple[Stage, ...]
 
     def __hash__(self) -> int:

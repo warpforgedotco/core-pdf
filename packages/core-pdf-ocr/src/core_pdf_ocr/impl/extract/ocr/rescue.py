@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from copy import replace
+from dataclasses import dataclass
 from typing import Any
 
 lazy import numpy
 
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.extract.contracts import ObservationBatch
 from core_pdf_ocr.impl.extract.contracts import (
     OCR_RESCUE_DENSE_MIN_CHARACTERS,
@@ -76,7 +76,8 @@ def observation_coverage_grid(
     return output.astype(numpy.float32, copy=False).reshape(-1)
 
 
-class RescueCoverage(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class RescueCoverage:
     raster_count: int = 0
     cell_count: int = 0
     ink: float = 0.0

@@ -12,6 +12,7 @@ import inspect
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, ClassVar, Self, cast
 
 from core_pdf.impl.base.types import PdfName, PdfReference, PdfString
@@ -19,7 +20,6 @@ from core_pdf.impl.document.object_writer import serialize_object
 from core_pdf.impl.recovery.lexer import BareKeyword
 from core_pdf.impl.spec.s_07_filters.codecs import encode_flate
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
-from core_records import RecordType, ReplaceFields, ReprFields
 lazy from core_pdf.impl.spec.s_07_syntax.serialize import (
     ObjectLayout,
     serialize_name,
@@ -1220,7 +1220,8 @@ _TO_CORE: dict[type, Callable[[Any], Any]] = {
 }
 
 
-class StreamParsingBudget(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class StreamParsingBudget:
     """
     Shared, mutable budget for limiting parsing work, as pypdf.generic has it.
 

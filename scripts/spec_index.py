@@ -24,6 +24,7 @@ import ast
 import re
 import sys
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 from core_pdf.impl.spec.citations import SPECIFICATIONS, implemented_extension_ids
@@ -32,7 +33,6 @@ from core_pdf.impl.spec.standards import (
     STANDARD_PROFILES,
     get_standard_profile,
 )
-from core_records import GeneratedRecord
 
 ROOT = Path(__file__).resolve().parent.parent
 IMPL = ROOT / "src" / "core_pdf" / "impl"
@@ -62,7 +62,8 @@ KINDS = (
 )
 
 
-class Citation(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Citation:
     specification: str
     clause: str = ""
     since: str | None = None

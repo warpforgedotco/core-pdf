@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import decoded_name
-from core_records import GeneratedRecord
 
 
 def get_descendant(font: dict[Any, Any]) -> dict[Any, Any] | None:
@@ -23,7 +23,8 @@ def get_descendant(font: dict[Any, Any]) -> dict[Any, Any] | None:
     return descendant_fonts[0]
 
 
-class FontProgramInputs(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class FontProgramInputs:
     subtype: str | None
     original_subtype: str | None
     descendant: dict[str, Any] | None

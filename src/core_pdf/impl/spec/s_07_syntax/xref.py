@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from itertools import batched, compress
 from operator import not_
 from typing import Any, Literal, NamedTuple, Protocol
@@ -20,7 +21,6 @@ from core_pdf.impl.spec.s_07_syntax_primitives.numbers import parse_identifier_t
 from core_pdf.impl.spec.s_07_syntax_primitives.tokens import LexicalRules, lexical_rules
 from core_pdf.impl.spec.standards import SemanticContext
 from core_pdf.impl.spec.types import PdfByteBuffer
-from core_records import GeneratedRecord
 lazy from core_pdf_cythonized import xref_table_entries
 
 
@@ -35,14 +35,16 @@ class PdfXRefEntry(NamedTuple):
 XRefTable = dict[int, PdfXRefEntry]
 
 
-class ParsedXRefSection(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ParsedXRefSection:
     offset: int
     kind: Literal["table", "stream"]
     entries: XRefTable
     trailer: PdfDict
 
 
-class XRefRevision(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class XRefRevision:
     offset: int
     entries: XRefTable
     trailer: PdfDict

@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
 lazy import numpy
 
 from core_pdf.impl.base.runs import TextRun
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.capture.records import CapturedDrawing, CapturedPath
 from core_pdf_ocr._vendor.newstroke_data import NEWSTROKE_ASCII, NEWSTROKE_ASCII_ALTERNATES
 
@@ -26,7 +26,8 @@ MIN_CHARACTERS = 1_000
 MIN_SEQUENCES = 100
 
 
-class NewstrokeDecode(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class NewstrokeDecode:
     runs: tuple[TextRun, ...] = ()
     candidate_segments: int = 0
     matched_segments: int = 0
@@ -51,7 +52,8 @@ class NewstrokeDecode(GeneratedRecord):
         )
 
 
-class Template(GeneratedRecord, eq=False):
+@dataclass(frozen=True, eq=False, slots=True)
+class Template:
     char: str
     width: float
     segments: numpy.ndarray[Any, numpy.dtype[numpy.float64]]
@@ -64,7 +66,8 @@ class Template(GeneratedRecord, eq=False):
     __hash__ = None  # type: ignore[assignment]
 
 
-class TemplateSet(GeneratedRecord, eq=False):
+@dataclass(frozen=True, eq=False, slots=True)
+class TemplateSet:
     all: tuple[Template, ...]
     robust: tuple[Template, ...]
     by_first_delta: dict[tuple[int, int], tuple[Template, ...]]
@@ -72,7 +75,8 @@ class TemplateSet(GeneratedRecord, eq=False):
     __hash__ = None  # type: ignore[assignment]
 
 
-class Segment(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class Segment:
     x0: float
     y0: float
     x1: float
@@ -81,7 +85,8 @@ class Segment(GeneratedRecord):
     line_width: float
 
 
-class Transform(GeneratedRecord, eq=False):
+@dataclass(frozen=True, eq=False, slots=True)
+class Transform:
     matrix: numpy.ndarray[Any, numpy.dtype[numpy.float64]]
     inverse: numpy.ndarray[Any, numpy.dtype[numpy.float64]]
     scale: float
@@ -90,7 +95,8 @@ class Transform(GeneratedRecord, eq=False):
     __hash__ = None  # type: ignore[assignment]
 
 
-class Match(GeneratedRecord, eq=False):
+@dataclass(frozen=True, eq=False, slots=True)
+class Match:
     char: str
     start: int
     stop: int

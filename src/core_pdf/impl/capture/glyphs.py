@@ -4,7 +4,7 @@ from __future__ import annotations
 
 # Only the pdfplumber and pdfminer chars need this kernel (Python 3.15+).
 from collections.abc import Callable
-from dataclasses import dataclass, field  # noqa: TID251
+from dataclasses import dataclass, field
 from typing import Any
 
 from core_pdf.impl.base.geometry import transform_bbox
@@ -18,7 +18,7 @@ from core_pdf.impl.base.glyphs import (
     glyph_unicode_confidence,
     min_optional_confidence,
 )
-from core_pdf.impl.base.types import RecordType, Rectangle, ReplaceFields, ReprFields
+from core_pdf.impl.base.types import Rectangle
 from core_pdf.impl.capture.program import CaptureOptions
 from core_pdf.impl.fonts.decoder import DecodedGlyph, FontDecoder
 from core_pdf.impl.fonts.helpers import LEGITIMATE_MULTI_CHAR_GLYPHS
@@ -223,7 +223,8 @@ DECODED_GLYPH_LAYOUT = SlotLayout(DecodedGlyph, DECODED_GLYPH_FIELDS)
 OBSERVATION_LAYOUT = SlotLayout(GlyphObservation, OBSERVATION_FIELDS)
 
 
-class RunGeometry(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False, eq=False):
+@dataclass(eq=False, slots=True)
+class RunGeometry:
     started: bool = False
     advance: Rectangle = (0.0, 0.0, 0.0, 0.0)
     ink: Rectangle = (0.0, 0.0, 0.0, 0.0)
@@ -255,7 +256,8 @@ class RunGeometry(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False,
         self.confidence = min_optional_confidence(self.confidence, confidence)
 
 
-class GlyphPaint(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class GlyphPaint:
     clip_bbox: Rectangle | None
     page_clip: Rectangle | None
     fill: tuple[float, ...] | None

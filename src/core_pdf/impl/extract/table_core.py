@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from functools import cached_property
 from typing import Protocol, TypeAlias
 
@@ -11,7 +12,6 @@ lazy import numpy
 from core_pdf.impl.base.arrays import finite_median
 from core_pdf.impl.base.spatial import cluster_1d
 from core_pdf.impl.base.text import collapse_ws
-from core_pdf.impl.base.types import GeneratedRecord, frozen_setattr
 from core_pdf.impl.extract.contracts import ObservationBatch, PageAnalysis
 from core_pdf.impl.output.model import Table, TableCell
 
@@ -65,10 +65,9 @@ def character_spaced_cell(text: str) -> bool:
     return single_character / len(tokens) >= 0.50
 
 
-class TableFacts(GeneratedRecord):
-    # Unslotted fields, as before: the cached_property methods below cache in __dict__.
-    __slots__ = ("__dict__",)
-
+@dataclass(frozen=True)
+class TableFacts:
+    # No slots: the cached_property methods below cache in __dict__.
     row_count: int
     nonempty_rows: int
     populated_rows: int
@@ -131,7 +130,8 @@ class TableFacts(GeneratedRecord):
 TableQuality: TypeAlias = tuple[int, int, float, int, int]
 
 
-class TableCandidate(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TableCandidate:
     table: Table
     cached_facts: TableFacts | None = None
 
@@ -150,7 +150,7 @@ class TableCandidate(GeneratedRecord):
         facts = self.cached_facts
         if facts is None:
             facts = TableFacts.from_rows(self.table.rows)
-            frozen_setattr(self, "cached_facts", facts)
+            object.__setattr__(self, "cached_facts", facts)
         return facts
 
     @property
@@ -166,7 +166,8 @@ class TableCandidate(GeneratedRecord):
         return TableCandidate(table, self.cached_facts if table.rows is self.table.rows else None)
 
 
-class ObservationCoordinates(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class ObservationCoordinates:
     x0: list[float]
     y0: list[float]
     x1: list[float]
@@ -191,7 +192,8 @@ class ObservationCoordinates(GeneratedRecord):
         )
 
 
-class TableAnalysis(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TableAnalysis:
     observations: ObservationBatch
     coordinates: ObservationCoordinates
     text_rows: list[list[int]]
@@ -292,7 +294,8 @@ def aligned_column_clusters(
     return candidates
 
 
-class TableContext(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TableContext:
     capture: PageAnalysis
     analysis: TableAnalysis
 
@@ -309,6 +312,7 @@ class TableTransform(Protocol):
     def __call__(self, candidates: list[TableCandidate], /) -> list[TableCandidate]: ...
 
 
-class TableRule(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class TableRule:
     name: str
     rejects: Callable[[TableCandidate], bool]

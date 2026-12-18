@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from core_pdf.impl.spec.exceptions import PdfParseError
@@ -13,7 +14,6 @@ from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
 from core_pdf.impl.spec.s_08_graphics.matrix import IDENTITY_MATRIX, Matrix
 from core_pdf.impl.spec.types import Rectangle
-from core_records import FrozenFields, PickleFields, RecordType, ReplaceFields, ReprFields, field
 
 if TYPE_CHECKING:
     from core_pdf.impl.spec.s_07_content.interpreter import ContentInterpreter
@@ -24,7 +24,8 @@ if TYPE_CHECKING:
 StreamKey = tuple[str, int, int]
 
 
-class StreamState(FrozenFields, PickleFields, ReprFields, ReplaceFields, metaclass=RecordType):
+@dataclass(frozen=True, slots=True)
+class StreamState:
     graphics_state: GraphicsState
     resources: PdfDict
     text_matrix: Matrix
@@ -52,7 +53,8 @@ class StreamState(FrozenFields, PickleFields, ReprFields, ReplaceFields, metacla
     )
 
 
-class ContentStreamFrame(ReprFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class ContentStreamFrame:
     stream: PdfStream
     resources: PdfDict
     ctm: Matrix

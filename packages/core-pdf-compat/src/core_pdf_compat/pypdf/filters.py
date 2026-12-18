@@ -13,6 +13,7 @@ import os
 import shutil
 import struct
 import zlib
+from dataclasses import dataclass
 from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
@@ -41,7 +42,6 @@ from core_pdf_compat.pypdf.generic import (
     StreamObject,
     is_null_or_none,
 )
-from core_records import GeneratedRecord
 lazy from core_pdf_compat.pypdf.errors import (
     DependencyError,
     DeprecationError,
@@ -408,7 +408,8 @@ class BrotliDecode:
         return bytes(brotli.compress(data))
 
 
-class CCITTParameters(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class CCITTParameters:
     K: int = 0
     columns: int = 1728
     rows: int = 0

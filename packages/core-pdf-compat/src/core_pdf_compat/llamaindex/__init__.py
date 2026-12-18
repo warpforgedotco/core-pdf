@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import io
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
-
-from core_pdf.impl.base.types import GeneratedRecord, field
 
 from .. import pypdf
 
@@ -61,7 +60,8 @@ def _mode(mode: object, default: MetadataMode) -> str:
     return value.removeprefix("metadata_mode.").removeprefix("metadatamode.")
 
 
-class Document(GeneratedRecord, _MetadataMixin):
+@dataclass(frozen=True, slots=True)
+class Document(_MetadataMixin):
     text: str
     metadata: dict[str, Any] = field(default_factory=dict)
     id_: str = ""
@@ -85,7 +85,8 @@ class Document(GeneratedRecord, _MetadataMixin):
         return {"id_": self.doc_id, "text": self.text, "metadata": dict(self.metadata)}
 
 
-class Node(GeneratedRecord, _MetadataMixin):
+@dataclass(frozen=True, slots=True)
+class Node(_MetadataMixin):
     text: str
     node_id: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)

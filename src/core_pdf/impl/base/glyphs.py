@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from copy import replace
+from dataclasses import dataclass, fields
 from enum import StrEnum
 from operator import attrgetter
-from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeAlias
+from typing import TYPE_CHECKING, Any, Self, TypeAlias
 
 from core_pdf.impl.base.caches import BoundedDict
 from core_pdf.impl.base.geometry import bbox_union
-from core_pdf.impl.base.types import RecordType, Rectangle, ReplaceFields, ReprFields
+from core_pdf.impl.base.types import Rectangle
 from core_pdf.impl.spec.s_09_fonts.helpers import is_unicode_scalar
 
 Matrix6 = tuple[float, float, float, float, float, float]
@@ -72,7 +73,8 @@ class GlyphUnicodeSemantics(StrEnum):
     UNSUPPORTED = "unsupported"
 
 
-class GlyphStyle(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class GlyphStyle:
     font_size: float
     rotation_angle: int
     fill: tuple[float, ...] | None
@@ -108,10 +110,10 @@ class GlyphStyle(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
     stroke_overprint: int | None = None
 
 
-STYLE_FIELDS: tuple[str, ...] = GlyphStyle.__fields__
+STYLE_FIELDS: tuple[str, ...] = tuple(field.name for field in fields(GlyphStyle))
 
 
-class GlyphObservation(ReprFields):
+class GlyphObservation:
     __slots__ = (
         "text",
         "ink_bbox",
@@ -188,52 +190,6 @@ class GlyphObservation(ReprFields):
         fill_overprint: int | None
         stroke_overprint: int | None
 
-    __fields__: ClassVar[tuple[str, ...]] = (
-        "text",
-        "ink_bbox",
-        "advance_bbox",
-        "seqno",
-        "code_bytes",
-        "char_code",
-        "cid",
-        "gid",
-        "font_name",
-        "font_size",
-        "baseline",
-        "rotation_angle",
-        "fill",
-        "visible",
-        "confidence",
-        "unicode_source",
-        "alternates",
-        "bitmap",
-        "bitmap_width",
-        "bitmap_height",
-        "bitmap_code",
-        "font_decoder",
-        "effective_font_size",
-        "effective_font_height",
-        "provenance",
-        "glyph_transform",
-        "text_render_mode",
-        "fill_opacity",
-        "stroke_color",
-        "stroke_opacity",
-        "line_width",
-        "blend_mode",
-        "soft_mask_alpha",
-        "paint_glyph",
-        "text_object_id",
-        "line_cap",
-        "line_join",
-        "dash_pattern",
-        "cluster_key",
-        "clip_glyph",
-        "alpha_is_shape",
-        "paint_from_program",
-        "graphics_soft_mask",
-        "style",
-    )
     __match_args__ = (
         "text",
         "ink_bbox",
@@ -279,7 +235,10 @@ class GlyphObservation(ReprFields):
         "paint_from_program",
         "graphics_soft_mask",
     )
-    __repr_fields__ = __match_args__
+
+    def __repr__(self) -> str:
+        values = ", ".join([f"{name}={getattr(self, name)!r}" for name in self.__match_args__])
+        return f"{self.__class__.__qualname__}({values})"
 
     def __init__(
         self,
@@ -527,7 +486,8 @@ for style_field in STYLE_FIELDS:
     setattr(GlyphObservation, style_field, style_field_property(style_field))
 
 
-class GlyphCluster(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False, eq=False):
+@dataclass(eq=False, slots=True)
+class GlyphCluster:
     cluster_id: int
     text: str
     glyphs: tuple[GlyphObservation, ...]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections import OrderedDict
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
@@ -9,7 +10,7 @@ from core_pdf.impl.adobe_fonts.agl.glyph_list import GLYPH_DATA
 from core_pdf.impl.adobe_fonts.agl.mapping import glyph_name_to_unicode
 from core_pdf.impl.base.exceptions import PdfError
 from core_pdf.impl.base.geometry import bbox_union
-from core_pdf.impl.base.types import PdfName, PdfString, RecordType, ReplaceFields, ReprFields
+from core_pdf.impl.base.types import PdfName, PdfString
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.capture.glyphs import ligature_overrides
 from core_pdf.impl.fonts.cmap import resolve_cmap_decoder
@@ -91,7 +92,8 @@ def _mapping_value(mapping: object, name: str) -> object | None:
     return next((value for key, value in mapping.items() if str(key) == name), None)
 
 
-class _FontProjection(ReprFields, ReplaceFields, metaclass=RecordType, frozen=False):
+@dataclass(slots=True)
+class _FontProjection:
     font: dict[Any, Any]
     values: dict[str, Any]
     has_widths: bool

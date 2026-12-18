@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Protocol, Self, TypeAlias
 
 from core_pdf.impl.spec.s_07_filters.errors import FilterParseError
@@ -12,12 +13,12 @@ from core_pdf.impl.spec.s_07_syntax_primitives.coercion import (
     is_pdf_null,
     require_pdf_integer,
 )
-from core_records import GeneratedRecord
 
 DecodeParam: TypeAlias = object
 
 
-class FilterParams(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class FilterParams:
     early_change: int = 1
     predictor: int = 1
     columns: int = 1
@@ -100,12 +101,14 @@ class FilterParams(GeneratedRecord):
         )
 
 
-class FilterStep(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class FilterStep:
     name: str
     params: DecodeParam = None
 
 
-class StreamDecodeSpec(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class StreamDecodeSpec:
     steps: tuple[FilterStep, ...]
 
 

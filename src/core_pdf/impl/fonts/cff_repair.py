@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from math import inf
 from typing import TYPE_CHECKING, Any
 
 lazy import numpy
 
 from core_pdf.impl.base.geometry import points_bbox
-from core_pdf.impl.base.types import GeneratedRecord
 from core_pdf.impl.fonts.helpers import LEGITIMATE_MULTI_CHAR_GLYPHS
 from core_pdf.impl.fonts.raster_kernel import rasterize_contours
 lazy from core_pdf_cythonized import cell_distance_map, glyph_feature_cells
@@ -16,7 +16,8 @@ if TYPE_CHECKING:
     from core_pdf.impl.fonts.program_cff import CFFFont
 
 
-class CFFGlyphFeature(GeneratedRecord):
+@dataclass(frozen=True, slots=True)
+class CFFGlyphFeature:
     cells: tuple[tuple[int, int], ...]
     aspect: float
     contours: int
