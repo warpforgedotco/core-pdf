@@ -55,19 +55,6 @@ cdef enum:
 
 cdef extern from *:
     """
-    /* The offset of a __slots__ member that holds any object, or -1 for any other
-       descriptor: what a plain class's slot is, read so as to fill it directly. */
-    static Py_ssize_t core_pdf_slot_offset(PyObject *descriptor) {
-        PyMemberDef *member;
-        if (Py_TYPE(descriptor) != &PyMemberDescr_Type) {
-            return -1;
-        }
-        member = ((PyMemberDescrObject *) descriptor)->d_member;
-        if (member->type != Py_T_OBJECT_EX || (member->flags & (Py_READONLY | Py_RELATIVE_OFFSET))) {
-            return -1;
-        }
-        return member->offset;
-    }
     /* A new instance of a plain class with two slots, filled as its __init__ would fill
        them: what calling it allocates, without the call or a keyword dict. */
     static PyObject *core_pdf_new_slots2(PyTypeObject *type, Py_ssize_t first_offset,
@@ -84,7 +71,6 @@ cdef extern from *:
         return instance;
     }
     """
-    Py_ssize_t slot_offset "core_pdf_slot_offset"(object descriptor)
     object new_slots2 "core_pdf_new_slots2"(
         PyTypeObject *type, Py_ssize_t first_offset, object first, Py_ssize_t second_offset,
         object second
