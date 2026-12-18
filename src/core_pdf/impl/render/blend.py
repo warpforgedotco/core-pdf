@@ -18,7 +18,7 @@ from core_pdf.impl.spec.s_11_transparency.blend import (
     revised_blending,
 )
 from core_pdf.impl.spec.standards import PdfVersion, SemanticContext
-lazy from core_pdf_cythonized import blend_visible_rgba
+lazy from core_pdf_cythonized._blend_visible import blend_visible_rgba
 
 if TYPE_CHECKING:
     from core_pdf.impl.render.raster_lookahead import Lookahead

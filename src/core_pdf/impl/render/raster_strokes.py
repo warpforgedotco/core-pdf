@@ -28,12 +28,8 @@ from core_pdf.impl.render.paths import (
 from core_pdf.impl.render.raster_fills import EdgeBatch, fill_edges
 from core_pdf.impl.render.raster_support import subpath_columns
 from core_pdf.impl.spec.citations import cites
-lazy from core_pdf_cythonized import (
-    short_subpaths,
-    stroke_coverage,
-    stroke_polylines,
-    stroke_segment_samples,
-)
+lazy from core_pdf_cythonized._stroke import short_subpaths, stroke_coverage, stroke_polylines
+lazy from core_pdf_cythonized._stroke_segment import stroke_segment_samples
 
 if TYPE_CHECKING:
     from core_pdf.impl.render.target import RasterTarget

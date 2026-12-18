@@ -22,7 +22,7 @@ from core_pdf.impl.spec.s_09_fonts.cmap_tounicode import (
     decode_utf16be,
 )
 lazy from core_pdf.impl.spec.s_09_fonts.helpers import is_unicode_scalar
-lazy from core_pdf_cythonized import scan_to_unicode_cmap
+lazy from core_pdf_cythonized._cmap import scan_to_unicode_cmap
 
 RESOURCE_PACKAGE = "core_pdf.impl.adobe_fonts.cmap.data"
 

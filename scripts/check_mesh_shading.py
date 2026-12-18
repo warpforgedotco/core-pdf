@@ -23,7 +23,7 @@ from typing import Any
 import numpy
 
 from core_pdf.impl.spec.s_08_graphics.matrix import invert_affine
-from core_pdf_cythonized import function_values, mesh_values, patch_triangles
+from core_pdf_cythonized._mesh_shading import function_values, mesh_values, patch_triangles
 
 
 def inside(box: tuple[float, ...], x: float, y: float) -> bool:

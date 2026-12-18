@@ -53,7 +53,11 @@ from core_pdf.impl.spec.s_08_graphics.color_rendering import (
 from core_pdf.impl.spec.s_08_graphics.pdf_function import batch_evaluator, with_batch
 from core_pdf.impl.spec.s_11_transparency.images import unblend_matte_components
 from core_pdf.impl.spec.types import PdfName
-lazy from core_pdf_cythonized import code_presence, distinct_uint16_rows, gather_uint8_rows
+lazy from core_pdf_cythonized._distinct_rows import (
+    code_presence,
+    distinct_uint16_rows,
+    gather_uint8_rows,
+)
 
 
 class ImageHeader:

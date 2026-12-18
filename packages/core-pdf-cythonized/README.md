@@ -2,7 +2,9 @@
 
 Compiled kernels for `core-pdf` hot paths.
 
-`core-pdf` depends on this distribution and imports from it directly. There is
+`core-pdf` depends on this distribution and imports from it directly, each kernel from
+the module that defines it (`from core_pdf_cythonized._glyphs import SlotLayout`): the
+package's `__init__.py` is empty, so importing the package loads no kernel. There is
 no pure-Python fallback: when a kernel lands here, the Python it replaced is
 deleted -- with five exceptions, `ObjectScanner`, `ObjectWriter`, `pdfminer_chars`, `scan_to_unicode_cmap` and `type1_glyph_bounds`, described below. That makes `core-pdf` a compiled distribution — it needs a wheel for
 the target platform, or a C compiler at install time.

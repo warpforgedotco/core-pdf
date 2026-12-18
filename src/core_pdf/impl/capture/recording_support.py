@@ -34,7 +34,8 @@ from core_pdf.impl.spec.s_08_graphics.matrix import Matrix
 lazy from core_pdf.impl.graphics.images import decode_soft_mask
 lazy from core_pdf.impl.spec.s_08_graphics import image_spec
 lazy from core_pdf.impl.spec.s_08_graphics.image_spec import ImageSource
-lazy from core_pdf_cythonized import SlotLayout, flatten_path_commands
+lazy from core_pdf_cythonized._glyphs import SlotLayout
+lazy from core_pdf_cythonized._paths import flatten_path_commands
 
 CaptureMarks: TypeAlias = tuple[int, int, int, int, int, int]
 

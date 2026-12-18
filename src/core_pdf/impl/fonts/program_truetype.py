@@ -32,7 +32,7 @@ from core_pdf.impl.fonts.sfnt import (
 )
 from core_pdf.impl.spec.s_09_fonts.descriptor_flags import SYMBOL_CMAP_PREFIXES, mac_os_roman_code
 from core_pdf.impl.spec.s_09_fonts.helpers import is_unicode_scalar, symbol_character_code
-lazy from core_pdf_cythonized import truetype_contours
+lazy from core_pdf_cythonized._truetype import truetype_contours
 
 
 def parse_truetype_program(data: bytes) -> SfntFont:

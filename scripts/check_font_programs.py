@@ -57,7 +57,7 @@ from core_pdf.impl.fonts.sfnt import (
     placeholder_glyph_order,
 )
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
-from core_pdf_cythonized import type1_glyph_bounds, type1_glyph_contours
+from core_pdf_cythonized._type1 import type1_glyph_bounds, type1_glyph_contours
 
 ROOT = Path(__file__).resolve().parent.parent
 CORPORA = ROOT / "tests/upstream"

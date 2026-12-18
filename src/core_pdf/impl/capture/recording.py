@@ -59,7 +59,8 @@ lazy from core_pdf.impl.spec.s_11_transparency.blending_space import (
     blending_space_of,
 )
 lazy from core_pdf.impl.spec.s_11_transparency.soft_masks import SoftMask, colorimetric_luminosity
-lazy from core_pdf_cythonized import NativeOperators, RunAccumulator
+lazy from core_pdf_cythonized._content import NativeOperators
+lazy from core_pdf_cythonized._text_array import RunAccumulator
 
 if TYPE_CHECKING:
     from core_pdf.impl.capture.records import LayoutFormId, StrokeMatrix

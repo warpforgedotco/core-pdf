@@ -26,10 +26,10 @@ from core_pdf.impl.render.raster_support import (
     composite_nonisolated_group,
 )
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
-lazy from core_pdf_cythonized import (
+lazy from core_pdf_cythonized._composite import composite_normal_group
+lazy from core_pdf_cythonized._knockout import (
     composite_elementary_knockout,
     composite_knockout_group,
-    composite_normal_group,
 )
 
 if TYPE_CHECKING:

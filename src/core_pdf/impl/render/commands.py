@@ -22,7 +22,7 @@ from core_pdf.impl.render.model import DEFAULT_MITER_LIMIT, PathPaintKind
 from core_pdf.impl.spec.s_07_content.model import NON_PAINTING_RENDER_MODES
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
 from core_pdf.impl.spec.s_08_graphics.geometry import unit_square_placement
-lazy from core_pdf_cythonized import glyph_outline_edges
+lazy from core_pdf_cythonized._outline import glyph_outline_edges
 
 PAINT_KINDS_BY_MODE = {
     0: PathPaintKind.FILL,

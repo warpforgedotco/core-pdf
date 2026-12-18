@@ -46,15 +46,14 @@ from core_pdf.impl.fonts.glyph_geometry import outline_arrays  # noqa: E402
 from core_pdf.impl.render import raster_shading  # noqa: E402
 from core_pdf.impl.render.raster_support import PixelBox  # noqa: E402
 from core_pdf.impl.render.target import RasterTarget  # noqa: E402
-from core_pdf_cythonized import (  # noqa: E402
+from core_pdf_cythonized._coverage import (  # noqa: E402
     SimpleEdges,
     area_coverage_plane,
     fill_glyph_coverage_at,
-    glyph_outline_edges,
-    outline_simple,
-    supersampled_coverage_plane,
     windings_mix,
 )
+from core_pdf_cythonized._outline import glyph_outline_edges, outline_simple  # noqa: E402
+from core_pdf_cythonized._supersample import supersampled_coverage_plane  # noqa: E402
 from scripts.check_patterns import document, numbers, stream  # noqa: E402
 
 type Point = tuple[float, float]

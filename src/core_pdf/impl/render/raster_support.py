@@ -55,14 +55,13 @@ from core_pdf.impl.spec.s_08_graphics.image_spec import ImageSource
 from core_pdf.impl.spec.s_08_graphics.pdf_function import batch_evaluator
 from core_pdf.impl.spec.s_11_transparency.blend import revised_blending
 from core_pdf.impl.spec.standards import SemanticContext
-lazy from core_pdf_cythonized import (
+lazy from core_pdf_cythonized._composite import composite_elementary_normal, composite_masked_normal
+lazy from core_pdf_cythonized._downsample import box_downsample_blocks
+lazy from core_pdf_cythonized._nonisolated import composite_nonisolated_blend
+lazy from core_pdf_cythonized._sample_blit import (
     alpha_channel,
     bilinear_opaque_pixels,
     bilinear_samples,
-    box_downsample_blocks,
-    composite_elementary_normal,
-    composite_masked_normal,
-    composite_nonisolated_blend,
 )
 
 if TYPE_CHECKING:

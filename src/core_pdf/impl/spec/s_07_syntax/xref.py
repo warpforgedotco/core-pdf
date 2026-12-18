@@ -21,7 +21,7 @@ from core_pdf.impl.spec.s_07_syntax_primitives.numbers import parse_identifier_t
 from core_pdf.impl.spec.s_07_syntax_primitives.tokens import LexicalRules, lexical_rules
 from core_pdf.impl.spec.standards import SemanticContext
 from core_pdf.impl.spec.types import PdfByteBuffer
-lazy from core_pdf_cythonized import xref_table_entries
+lazy from core_pdf_cythonized._xref_entries import xref_table_entries
 
 
 class PdfXRefEntry(NamedTuple):

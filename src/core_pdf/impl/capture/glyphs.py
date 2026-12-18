@@ -23,14 +23,6 @@ from core_pdf.impl.capture.program import CaptureOptions
 from core_pdf.impl.fonts.decoder import DecodedGlyph, FontDecoder
 from core_pdf.impl.fonts.helpers import LEGITIMATE_MULTI_CHAR_GLYPHS
 from core_pdf.impl.fonts.metrics import FontMetricsModel
-lazy from core_pdf_cythonized import (
-    DECODED_GLYPH_FIELDS,
-    OBSERVATION_FIELDS,
-    SlotLayout,
-    capture_horizontal_glyphs,
-    horizontal_glyph_geometry,
-    untrack_tuple,
-)
 lazy from core_pdf_cythonized._chars import (
     direct_run_fits,
     ligature_overrides,
@@ -39,6 +31,14 @@ lazy from core_pdf_cythonized._chars import (
     place_glyphs,
     plumber_char_dicts,
     run_matrices,
+)
+lazy from core_pdf_cythonized._glyphs import (
+    DECODED_GLYPH_FIELDS,
+    OBSERVATION_FIELDS,
+    SlotLayout,
+    capture_horizontal_glyphs,
+    horizontal_glyph_geometry,
+    untrack_tuple,
 )
 
 __all__ = [

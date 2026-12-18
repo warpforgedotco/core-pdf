@@ -21,7 +21,8 @@ from core_pdf.impl.base.exceptions import PdfEmptySourceError, PdfSourceError
 from core_pdf.impl.base.types import PdfByteBuffer, PdfSource
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
-lazy from core_pdf_cythonized import object_headers_match, regions_with_markers
+lazy from core_pdf_cythonized._markers import regions_with_markers
+lazy from core_pdf_cythonized._xref_headers import object_headers_match
 
 XREF_STREAM_MARKERS = (b"#", b"XRef", b"/W", b"/Size")
 
