@@ -29,7 +29,7 @@ from core_pdf.impl.fonts.cmap import CMapProgram, parse_to_unicode_program, to_u
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_09_fonts.cmap_tounicode import ParsedToUnicodeCMap
 from core_pdf.impl.spec.types import PdfReference
-from core_pdf_cythonized import scan_to_unicode_cmap
+from core_pdf_cythonized._cmap import scan_to_unicode_cmap
 
 CORPUS = (
     "tests/upstream/pdfplumber/tests/pdfs/*.pdf",

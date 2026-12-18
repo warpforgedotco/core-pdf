@@ -70,7 +70,7 @@ from core_pdf.impl.spec.s_07_syntax_primitives.tokens import (
     WS_TABLE,
 )
 lazy from core_pdf.impl.jbig2.bitmap import compose_packed_bitmap_data
-lazy from core_pdf_cythonized import decode_arithmetic_generic_template0
+lazy from core_pdf_cythonized._jbig2 import decode_arithmetic_generic_template0
 
 
 def thread_count(env_name: str) -> int:

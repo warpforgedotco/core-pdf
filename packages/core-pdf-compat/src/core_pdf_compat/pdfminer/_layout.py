@@ -7,7 +7,11 @@ from typing import Any
 
 from core_pdf.impl.base.geometry import bbox_union
 from core_pdf.impl.base.spatial import AreaGapQueue
-lazy from core_pdf_cythonized import pdfminer_line_breaks, pdfminer_line_items, pdfminer_text_boxes
+lazy from core_pdf_cythonized._chars import (
+    pdfminer_line_breaks,
+    pdfminer_line_items,
+    pdfminer_text_boxes,
+)
 
 
 @dataclass(slots=True)

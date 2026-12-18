@@ -32,7 +32,7 @@ from core_pdf.impl.spec.s_07_security.standard import (
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
 from core_pdf.impl.spec.s_07_syntax.xref import key_for
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import parse_int
-lazy from core_pdf_cythonized import security_marker_present
+lazy from core_pdf_cythonized._markers import security_marker_present
 
 if TYPE_CHECKING:
     from core_pdf.impl.document.pdf_document import PdfDocument

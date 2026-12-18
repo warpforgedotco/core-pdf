@@ -61,12 +61,10 @@ from core_pdf.impl.spec.s_11_transparency.blending_space import (
     blend_in_space,
 )
 from core_pdf.impl.spec.standards import PdfVersion, SemanticContext
-from core_pdf_cythonized import (
-    blend_coverage_counts,
-    blend_visible_rgba,
-    composite_nonisolated_blend,
-    shading_blend,
-)
+from core_pdf_cythonized._blend_visible import blend_visible_rgba
+from core_pdf_cythonized._coverage_blend import blend_coverage_counts
+from core_pdf_cythonized._nonisolated import composite_nonisolated_blend
+from core_pdf_cythonized._shading import shading_blend
 
 CONTEXTS = {True: SemanticContext(PdfVersion(2, 0)), False: SemanticContext(PdfVersion(1, 7))}
 EDGE_COMPONENTS = (0, 1, 2, 63, 64, 127, 128, 191, 192, 253, 254, 255)

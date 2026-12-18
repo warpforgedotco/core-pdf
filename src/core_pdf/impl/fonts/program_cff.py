@@ -27,7 +27,7 @@ lazy from core_pdf.impl.fonts.cff_repair import (
     feature_from_contours,
 )
 lazy from core_pdf.impl.fonts.raster_kernel import Contours, transform_contours
-lazy from core_pdf_cythonized import type2_glyph_geometry
+lazy from core_pdf_cythonized._type2 import type2_glyph_geometry
 
 MALFORMED_CFF_TABLE = (IndexError, OverflowError, TypeError, ValueError)
 

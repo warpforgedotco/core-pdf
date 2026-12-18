@@ -15,7 +15,7 @@ from core_pdf.impl.spec.s_08_graphics.color_rendering import DEFAULT_COLOR_RENDE
 from core_pdf.impl.spec.s_08_graphics.matrix import Matrix
 lazy from core_pdf.impl.spec.s_08_graphics.image_spec import ImageSource
 lazy from core_pdf.impl.spec.s_08_graphics.pdf_function import PdfFunctionEvaluator
-lazy from core_pdf_cythonized import fill_edge_rows, path_bounds
+lazy from core_pdf_cythonized._paths import fill_edge_rows, path_bounds
 
 if TYPE_CHECKING:
     from core_pdf.impl.capture.program import CapturedProgram

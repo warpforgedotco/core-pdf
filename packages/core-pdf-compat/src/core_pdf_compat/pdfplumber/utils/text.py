@@ -11,7 +11,8 @@ from operator import itemgetter
 from re import Match, Pattern
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
-lazy from core_pdf_cythonized import plumber_dedupe_chars, plumber_words
+lazy from core_pdf_cythonized._chars import plumber_words
+lazy from core_pdf_cythonized._plumber_tables import plumber_dedupe_chars
 
 from .. import merge_bboxes, obj_to_bbox, to_list
 from .clustering import cluster_objects

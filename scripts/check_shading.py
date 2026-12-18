@@ -24,7 +24,7 @@ from typing import Any
 import numpy
 
 from core_pdf.impl.spec.s_08_graphics.matrix import invert_affine
-from core_pdf_cythonized import shading_values
+from core_pdf_cythonized._shading import shading_values
 
 
 def axial_t(c: list[float], px: float, py: float) -> float | None:

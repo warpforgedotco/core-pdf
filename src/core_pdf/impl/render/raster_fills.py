@@ -22,12 +22,10 @@ from core_pdf.impl.render.blend import (
     declared_blend,
 )
 from core_pdf.impl.render.paths import RASTER_CIRCLE_MIN_PIXEL_AREA, circle_path, intersect_box
-lazy from core_pdf_cythonized import (
-    blend_normal_alpha_array_numpy,
-    fill_glyph_coverage_at,
-    fill_rect_coverage,
-    supersampled_coverage_plane,
-)
+lazy from core_pdf_cythonized._blend import blend_normal_alpha_array_numpy
+lazy from core_pdf_cythonized._coverage import fill_glyph_coverage_at
+lazy from core_pdf_cythonized._rect import fill_rect_coverage
+lazy from core_pdf_cythonized._supersample import supersampled_coverage_plane
 
 if TYPE_CHECKING:
     from core_pdf.impl.render.target import RasterTarget

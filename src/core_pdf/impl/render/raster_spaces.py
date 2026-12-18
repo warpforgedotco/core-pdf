@@ -65,7 +65,7 @@ from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
 from core_pdf.impl.spec.s_08_graphics.image_spec import ImageSource
 from core_pdf.impl.spec.s_11_transparency.blending_space import BlendingSpace, group_blending_space
 lazy from core_pdf.impl.graphics.image_samples import d50_xyz_to_srgb_matrix
-lazy from core_pdf_cythonized import luminosity_channel
+lazy from core_pdf_cythonized._luminosity import luminosity_channel
 
 if TYPE_CHECKING:
     from core_pdf.impl.capture.records import CapturedSoftMask

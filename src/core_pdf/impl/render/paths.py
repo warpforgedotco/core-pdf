@@ -11,7 +11,7 @@ from core_pdf.impl.base.arrays import UInt8Array
 from core_pdf.impl.base.geometry import intersect_bbox
 from core_pdf.impl.capture.records import CapturedPath, CapturedSubpath
 from core_pdf.impl.spec.citations import cites
-lazy from core_pdf_cythonized import axis_aligned_polylines
+lazy from core_pdf_cythonized._stroke import axis_aligned_polylines
 
 RASTER_KERNEL_MIN_PIXEL_AREA = 64
 RASTER_CIRCLE_MIN_PIXEL_AREA = 16

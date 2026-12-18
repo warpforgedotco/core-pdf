@@ -40,7 +40,7 @@ from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_content.model import PdfPath
 from core_pdf.impl.spec.s_08_graphics.color import color_space_paints
 from core_pdf.impl.spec.s_08_graphics.matrix import IDENTITY_MATRIX
-lazy from core_pdf_cythonized import flatten_path_commands
+lazy from core_pdf_cythonized._paths import flatten_path_commands
 
 if TYPE_CHECKING:
     from core_pdf.impl.capture.recording import TextState

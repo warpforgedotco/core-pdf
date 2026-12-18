@@ -30,7 +30,7 @@ from core_pdf import PdfDocument
 from core_pdf.impl.base.runs import TextRun
 from core_pdf.impl.layout import reconstruction
 from core_pdf.impl.layout.reconstruction import GlyphLineBuilder, LayoutLineTextAtom
-from core_pdf_cythonized import CharGapRules
+from core_pdf_cythonized._char_gaps import CharGapRules
 
 CORPUS = (
     "tests/upstream/pdfplumber/tests/pdfs/*.pdf",
