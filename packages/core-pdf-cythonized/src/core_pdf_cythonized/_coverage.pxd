@@ -12,3 +12,7 @@ cdef enum:
     DENSE_CELLS = 262144
     # Rows the row engine counts edges into on the stack.
     TALLY_STACK = 128
+    # The boxes a knockout group's members painted that fill_glyph_run keeps on the stack,
+    # four values each; a group keeping more is painted a glyph at a time.
+    RUN_BOXES = 128
+    RUN_BOX_VALUES = RUN_BOXES * 4

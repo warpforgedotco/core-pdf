@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import fields
 from math import isfinite
 from typing import Any, Self
@@ -17,6 +18,7 @@ from core_pdf.impl.render.model import (
     ControlItem,
     DisplayItem,
     DisplayListItem,
+    GlyphRunItem,
     GroupBeginItem,
     ImagePaintItem,
     PathPaintItem,
@@ -122,6 +124,10 @@ class PlainFillScan:
     def add_box(self, bx0: float, by0: float, bx1: float, by1: float) -> None:
         """Take in the next member, a plain fill of this finite box."""
         self.end += 1
+        self.widen(bx0, by0, bx1, by1)
+
+    def widen(self, bx0: float, by0: float, bx1: float, by1: float) -> None:
+        """Take in this finite box, of a member already read: a glyph run's next glyph."""
         if not self.found:
             self.found = True
             self.x0, self.y0, self.x1, self.y1 = bx0, by0, bx1, by1
@@ -146,6 +152,12 @@ def plain_fill_members_box(
     for index in range(scan.end, len(items)):
         item = items[index]
         if type(item) is DisplayListItem and item.kind == "text":
+            scan.end += 1
+            continue
+        if type(item) is GlyphRunItem:
+            # Each of its glyphs is a plain fill of a finite box.
+            for bx0, by0, bx1, by1 in item.bboxes:
+                scan.widen(bx0, by0, bx1, by1)
             scan.end += 1
             continue
         if not is_plain_fill(item):
@@ -186,6 +198,10 @@ class DisplayList:
         "group_member_boxes",
         "glyph_paint_fields",
         "open_group_scans",
+        "run_extend",
+        "open_run_key",
+        "open_run_index",
+        "run_tail",
     )
 
     width: float
@@ -216,6 +232,13 @@ class DisplayList:
         self.glyph_paint_fields: dict[int, tuple[GlyphStyle, tuple[Any, ...]]] = {}
         # One for each open group: how far its members are known to be plain fills.
         self.open_group_scans: list[PlainFillScan] = []
+        # The glyph run the next glyph of open_run_key's style joins, at open_run_index in
+        # items, while only text items follow it there: while run_tail is len(items);
+        # run_extend adds a glyph's seqno, box, path and edge array to it.
+        self.run_extend: Callable[[tuple[Any, ...]], None] = [].extend
+        self.open_run_key: object = None
+        self.open_run_index = -1
+        self.run_tail = -1
 
     def __repr__(self) -> str:
         return (
@@ -399,6 +422,8 @@ class DisplayList:
             if scans and scans[-1].end == len(items):
                 # plain_fill_members_box passes over text.
                 scans[-1].end += 1
+            if self.run_tail == len(items):
+                self.run_tail += 1
         items.append(display_item(kind, seqno, data))
 
     def append_text_group(self, seqno: int, *, knockout: bool) -> None:
@@ -426,6 +451,9 @@ class DisplayList:
         scans = self.open_group_scans
         if scans and scans[-1].end == len(items):
             scans[-1].end += 1
+        if self.run_tail == len(items):
+            # A glyph run stays open past text, which paints nothing.
+            self.run_tail += 1
         items.append(DisplayListItem("text", seqno, data))
 
     def append_plain_fill(
@@ -440,6 +468,25 @@ class DisplayList:
             if scan.end == len(items):
                 scan.add_box(bx0, by0, bx1, by1)
         items.append(item)
+
+    def begin_glyph_run(
+        self, key: object, item: PathPaintItem, bx0: float, by0: float, bx1: float, by1: float
+    ) -> None:
+        """Append a glyph run of item, a plain fill (is_plain_fill) of the finite box bx0,
+        by0, bx1, by1, as append_plain_fill appends the item; ProgramLowering.lower_glyphs
+        adds the glyphs of key's style that follow to it while it is open."""
+        items = self.items
+        scans = self.open_group_scans
+        if scans:
+            scan = scans[-1]
+            if scan.end == len(items):
+                scan.add_box(bx0, by0, bx1, by1)
+        run = GlyphRunItem(item)
+        self.run_extend = run.glyphs.extend
+        self.open_run_key = key
+        self.open_run_index = len(items)
+        items.append(run)
+        self.run_tail = len(items)
 
     def append_captured_drawing(self, drawing: CapturedDrawing) -> None:
         if not drawing.paints:

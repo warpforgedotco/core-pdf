@@ -188,6 +188,7 @@ class RasterTarget:
     glyph_fill_rgba = coverage.glyph_fill_rgba
     knockout_glyph_fill = coverage.knockout_glyph_fill
     paint_glyph_fill = coverage.paint_glyph_fill
+    paint_glyph_run = coverage.paint_glyph_run
     knockout_group_region = coverage.knockout_group_region
     record_knockout_paint = coverage.record_knockout_paint
 
