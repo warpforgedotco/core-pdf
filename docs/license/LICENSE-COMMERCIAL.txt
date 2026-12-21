@@ -5,7 +5,7 @@ These terms are public standard terms. They become effective for a licensee only
 
 1. Parties
 
-"Licensor" means Kevin Turcios.
+"Licensor" means Warp Forge Inc.
 
 "Licensee" means the person or entity identified in the applicable signed order form.
 
@@ -83,4 +83,4 @@ These terms do not grant rights to Licensor trademarks, service marks, trade nam
 
 The governing law and venue are stated in the order form.
 
-License contact: turcioskevinr@gmail.com
+License contact: licensing@warpforge.co

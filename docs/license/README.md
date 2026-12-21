@@ -24,7 +24,7 @@ Organizations that want to use core-pdf in proprietary products, private service
 
 Organizations can request a signed waiver after making a qualifying donation directly to the Python Software Foundation.
 
-The waiver is granted only by Kevin Turcios, not by the Python Software Foundation, and is not effective until a waiver certificate is signed.
+The waiver is granted only by Warp Forge Inc, not by the Python Software Foundation, and is not effective until a waiver certificate is signed.
 
 - Terms: [LICENSE-PHILANTHROPY-WAIVER.txt](LICENSE-PHILANTHROPY-WAIVER.txt)
 - Certificate: [PHILANTHROPY-WAIVER-CERTIFICATE.template.md](PHILANTHROPY-WAIVER-CERTIFICATE.template.md)
@@ -33,4 +33,4 @@ The waiver is granted only by Kevin Turcios, not by the Python Software Foundati
 
 Project notice and attribution details are in [NOTICE](NOTICE).
 
-Contact: turcioskevinr@gmail.com
+Contact: licensing@warpforge.co
