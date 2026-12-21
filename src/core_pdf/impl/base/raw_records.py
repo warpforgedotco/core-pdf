@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from core_pdf.impl.base.types import PdfName, PdfString, Rectangle
 from core_pdf.impl.base.values import decode_pdf_text_string
@@ -26,79 +26,37 @@ class RawNamedDestination:
     raw: PdfObject | str
 
 
+@dataclass(eq=False, slots=True)
 class RawAnnotation:
-    __slots__ = ("subtype", "rect", "contents", "dest", "action", "dict")
-
-    def __init__(
-        self,
-        subtype: str | None,
-        rect: Rectangle | None,
-        contents: str,
-        dict_: PdfDict,
-        dest: PdfObject | None = None,
-        action: PdfDict | None = None,
-    ) -> None:
-        self.subtype = subtype
-        self.rect = rect
-        self.contents = contents
-        self.dest = dest
-        self.action = action
-        self.dict = dict_
+    subtype: str | None
+    rect: Rectangle | None
+    contents: str
+    dict: PdfDict
+    dest: PdfObject | None = None
+    action: PdfDict | None = None
 
 
+@dataclass(eq=False, slots=True)
 class RawLink:
-    __slots__ = ("bbox", "url", "link_type", "page_number", "dict")
-
-    def __init__(
-        self,
-        bbox: Rectangle,
-        page_number: int,
-        url: str | None = None,
-        link_type: str | None = None,
-        dict_: PdfDict | None = None,
-    ) -> None:
-        self.bbox = bbox
-        self.url = url
-        self.link_type = link_type
-        self.page_number = page_number
-        self.dict = dict_
+    bbox: Rectangle
+    page_number: int
+    url: str | None = None
+    link_type: str | None = None
+    dict: PdfDict | None = None
 
 
+@dataclass(eq=False, slots=True)
 class RawFormField:
-    __slots__ = (
-        "name",
-        "type",
-        "value",
-        "value_text",
-        "rect",
-        "dict",
-        "kids",
-        "widget",
-        "quadding",
-    )
-
-    def __init__(
-        self,
-        name: str,
-        type: str,
-        value: object,
-        value_text: str,
-        rect: Rectangle | None,
-        dict_: PdfDict,
-        kids: PdfArray | None = None,
-        widget: PdfDict | None = None,
-        quadding: object = None,
-    ) -> None:
-        self.name = name
-        self.type = type
-        self.value = value
-        self.value_text = value_text
-        self.rect = rect
-        self.dict = dict_
-        self.kids = kids if kids is not None else []
-        self.widget = widget
-        # Q, the field's or the nearest ancestor's down the Kids, as stored; None if none.
-        self.quadding = quadding
+    name: str
+    type: str
+    value: object
+    value_text: str
+    rect: Rectangle | None
+    dict: PdfDict
+    kids: PdfArray = field(default_factory=list)
+    widget: PdfDict | None = None
+    # Q, the field's or the nearest ancestor's down the Kids, as stored; None if none.
+    quadding: object = None
 
     @property
     def flags(self) -> int:

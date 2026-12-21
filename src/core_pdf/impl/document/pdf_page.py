@@ -184,7 +184,7 @@ class PdfPage:
                     subtype=subtype,
                     rect=rect,
                     contents=contents,
-                    dict_=annot,
+                    dict=annot,
                     dest=dest,
                     action=action,
                 )
@@ -219,7 +219,7 @@ class PdfPage:
                     url=url,
                     link_type=link_type,
                     page_number=self.page_number,
-                    dict_=annot,
+                    dict=annot,
                 )
             )
 
