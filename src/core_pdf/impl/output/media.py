@@ -14,25 +14,25 @@ class DrawingRecord:
     kind: str
     seqno: int
     fill: tuple[float, ...] | None
-    fill_pattern: Mapping[object, object] | None
-    fill_opacity: float | None
-    stroke_color: tuple[float, ...] | None
-    stroke_pattern: Mapping[object, object] | None
-    stroke_opacity: float | None
-    line_width: float
-    line_cap: int
-    line_join: int
-    dash_pattern: tuple[list[float], float] | None
-    fill_rule: str
-    blend_mode: str | None
-    soft_mask_alpha: float | None
-    raw_data: bytes | memoryview | None
-    dictionary: Mapping[object, object] | None
-    image_source: object | None
-    image_clip: Rectangle | None
-    path: object | None
-    items: tuple[object, ...]
-    rect: Rectangle | None
+    fill_pattern: Mapping[object, object] | None = None
+    fill_opacity: float | None = None
+    stroke_color: tuple[float, ...] | None = None
+    stroke_pattern: Mapping[object, object] | None = None
+    stroke_opacity: float | None = None
+    line_width: float = 1.0
+    line_cap: int = 0
+    line_join: int = 0
+    dash_pattern: tuple[list[float], float] | None = None
+    fill_rule: str = "nonzero"
+    blend_mode: str | None = None
+    soft_mask_alpha: float | None = None
+    raw_data: bytes | memoryview | None = None
+    dictionary: Mapping[object, object] | None = None
+    image_source: object | None = None
+    image_clip: Rectangle | None = None
+    path: object | None = None
+    items: tuple[object, ...] = ()
+    rect: Rectangle | None = None
 
     @classmethod
     def from_captured(cls, source: object, **overrides: object) -> Self:
