@@ -45,21 +45,6 @@ class PageScoped[RecordT]:
     page_label: str | None
     record: RecordT
 
-    def __eq__(self, other: object) -> bool:
-        if self is other:
-            return True
-        if other.__class__ is not self.__class__ or not isinstance(other, PageScoped):
-            return NotImplemented
-        return (
-            self.page_index == other.page_index
-            and self.page_number == other.page_number
-            and self.page_label == other.page_label
-            and self.record == other.record
-        )
-
-    def __hash__(self) -> int:
-        return hash((self.page_index, self.page_number, self.page_label, self.record))
-
 
 __all__ = (
     "BinaryReader",
