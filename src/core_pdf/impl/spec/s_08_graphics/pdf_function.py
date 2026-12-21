@@ -427,6 +427,32 @@ def compile_sampled_function(function: PdfStream) -> PdfFunctionEvaluator:
     return with_batch(evaluate, batch_sampled)
 
 
+def compile_function_array(parts: tuple[PdfFunctionEvaluator, ...]) -> PdfFunctionEvaluator:
+    """One function giving the outputs of each of parts in turn, or its inputs when they
+    give none."""
+
+    def evaluate_array(*inputs: float) -> tuple[float, ...]:
+        outputs: list[float] = []
+        for part in parts:
+            outputs.extend(part(*inputs))
+        return tuple(outputs) if outputs else tuple(inputs)
+
+    part_batches = [
+        batch for batch in (batch_evaluator(part) for part in parts) if batch is not None
+    ]
+    if len(part_batches) != len(parts):
+        return evaluate_array
+
+    def batch_array(inputs: Any) -> Any:
+        found = [batch(inputs) for batch in part_batches]
+        outputs = numpy.concatenate(found, axis=1)
+        if not outputs.shape[1]:
+            raise ValueError("PDF function array has no outputs")
+        return outputs
+
+    return with_batch(evaluate_array, batch_array)
+
+
 def require_function_type(dictionary: dict[Any, Any]) -> int:
     return require_pdf_integer(dictionary.get("FunctionType"), "invalid PDF function type")
 
@@ -437,28 +463,7 @@ def compile_pdf_function(
     compile_child = compile_nested or compile_pdf_function
     if isinstance(function, (list, tuple)):
         if function and all(isinstance(part, (dict, PdfStream)) for part in function):
-            parts = tuple(compile_child(part) for part in function)
-
-            def evaluate_array(*inputs: float) -> tuple[float, ...]:
-                outputs: list[float] = []
-                for part in parts:
-                    outputs.extend(part(*inputs))
-                return tuple(outputs) if outputs else tuple(inputs)
-
-            part_batches = [
-                batch for batch in (batch_evaluator(part) for part in parts) if batch is not None
-            ]
-            if len(part_batches) != len(parts):
-                return evaluate_array
-
-            def batch_array(inputs: Any) -> Any:
-                found = [batch(inputs) for batch in part_batches]
-                outputs = numpy.concatenate(found, axis=1)
-                if not outputs.shape[1]:
-                    raise ValueError("PDF function array has no outputs")
-                return outputs
-
-            return with_batch(evaluate_array, batch_array)
+            return compile_function_array(tuple(compile_child(part) for part in function))
         raise ValueError("invalid PDF function array")
 
     if isinstance(function, PdfStream):
@@ -610,6 +615,7 @@ __all__ = (
     "BatchEvaluator",
     "PdfFunctionEvaluator",
     "batch_evaluator",
+    "compile_function_array",
     "compile_pdf_function",
     "with_pdf_function_range",
 )
