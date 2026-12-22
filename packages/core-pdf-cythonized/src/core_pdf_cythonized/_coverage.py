@@ -113,32 +113,6 @@ def _zeroed_cells(
     return acc
 
 
-def signed_area_coverage(edges, width: cython.int, height: cython.int):
-    """The coverage of device edges over a width x height window, as fill_glyph_coverage
-    measures it."""
-    if height <= 0 or width <= 0 or edges.size == 0:
-        return numpy.zeros((max(height, 0), max(width, 0)), numpy.float64)
-    view: cython.double[:, ::1] = numpy.ascontiguousarray(edges, dtype=numpy.float64)
-    if view.shape[1] != 4:
-        raise ValueError("edges must have four columns")
-    return _engine_plane(cython.address(view[0, 0]), view.shape[0], width, height, 0)[0]
-
-
-def glyph_coverage_plane(
-    edges,
-    crop_x0: cython.double,
-    crop_y1: cython.double,
-    scale: cython.double,
-    ix0: cython.double,
-    iy0: cython.double,
-    width: cython.int,
-    height: cython.int,
-):
-    """area_coverage_plane's plane alone."""
-    found = area_coverage_plane(edges, crop_x0, crop_y1, scale, ix0, iy0, width, height)
-    return None if found is None else found[0]
-
-
 @cython.cfunc
 @cython.exceptval(check=False)
 def _sloped_edge_count(rows: object) -> cython.Py_ssize_t:
