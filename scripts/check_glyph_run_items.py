@@ -28,10 +28,11 @@ painted in, which is what the group composites.
 
 So that a page cannot pass by never forming a run or never reaching the route it is for,
 each says whether its list has runs and names the routes it must take, counted as it is
-painted: "run", glyphs fill_glyph_run painted, and "given back", glyphs it left to
-paint_item; and, in the reference, "plain" and "knockout", glyphs filled by
-fill_glyph_coverage_at and by fill_glyph_knockout_at, "other", glyphs filled by neither,
-and "whole page", a knockout group's boxes emptied to the whole page.
+painted: "run", glyphs fill_glyph_run painted, "process pass", those it painted in a pass
+of a DeviceCMYK group, and "given back", glyphs it left to paint_item; and, in the
+reference, "plain" and "knockout", glyphs filled by fill_glyph_coverage_at and by
+fill_glyph_knockout_at, "other", glyphs filled by neither, and "whole page", a knockout
+group's boxes emptied to the whole page.
 
 uv run --all-packages python scripts/check_glyph_run_items.py
 """
@@ -48,7 +49,13 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core_pdf import PdfDocument  # noqa: E402
 from core_pdf.impl.render import raster_coverage  # noqa: E402
-from core_pdf.impl.render.model import GlyphRunItem, PathPaintItem, RenderOptions, flat_items  # noqa: E402
+from core_pdf.impl.render.model import (  # noqa: E402
+    GlyphRunItem,
+    PathPaintItem,
+    RenderOptions,
+    SpaceMode,
+    flat_items,
+)
 from core_pdf.impl.render.target import RasterTarget  # noqa: E402
 from scripts.check_strokes import SIZE, document, stream  # noqa: E402
 
@@ -230,10 +237,12 @@ def cases() -> list[Case]:
             resources=b"/ExtGState << /B << /BM /Multiply >> >>",
             runs=False,
         ),
+        # A page that overprints is painted in DeviceCMYK, in passes; text that does not
+        # overprint is painted by fill_glyph_run in each.
         Case(
-            "DeviceCMYK, overprint simulated",
-            plate + b"0 0.6 0.9 0.1 k " + text(),
-            every,
+            "DeviceCMYK on a page that overprints, overprint simulated",
+            b"q /O gs " + plate + b"Q 0 0.6 0.9 0.1 k " + text(),
+            every | {"process pass"},
             resources=spot,
             overprint="simulate",
         ),
@@ -279,7 +288,17 @@ def counted(counts: Counter[str], ended: list[str], reference: bool) -> Generato
     names = ("fill_glyph_run", "fill_glyph_coverage_at", "fill_glyph_knockout_at")
     kernels = {name: getattr(module, name) for name in names}
     paint_item = RasterTarget.paint_item
+    paint_glyph_run = RasterTarget.paint_glyph_run
     pop_group = RasterTarget.pop_group
+    # Whether the run being painted is painted in a pass of a DeviceCMYK group.
+    in_pass = [False]
+
+    def counted_run(self: RasterTarget, run: GlyphRunItem) -> None:
+        in_pass[0] = self.space_mode is not SpaceMode.RGB and self.space_mode is not SpaceMode.GRAY
+        try:
+            paint_glyph_run(self, run)
+        finally:
+            in_pass[0] = False
 
     def pop(self: RasterTarget) -> Any:
         group = pop_group(self)
@@ -289,6 +308,8 @@ def counted(counts: Counter[str], ended: list[str], reference: bool) -> Generato
     def run(glyphs: list[Any], start: int, *rest: Any) -> Any:
         stop, window = kernels["fill_glyph_run"](glyphs, start, *rest)
         counts["run"] += (~stop if stop < 0 else stop) - start
+        if in_pass[0]:
+            counts["process pass"] += (~stop if stop < 0 else stop) - start
         if 0 <= stop < len(glyphs) >> 2:
             counts["given back"] += 1
         return stop, window
@@ -311,6 +332,7 @@ def counted(counts: Counter[str], ended: list[str], reference: bool) -> Generato
             counts["whole page"] += 1
 
     module.fill_glyph_run = run
+    RasterTarget.paint_glyph_run = counted_run  # type: ignore[method-assign]
     RasterTarget.pop_group = pop  # type: ignore[method-assign]
     if reference:
         module.fill_glyph_coverage_at = plain
@@ -322,6 +344,7 @@ def counted(counts: Counter[str], ended: list[str], reference: bool) -> Generato
         for name, kernel in kernels.items():
             setattr(module, name, kernel)
         RasterTarget.paint_item = paint_item  # type: ignore[method-assign]
+        RasterTarget.paint_glyph_run = paint_glyph_run  # type: ignore[method-assign]
         RasterTarget.pop_group = pop_group  # type: ignore[method-assign]
 
 
