@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import replace
-from dataclasses import KW_ONLY, dataclass, field
+from dataclasses import KW_ONLY, dataclass, field, fields
 from enum import IntEnum
 from functools import cache
 from operator import attrgetter
@@ -96,9 +96,16 @@ class DisplayListItem:
     def translated(
         self, tx: float, ty: float, parent_blend_mode: str | None = None
     ) -> DisplayListItem:
-        return DisplayListItem(
-            self.kind, self.seqno, translated_data(self.kind, self.data, tx, ty, parent_blend_mode)
-        )
+        data = dict(self.data)
+        if (mask := data.get("graphics_soft_mask")) is not None:
+            data["graphics_soft_mask"] = translated_soft_mask(mask, tx, ty)
+        for key in ("bbox", "rect"):
+            if key in data:
+                data[key] = translate_rect(data[key], tx, ty)
+        if "path" in data:
+            data["path"] = translated_path(data["path"], tx, ty)
+        data["blend_mode"] = data.get("blend_mode") or parent_blend_mode
+        return DisplayListItem(self.kind, self.seqno, data)
 
     def to_data(self) -> dict[str, Any]:
         return dict(self.data)
@@ -393,84 +400,23 @@ def translated_pattern(pattern: PatternPaint | None, tx: float, ty: float) -> Pa
     )
 
 
-def translated_data(
-    kind: str, source: dict[str, Any], tx: float, ty: float, parent_blend_mode: str | None
-) -> dict[str, Any]:
-    data: dict[str, Any] = dict(source)
-    if (mask := data.get("graphics_soft_mask")) is not None:
-        data["graphics_soft_mask"] = translated_soft_mask(mask, tx, ty)
-    for key in ("bbox", "rect"):
-        if key in data:
-            data[key] = translate_rect(data[key], tx, ty)
-    path = data.get("path")
-    if isinstance(path, CapturedPath):
-        data["path"] = path.translated(tx, ty)
-    matrix = data.get("matrix") if kind == "shading" else None
-    if matrix is not None:
-        # A shading with its own space moves by moving that space onto the page.
-        a, b, c, d, e, f = matrix
-        data["matrix"] = (a, b, c, d, e + tx, f + ty)
-    elif kind == "shading" and isinstance(data.get("dictionary"), dict):
-        if data["dictionary"].get("ShadingType") not in {2, 3}:
-            # Other shadings move by giving them a space: the translation.
-            data["matrix"] = (1.0, 0.0, 0.0, 1.0, tx, ty)
-            data["blend_mode"] = data.get("blend_mode") or parent_blend_mode
-            return data
-        dictionary = dict(data["dictionary"])
-        coords = dictionary.get("Coords")
-        if isinstance(coords, (list, tuple)):
-            coords = list(coords)
-            indexes = (0, 2) if dictionary.get("ShadingType") == 2 else (0, 3)
-            for index in indexes:
-                if len(coords) > index + 1:
-                    coords[index] += tx
-                    coords[index + 1] += ty
-            dictionary["Coords"] = coords
-        if "BBox" in dictionary:
-            dictionary["BBox"] = translate_rect(dictionary["BBox"], tx, ty)
-        data["dictionary"] = dictionary
-    data["blend_mode"] = data.get("blend_mode") or parent_blend_mode
-    return data
+def translated_path(path: Any, tx: float, ty: float) -> Any:
+    return path.translated(tx, ty) if isinstance(path, CapturedPath) else path
 
 
-class PayloadItem:
-    """A display item parsed from a payload dict by ``from_data``: equal by kind, seqno and
-    payload, translated by translating the payload and parsing it again.
-    """
-
-    __slots__ = ()
-
-    kind: str
-    seqno: int
-    payload: dict[str, Any]
-
-    @classmethod
-    def from_data(cls, seqno: int, data: dict[str, Any]) -> Self:
-        raise NotImplementedError
-
-    def __eq__(self, other: object) -> bool:
-        if self is other:
-            return True
-        if other.__class__ is not self.__class__:
-            return NotImplemented
-        return (
-            self.kind == other.kind and self.seqno == other.seqno and self.payload == other.payload
-        )
-
-    __hash__ = None  # type: ignore[assignment]
-
-    def translated(self, tx: float, ty: float, parent_blend_mode: str | None = None) -> Self:
-        return self.from_data(
-            self.seqno, translated_data(self.kind, self.payload, tx, ty, parent_blend_mode)
-        )
-
-    def to_data(self) -> dict[str, Any]:
-        return dict(self.payload)
+def item_fields(item: Any) -> dict[str, Any]:
+    """The to_data of an item that is its fields: all of them but its kind and seqno."""
+    return {
+        spec.name: getattr(item, spec.name)
+        for spec in fields(item)
+        if spec.name not in {"kind", "seqno"}
+    }
 
 
 @final
-@dataclass(eq=False)
-class GlyphBitmapItem(PaintItemBase, PayloadItem):
+@dataclass(slots=True)
+class GlyphBitmapItem(PaintItemBase):
+    kind = "glyph"
     seqno: int
     bbox: Any
     fill: Any
@@ -479,9 +425,6 @@ class GlyphBitmapItem(PaintItemBase, PayloadItem):
     soft_mask_alpha: float | None
     alpha_is_shape: bool
     graphics_soft_mask: CapturedSoftMask | None
-    __slots__ = ("visible", "bitmap", "bitmap_width", "bitmap_height", "fill_overprint", "payload")
-
-    kind = "glyph"
     visible: object
     bitmap: Any
     bitmap_width: Any
@@ -489,7 +432,6 @@ class GlyphBitmapItem(PaintItemBase, PayloadItem):
     # The process components the glyph marks while overprinting (graphics.overprint), or
     # None for all four.
     fill_overprint: int | None
-    payload: dict[str, Any]
 
     __match_args__ = ("seqno", "bbox", "bitmap")
 
@@ -509,13 +451,24 @@ class GlyphBitmapItem(PaintItemBase, PayloadItem):
             data.get("bitmap_width"),
             data.get("bitmap_height"),
             data.get("fill_overprint"),
-            data,
         )
+
+    def translated(self, tx: float, ty: float, parent_blend_mode: str | None = None) -> Self:
+        return replace(
+            self,
+            bbox=translate_rect(self.bbox, tx, ty),
+            blend_mode=self.blend_mode or parent_blend_mode,
+            graphics_soft_mask=translated_soft_mask(self.graphics_soft_mask, tx, ty),
+        )
+
+    def to_data(self) -> dict[str, Any]:
+        return item_fields(self)
 
 
 @final
-@dataclass(eq=False)
-class ShadingItem(PaintItemBase, PayloadItem):
+@dataclass(slots=True)
+class ShadingItem(PaintItemBase):
+    kind = "shading"
     seqno: int
     bbox: Any
     fill: Any
@@ -524,17 +477,6 @@ class ShadingItem(PaintItemBase, PayloadItem):
     soft_mask_alpha: float | None
     alpha_is_shape: bool
     graphics_soft_mask: CapturedSoftMask | None
-    __slots__ = (
-        "rect",
-        "dictionary",
-        "color_rendering",
-        "matrix",
-        "background",
-        "fill_overprint",
-        "payload",
-    )
-
-    kind = "shading"
     rect: Any
     dictionary: Any
     color_rendering: ColorRendering
@@ -545,7 +487,6 @@ class ShadingItem(PaintItemBase, PayloadItem):
     # The process components the fill or stroke it paints marks while overprinting
     # (graphics.overprint), or None for all four.
     fill_overprint: int | None
-    payload: dict[str, Any]
 
     __match_args__ = ("seqno", "bbox", "dictionary")
 
@@ -566,69 +507,102 @@ class ShadingItem(PaintItemBase, PayloadItem):
             data.get("matrix"),
             data.get("background") is True,
             data.get("fill_overprint"),
-            data,
         )
 
     def page_box(self, scale: float = 1.0) -> tuple[float, float, float, float] | None:  # noqa: ARG002
         return rect_tuple(self.bbox or self.rect)
 
+    def translated(self, tx: float, ty: float, parent_blend_mode: str | None = None) -> Self:
+        matrix = self.matrix
+        dictionary = self.dictionary
+        if matrix is not None:
+            # A shading with its own space moves by moving that space onto the page.
+            a, b, c, d, e, f = matrix
+            matrix = (a, b, c, d, e + tx, f + ty)
+        elif isinstance(dictionary, dict):
+            if dictionary.get("ShadingType") not in {2, 3}:
+                # Other shadings move by giving them a space: the translation.
+                matrix = (1.0, 0.0, 0.0, 1.0, tx, ty)
+            else:
+                dictionary = dict(dictionary)
+                coords = dictionary.get("Coords")
+                if isinstance(coords, (list, tuple)):
+                    coords = list(coords)
+                    indexes = (0, 2) if dictionary.get("ShadingType") == 2 else (0, 3)
+                    for index in indexes:
+                        if len(coords) > index + 1:
+                            coords[index] += tx
+                            coords[index + 1] += ty
+                    dictionary["Coords"] = coords
+                if "BBox" in dictionary:
+                    dictionary["BBox"] = translate_rect(dictionary["BBox"], tx, ty)
+        return replace(
+            self,
+            bbox=translate_rect(self.bbox, tx, ty),
+            rect=translate_rect(self.rect, tx, ty),
+            blend_mode=self.blend_mode or parent_blend_mode,
+            graphics_soft_mask=translated_soft_mask(self.graphics_soft_mask, tx, ty),
+            dictionary=dictionary,
+            matrix=matrix,
+        )
 
-class ControlItemBase(PayloadItem):
+    def to_data(self) -> dict[str, Any]:
+        return item_fields(self)
+
+
+class ControlItemBase:
     __slots__ = ()
 
     def page_box(self, scale: float = 1.0) -> tuple[float, float, float, float] | None:  # noqa: ARG002
         return None
 
+    def to_data(self) -> dict[str, Any]:
+        return item_fields(self)
+
 
 @final
-@dataclass(eq=False, slots=True)
+@dataclass(slots=True)
 class ControlItem(ControlItemBase):
     kind: str
     seqno: int
-    payload: dict[str, Any]
 
-    def translated(self, tx: float, ty: float, parent_blend_mode: str | None = None) -> Self:
-        # A control kind has no parser, so display_item would build this class again.
-        return type(self)(
-            self.kind,
-            self.seqno,
-            translated_data(self.kind, self.payload, tx, ty, parent_blend_mode),
-        )
+    def translated(self, tx: float, ty: float, parent_blend_mode: str | None = None) -> Self:  # noqa: ARG002
+        return replace(self)
 
 
 @final
-@dataclass(eq=False, slots=True)
+@dataclass(slots=True)
 class ClipItem(ControlItemBase):
     kind = "clip"
     seqno: int
     path: Any
     fill_rule: Any
-    payload: dict[str, Any]
-
-    __match_args__ = ("seqno", "path", "fill_rule")
 
     @classmethod
     def from_data(cls, seqno: int, data: dict[str, Any]) -> Self:
-        return cls(seqno, data.get("path"), data.get("fill_rule"), data)
+        return cls(seqno, data.get("path"), data.get("fill_rule"))
+
+    def translated(self, tx: float, ty: float, parent_blend_mode: str | None = None) -> Self:  # noqa: ARG002
+        return replace(self, path=translated_path(self.path, tx, ty))
 
 
 @final
-@dataclass(eq=False, slots=True)
+@dataclass(slots=True)
 class ScopeBeginItem(ControlItemBase):
     kind = "scope-begin"
     seqno: int
     path: Any
-    payload: dict[str, Any]
-
-    __match_args__ = ("seqno", "path")
 
     @classmethod
     def from_data(cls, seqno: int, data: dict[str, Any]) -> Self:
-        return cls(seqno, data.get("path"), data)
+        return cls(seqno, data.get("path"))
+
+    def translated(self, tx: float, ty: float, parent_blend_mode: str | None = None) -> Self:  # noqa: ARG002
+        return replace(self, path=translated_path(self.path, tx, ty))
 
 
 @final
-@dataclass(eq=False, slots=True)
+@dataclass(slots=True)
 class GroupBeginItem(ControlItemBase):
     kind = "group-begin"
     seqno: int
@@ -644,7 +618,6 @@ class GroupBeginItem(ControlItemBase):
     # for a group that blends in its parent's; and an ICCBased CMYK space's profile.
     blending_space: BlendingSpace | None
     blending_profile: bytes | None
-    payload: dict[str, Any]
 
     __match_args__ = ("seqno", "isolated", "knockout")
 
@@ -663,7 +636,13 @@ class GroupBeginItem(ControlItemBase):
             data.get("graphics_soft_mask"),
             blending_space_of(space),
             blending_profile(space),
-            data,
+        )
+
+    def translated(self, tx: float, ty: float, parent_blend_mode: str | None = None) -> Self:
+        return replace(
+            self,
+            blend_mode=self.blend_mode or parent_blend_mode,
+            graphics_soft_mask=translated_soft_mask(self.graphics_soft_mask, tx, ty),
         )
 
     def opacity(self) -> Any:
@@ -696,13 +675,14 @@ DISPLAY_ITEM_PARSERS: dict[str, Callable[[int, dict[str, Any]], DisplayItem]] = 
 
 
 def display_item(kind: str, seqno: int, data: dict[str, Any] | None = None) -> DisplayItem:
-    payload = {} if data is None else data
+    if data is None:
+        data = {}
     parse = DISPLAY_ITEM_PARSERS.get(kind)
     if parse is not None:
-        return parse(seqno, payload)
+        return parse(seqno, data)
     if kind in CONTROL_KINDS:
-        return ControlItem(kind, seqno, payload)
-    return DisplayListItem(kind, seqno, payload)
+        return ControlItem(kind, seqno)
+    return DisplayListItem(kind, seqno, data)
 
 
 class PixelWindow:

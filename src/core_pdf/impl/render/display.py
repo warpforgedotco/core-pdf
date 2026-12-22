@@ -417,9 +417,8 @@ class DisplayList:
 
     def append_group_end(self, seqno: int) -> None:
         """append("group-end", seqno)."""
-        data: dict[str, Any] = {}
-        self.track_group_boundary("group-end", data)
-        self.items.append(ControlItem("group-end", seqno, data))
+        self.track_group_boundary("group-end", {})
+        self.items.append(ControlItem("group-end", seqno))
 
     def append_text(self, seqno: int, **data: Any) -> None:
         """append("text", seqno, **data), for data without a graphics_soft_mask."""
