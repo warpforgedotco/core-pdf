@@ -28,7 +28,7 @@ from core_pdf.impl.fonts.helpers import LIGATURE_TEXT_OVERRIDES
 from core_pdf.impl.graphics.stream_decoding import PNG_SIGNATURE, png_chunk
 lazy from core_pdf.impl.output.media import ImageRecord
 lazy from core_pdf.impl.render.model import RenderOptions
-lazy from core_pdf_cythonized import plumber_merge_edges
+lazy from core_pdf_cythonized._plumber_tables import plumber_merge_edges
 
 from .._shared import BBox, ClosingMixin, PdfInput
 from ..pdfminer._parsing import pdfminer_open_error

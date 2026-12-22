@@ -13,7 +13,7 @@ from core_pdf.impl.base.spatial import DisjointSet
 from core_pdf.impl.extract.contracts import ObservationBatch, PageAnalysis
 from core_pdf.impl.extract.table_core import cell_text
 from core_pdf.impl.output.model import Table, TableCell
-lazy from core_pdf_cythonized import merge_collinear_rows
+lazy from core_pdf_cythonized._segments import merge_collinear_rows
 
 AXIS_TOLERANCE = 1.5
 

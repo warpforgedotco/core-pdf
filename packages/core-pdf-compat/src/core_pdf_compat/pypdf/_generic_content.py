@@ -41,7 +41,7 @@ from core_pdf_compat.pypdf.generic import (
     to_core,
     to_generic,
 )
-lazy from core_pdf_cythonized import ContentScanner
+lazy from core_pdf_cythonized._content import ContentScanner
 
 logger = logging.getLogger(__name__)
 

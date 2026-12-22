@@ -5,7 +5,7 @@ from collections.abc import Callable, Hashable, Iterable
 from operator import itemgetter
 from typing import Any, Dict, List, Tuple, TypeVar, Union
 
-lazy from core_pdf_cythonized import plumber_clusters
+lazy from core_pdf_cythonized._chars import plumber_clusters
 
 T_num = Union[int, float]
 T_obj = Dict[str, Any]

@@ -53,14 +53,9 @@ from core_pdf.impl.spec.s_08_graphics.color_rendering import ColorRendering
 from core_pdf.impl.spec.s_08_graphics.geometry import transform_bbox
 from core_pdf.impl.spec.s_08_graphics.matrix import IDENTITY_MATRIX, invert_affine
 from core_pdf.impl.spec.s_08_graphics.pdf_function import batch_evaluator
-lazy from core_pdf_cythonized import (
-    composite_normal_group,
-    function_values,
-    mesh_values,
-    patch_triangles,
-    shading_blend,
-    shading_values,
-)
+lazy from core_pdf_cythonized._composite import composite_normal_group
+lazy from core_pdf_cythonized._mesh_shading import function_values, mesh_values, patch_triangles
+lazy from core_pdf_cythonized._shading import shading_blend, shading_values
 
 if TYPE_CHECKING:
     from core_pdf.impl.render.target import RasterTarget

@@ -25,7 +25,7 @@ from core_pdf.impl.spec.s_07_syntax_primitives.scanning import (
 )
 from core_pdf.impl.spec.s_07_syntax_primitives.tokens import WHITESPACE, LexicalRules, lexical_rules
 from core_pdf.impl.spec.standards import PdfVersion, SemanticContext, recognized_version
-lazy from core_pdf_cythonized import ObjectScanner
+lazy from core_pdf_cythonized._objects import ObjectScanner
 
 RECOVERABLE_DICTIONARY_KEY_NAMES = {
     b"Type",

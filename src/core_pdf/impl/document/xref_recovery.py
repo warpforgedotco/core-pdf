@@ -43,7 +43,7 @@ from core_pdf.impl.spec.s_07_syntax.xref import (
     iter_xref_revisions,
     merge_xref_sections,
 )
-lazy from core_pdf_cythonized import markers_present, security_marker_present
+lazy from core_pdf_cythonized._markers import markers_present, security_marker_present
 
 if TYPE_CHECKING:
     from core_pdf.impl.document.pdf_document import PdfDocument

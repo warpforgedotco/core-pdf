@@ -42,7 +42,7 @@ from core_pdf.impl.spec.s_11_transparency.soft_masks import (
     luminosity_mask_color,
     luminosity_mask_value,
 )
-from core_pdf_cythonized import luminosity_channel
+from core_pdf_cythonized._luminosity import luminosity_channel
 
 EDGE_LEVELS = (0, 1, 2, 63, 64, 127, 128, 191, 192, 253, 254, 255)
 SPACES: tuple[BlendingSpace, ...] = ("DeviceGray", "DeviceRGB", "DeviceCMYK")

@@ -35,7 +35,7 @@ To validate against the locked dependencies, use `uv run --locked` with the rele
 
 ## Compiled modules
 
-`core-pdf-cythonized` compiles its Python files with Cython, and a build can leave `.so` files beside them in `packages/core-pdf-cythonized/src/`. Those shadow later edits to the `.py` files. After changing that package, rebuild it with `uv sync --all-packages --reinstall-package core-pdf-cythonized` before testing.
+`core-pdf-cythonized` compiles its Python files with Cython, and a build can leave `.so` files beside them in `packages/core-pdf-cythonized/src/`. Those shadow later edits to the `.py` files. After changing that package, rebuild it with `uv sync --all-packages --reinstall-package core-pdf-cythonized` before testing. Its `__init__.py` is empty, like those of `core_pdf.impl`: import a kernel from the module that defines it, as in `from core_pdf_cythonized._glyphs import SlotLayout`.
 
 `uv run --no-project python scripts/build_pgo_kernels.py` builds the kernels with profile-guided optimisation instead: an instrumented build, a training run on upstream test PDFs the benchmarks do not use, then a rebuild with the recorded profile (clang or GCC, through the `CORE_PDF_CYTHONIZED_PGO` variable `setup.py` reads). The same sync command goes back to the plain build. A profile changes inlining and code layout, not arithmetic, so the golden vectors and `scripts/check_render_pixels.py` must still match the plain build.
 

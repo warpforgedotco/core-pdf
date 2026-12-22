@@ -17,7 +17,7 @@ from core_pdf.impl.spec.s_08_graphics.color_rendering import (
     ColorRendering,
     use_black_point_compensation,
 )
-lazy from core_pdf_cythonized import distinct_uint16_rows, gather_uint8_rows
+lazy from core_pdf_cythonized._distinct_rows import distinct_uint16_rows, gather_uint8_rows
 
 type ByteSamples = numpy.ndarray[Any, numpy.dtype[numpy.uint8]]
 

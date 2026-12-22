@@ -31,7 +31,7 @@ from core_pdf.impl.render.raster_support import (
 )
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
-lazy from core_pdf_cythonized import sample_opaque_pixels
+lazy from core_pdf_cythonized._sample_blit import sample_opaque_pixels
 
 if TYPE_CHECKING:
     from core_pdf.impl.render.target import RasterTarget

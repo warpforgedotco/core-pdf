@@ -13,7 +13,7 @@ from core_pdf.impl.base.runs import (
 )
 from core_pdf.impl.base.text import WORD_GAP_SIZE_FACTOR, word_gap_threshold
 from core_pdf.impl.layout import text_rules
-lazy from core_pdf_cythonized import CharGapRules
+lazy from core_pdf_cythonized._char_gaps import CharGapRules
 
 SUPERSCRIPT_HEIGHT_RATIO = 0.9
 SUPERSCRIPT_BASELINE_MIN = 0.45
