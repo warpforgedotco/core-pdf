@@ -192,7 +192,7 @@ def positions_of(values: Any, positions: Any) -> list[Any]:
 )
 def shading_background(item: ShadingItem, shading: PreparedShading) -> tuple[float, ...] | None:
     """The shading's Background components when it paints as a pattern; sh ignores them."""
-    if shading.background is None or item.payload.get("background") is not True:
+    if shading.background is None or not item.background:
         return None
     return shading.background
 
@@ -400,7 +400,7 @@ def process_space(
     where it does not overprint."""
     if self.space_mode is not SpaceMode.CMY and self.space_mode is not SpaceMode.BLACK:
         return None
-    if not self.overprint_enabled or not paints_tints(item.payload.get("fill_overprint")):
+    if not self.overprint_enabled or not paints_tints(item.fill_overprint):
         return None
     evaluator = shading.evaluator
     if not isinstance(evaluator, SpaceEvaluator) or process_indices(evaluator.space) is None:
