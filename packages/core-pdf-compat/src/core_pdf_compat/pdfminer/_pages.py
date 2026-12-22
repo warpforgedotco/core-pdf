@@ -68,6 +68,184 @@ def fallback_xref_entries(data: PdfByteBuffer) -> XRefTable:
     return entries
 
 
+def fallback_pages(
+    document: PdfDocument,
+    data: PdfByteBuffer,
+    strict_xref: XRefTable,
+    retyped: Collection[int],
+    object_keys: Iterable[tuple[int, int]],
+) -> Iterator[tuple[int, PdfPage]]:
+    """Yield the pages among the objects of object_keys, read as pdfminer reads an object
+    its xref lists, with their indexes in the native page list."""
+    found = 0
+    seen: set[int] = set()
+    for object_number, generation_number in object_keys:
+        if object_number in seen:
+            continue
+        seen.add(object_number)
+        entry = strict_xref.get(key_for(object_number, generation_number))
+        value: object = None
+        if entry is not None and entry.object_stream is None:
+            try:
+                parsed = parse_indirect_object_at(data, entry.offset, mode=RecoveryMode.STRICT)
+            except Exception:
+                parsed = None
+            if isinstance(parsed, dict):
+                value = parsed
+        elif entry is not None and entry.object_stream is not None:
+            try:
+                value = document.resolver.resolve(PdfReference(object_number, generation_number))
+            except Exception:
+                value = None
+        if not isinstance(value, dict):
+            continue
+        if recover_pdf_name(value.get("Type")) != "Page":
+            continue
+        if found >= len(document.pages):
+            raise PdfError("fallback page is unavailable in the native page list")
+        try:
+            page = document.pages[found]
+        except IndexError as exc:
+            raise PdfError("fallback page is not resolvable") from exc
+        if object_number not in retyped:
+            yield found, page
+        found += 1
+
+
+def fallback_projection(
+    document: PdfDocument, data: PdfByteBuffer
+) -> Iterator[tuple[int, PdfPage]]:
+    """Yield the pages pdfminer finds with no usable xref: the page objects before the
+    first trailer that its /Root's page tree reaches."""
+    trailer_match = re.search(rb"(?m)^trailer\b", data)
+    if trailer_match is None:
+        raise PdfError("No /Root object")
+    trailer_data = re.split(
+        rb"(?m)^trailer\b|startxref|%%EOF", data[trailer_match.end() :], maxsplit=1
+    )[0]
+    if re.search(rb"/Root\b", trailer_data) is None:
+        raise PdfError("No /Root object")
+    malformed_root = re.search(rb"/Root\s+\d+\s+\d+\s+R\b", trailer_data) is None
+    recovered: dict[int, tuple[int, int]] = {}
+    for match in LINE_START_OBJECT_HEADER.finditer(data, 0, trailer_match.start()):
+        object_number = int(match.group(1))
+        generation_number = int(match.group(2))
+        if generation_number <= 65535:
+            recovered[object_number] = (generation_number, match.start())
+    root_match = re.search(rb"/Root\s+(\d+)\s+(\d+)\s+R\b", trailer_data)
+    fallback_catalog: dict[Any, Any] | None = None
+    if root_match is not None:
+        root_number = int(root_match.group(1))
+        root_generation = int(root_match.group(2))
+        recovered_root = recovered.get(root_number)
+        if recovered_root is not None and recovered_root[0] == root_generation:
+            try:
+                root_value = parse_indirect_object_at(data, recovered_root[1])
+            except Exception:
+                root_value = None
+            if (
+                isinstance(root_value, dict)
+                and recover_pdf_name(root_value.get("Type")) == "Catalog"
+            ):
+                fallback_catalog = root_value
+    if fallback_catalog is not None:
+        try:
+            catalog_pages = document.catalog().get("Pages")
+        except Exception:
+            catalog_pages = fallback_catalog.get("Pages")
+    else:
+        catalog_pages = None
+
+    reachable_page_ids: set[int] = set()
+    visited_tree_nodes: set[tuple[int, int]] = set()
+
+    def collect_reachable_pages(node: Any) -> None:
+        node_reference = node if isinstance(node, PdfReference) else None
+        if node_reference is not None:
+            key = (node_reference.object_number, node_reference.generation_number)
+            if key in visited_tree_nodes:
+                return
+            visited_tree_nodes.add(key)
+            try:
+                node = document.resolver.resolve(node_reference)
+            except Exception:
+                return
+        if not isinstance(node, dict):
+            return
+        node_type = recover_pdf_name(node.get("Type"))
+        if node_type == "Page":
+            if node_reference is not None:
+                reachable_page_ids.add(node_reference.object_number)
+            return
+        try:
+            kids = document.resolver.resolve(node.get("Kids"))
+        except Exception:
+            return
+        if isinstance(kids, (tuple, list)):
+            for child in kids:
+                collect_reachable_pages(child)
+
+    collect_reachable_pages(catalog_pages)
+
+    def belongs_to_catalog_tree(value: dict[Any, Any]) -> bool:
+        if not isinstance(catalog_pages, PdfReference):
+            return True
+        parent = value.get("Parent")
+        seen_parents: set[tuple[int, int]] = set()
+        while isinstance(parent, PdfReference):
+            key = (parent.object_number, parent.generation_number)
+            if key == (catalog_pages.object_number, catalog_pages.generation_number):
+                return True
+            if key in seen_parents:
+                return False
+            seen_parents.add(key)
+            try:
+                parent_value = document.resolver.resolve(parent)
+            except Exception:
+                return False
+            if not isinstance(parent_value, dict):
+                return False
+            parent = parent_value.get("Parent")
+        return False
+
+    found = 0
+    for object_number, (generation_number, offset) in recovered.items():
+        header_end = OBJECT_HEADER.match(data, offset)
+        if header_end is None:
+            continue
+        whitespace = LEADING_WHITESPACE.match(data, header_end.end())
+        value_start = whitespace.end() if whitespace is not None else header_end.end()
+        if data[value_start : value_start + 2] != b"<<" and not malformed_root:
+            continue
+        try:
+            value = parse_indirect_object_at(data, offset)
+        except Exception:
+            continue
+        if not isinstance(value, dict):
+            continue
+        if recover_pdf_name(value.get("Type")) != "Page":
+            continue
+        try:
+            resolved_value = document.resolver.resolve(
+                PdfReference(object_number, generation_number)
+            )
+        except Exception:
+            resolved_value = None
+        if isinstance(resolved_value, dict):
+            value = resolved_value
+        if reachable_page_ids and object_number not in reachable_page_ids:
+            continue
+        if not belongs_to_catalog_tree(value):
+            continue
+        try:
+            document.resolver.resolve(PdfReference(object_number, generation_number))
+            page = document.pages[found]
+        except Exception:
+            page = PdfPage(document, value, found + 1)
+        yield found, page
+        found += 1
+
+
 def pdfminer_resolvable_pages(  # noqa: C901
     document: PdfDocument, retyped: Collection[int] = frozenset()
 ) -> Iterator[tuple[int, PdfPage]]:
@@ -79,175 +257,9 @@ def pdfminer_resolvable_pages(  # noqa: C901
     """
     data = document.raw_data
 
-    def fallback_pages(object_keys: Iterable[tuple[int, int]]) -> Iterator[tuple[int, PdfPage]]:
-        found = 0
-        seen: set[int] = set()
-        for object_number, generation_number in object_keys:
-            if object_number in seen:
-                continue
-            seen.add(object_number)
-            entry = strict_xref.get(key_for(object_number, generation_number))
-            value: object = None
-            if entry is not None and entry.object_stream is None:
-                try:
-                    parsed = parse_indirect_object_at(data, entry.offset, mode=RecoveryMode.STRICT)
-                except Exception:
-                    parsed = None
-                if isinstance(parsed, dict):
-                    value = parsed
-            elif entry is not None and entry.object_stream is not None:
-                try:
-                    value = document.resolver.resolve(
-                        PdfReference(object_number, generation_number)
-                    )
-                except Exception:
-                    value = None
-            if not isinstance(value, dict):
-                continue
-            if recover_pdf_name(value.get("Type")) != "Page":
-                continue
-            if found >= len(document.pages):
-                raise PdfError("fallback page is unavailable in the native page list")
-            try:
-                page = document.pages[found]
-            except IndexError as exc:
-                raise PdfError("fallback page is not resolvable") from exc
-            if object_number not in retyped:
-                yield found, page
-            found += 1
-
-    def fallback_projection() -> Iterator[tuple[int, PdfPage]]:
-        trailer_match = re.search(rb"(?m)^trailer\b", data)
-        if trailer_match is None:
-            raise PdfError("No /Root object")
-        trailer_data = re.split(
-            rb"(?m)^trailer\b|startxref|%%EOF", data[trailer_match.end() :], maxsplit=1
-        )[0]
-        if re.search(rb"/Root\b", trailer_data) is None:
-            raise PdfError("No /Root object")
-        malformed_root = re.search(rb"/Root\s+\d+\s+\d+\s+R\b", trailer_data) is None
-        recovered: dict[int, tuple[int, int]] = {}
-        for match in LINE_START_OBJECT_HEADER.finditer(data, 0, trailer_match.start()):
-            object_number = int(match.group(1))
-            generation_number = int(match.group(2))
-            if generation_number <= 65535:
-                recovered[object_number] = (generation_number, match.start())
-        root_match = re.search(rb"/Root\s+(\d+)\s+(\d+)\s+R\b", trailer_data)
-        fallback_catalog: dict[Any, Any] | None = None
-        if root_match is not None:
-            root_number = int(root_match.group(1))
-            root_generation = int(root_match.group(2))
-            recovered_root = recovered.get(root_number)
-            if recovered_root is not None and recovered_root[0] == root_generation:
-                try:
-                    root_value = parse_indirect_object_at(data, recovered_root[1])
-                except Exception:
-                    root_value = None
-                if (
-                    isinstance(root_value, dict)
-                    and recover_pdf_name(root_value.get("Type")) == "Catalog"
-                ):
-                    fallback_catalog = root_value
-        if fallback_catalog is not None:
-            try:
-                catalog_pages = document.catalog().get("Pages")
-            except Exception:
-                catalog_pages = fallback_catalog.get("Pages")
-        else:
-            catalog_pages = None
-
-        reachable_page_ids: set[int] = set()
-        visited_tree_nodes: set[tuple[int, int]] = set()
-
-        def collect_reachable_pages(node: Any) -> None:
-            node_reference = node if isinstance(node, PdfReference) else None
-            if node_reference is not None:
-                key = (node_reference.object_number, node_reference.generation_number)
-                if key in visited_tree_nodes:
-                    return
-                visited_tree_nodes.add(key)
-                try:
-                    node = document.resolver.resolve(node_reference)
-                except Exception:
-                    return
-            if not isinstance(node, dict):
-                return
-            node_type = recover_pdf_name(node.get("Type"))
-            if node_type == "Page":
-                if node_reference is not None:
-                    reachable_page_ids.add(node_reference.object_number)
-                return
-            try:
-                kids = document.resolver.resolve(node.get("Kids"))
-            except Exception:
-                return
-            if isinstance(kids, (tuple, list)):
-                for child in kids:
-                    collect_reachable_pages(child)
-
-        collect_reachable_pages(catalog_pages)
-
-        def belongs_to_catalog_tree(value: dict[Any, Any]) -> bool:
-            if not isinstance(catalog_pages, PdfReference):
-                return True
-            parent = value.get("Parent")
-            seen_parents: set[tuple[int, int]] = set()
-            while isinstance(parent, PdfReference):
-                key = (parent.object_number, parent.generation_number)
-                if key == (catalog_pages.object_number, catalog_pages.generation_number):
-                    return True
-                if key in seen_parents:
-                    return False
-                seen_parents.add(key)
-                try:
-                    parent_value = document.resolver.resolve(parent)
-                except Exception:
-                    return False
-                if not isinstance(parent_value, dict):
-                    return False
-                parent = parent_value.get("Parent")
-            return False
-
-        found = 0
-        for object_number, (generation_number, offset) in recovered.items():
-            header_end = OBJECT_HEADER.match(data, offset)
-            if header_end is None:
-                continue
-            whitespace = LEADING_WHITESPACE.match(data, header_end.end())
-            value_start = whitespace.end() if whitespace is not None else header_end.end()
-            if data[value_start : value_start + 2] != b"<<" and not malformed_root:
-                continue
-            try:
-                value = parse_indirect_object_at(data, offset)
-            except Exception:
-                continue
-            if not isinstance(value, dict):
-                continue
-            if recover_pdf_name(value.get("Type")) != "Page":
-                continue
-            try:
-                resolved_value = document.resolver.resolve(
-                    PdfReference(object_number, generation_number)
-                )
-            except Exception:
-                resolved_value = None
-            if isinstance(resolved_value, dict):
-                value = resolved_value
-            if reachable_page_ids and object_number not in reachable_page_ids:
-                continue
-            if not belongs_to_catalog_tree(value):
-                continue
-            try:
-                document.resolver.resolve(PdfReference(object_number, generation_number))
-                page = document.pages[found]
-            except Exception:
-                page = PdfPage(document, value, found + 1)
-            yield found, page
-            found += 1
-
     start = last_startxref_offset(data)
     if start is None:
-        yield from fallback_projection()
+        yield from fallback_projection(document, data)
         return
     section_start: int = start
     section_pos = XRefScanner.skip_ws(data, section_start)
@@ -260,7 +272,7 @@ def pdfminer_resolvable_pages(  # noqa: C901
         if candidate >= 0 and candidate <= section_pos < candidate + 4:
             section_start = candidate
         else:
-            yield from fallback_projection()
+            yield from fallback_projection(document, data)
             return
     read_section = partial(StrictXRefScanner.recover_section_at, document.raw_data)
     revisions: list[XRefRevision] = []
@@ -273,7 +285,7 @@ def pdfminer_resolvable_pages(  # noqa: C901
             (revision.trailer for revision in revisions if "Root" in revision.trailer), None
         )
         if root_trailer is None:
-            yield from fallback_projection()
+            yield from fallback_projection(document, data)
             return
         # pdfminer keeps the sections it read before the broken one, takes the catalog
         # from the first of their trailers with a /Root, and looks objects up in those
@@ -382,7 +394,7 @@ def pdfminer_resolvable_pages(  # noqa: C901
                         root_reference.generation_number,
                     )
         if not hard_mismatch:
-            yield from fallback_pages(in_use_object_keys())
+            yield from fallback_pages(document, data, strict_xref, retyped, in_use_object_keys())
         return
     try:
         catalog = document.resolver.resolve(root_reference)
@@ -438,4 +450,4 @@ def pdfminer_resolvable_pages(  # noqa: C901
     if declared_pages:
         yield from declared_pages
         return
-    yield from fallback_pages(in_use_object_keys())
+    yield from fallback_pages(document, data, strict_xref, retyped, in_use_object_keys())
