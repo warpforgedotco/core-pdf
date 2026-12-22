@@ -8,6 +8,8 @@ import math
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from core_pdf.impl.spec.s_08_graphics.matrix import multiply_affine
+
 from .generic import (
     ArrayObject,
     ContentStream,
@@ -34,14 +36,9 @@ RESOURCE_KINDS = (
 
 
 def _multiply(m: Matrix, n: Matrix) -> Matrix:
-    return (
-        m[0] * n[0] + m[1] * n[2],
-        m[0] * n[1] + m[1] * n[3],
-        m[2] * n[0] + m[3] * n[2],
-        m[2] * n[1] + m[3] * n[3],
-        m[4] * n[0] + m[5] * n[2] + n[4],
-        m[4] * n[1] + m[5] * n[3] + n[5],
-    )
+    # A plain tuple, as pypdf's Transformation.ctm is.
+    a, b, c, d, e, f = multiply_affine(m, n)
+    return (a, b, c, d, e, f)
 
 
 class Transformation:
