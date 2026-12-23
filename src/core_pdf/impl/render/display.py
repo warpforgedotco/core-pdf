@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import fields
 from math import isfinite
 from typing import Any, Self
@@ -198,7 +197,7 @@ class DisplayList:
         "group_member_boxes",
         "glyph_paint_fields",
         "open_group_scans",
-        "run_extend",
+        "run_glyphs",
         "open_run_key",
         "open_run_index",
         "run_tail",
@@ -234,8 +233,8 @@ class DisplayList:
         self.open_group_scans: list[PlainFillScan] = []
         # The glyph run the next glyph of open_run_key's style joins, at open_run_index in
         # items, while only text items follow it there: while run_tail is len(items);
-        # run_extend adds a glyph's seqno, box, path and edge array to it.
-        self.run_extend: Callable[[tuple[Any, ...]], None] = [].extend
+        # run_glyphs is its list, which takes a glyph's seqno, box, path and edge array.
+        self.run_glyphs: list[Any] = []
         self.open_run_key: object = None
         self.open_run_index = -1
         self.run_tail = -1
@@ -482,7 +481,7 @@ class DisplayList:
             if scan.end == len(items):
                 scan.add_box(bx0, by0, bx1, by1)
         run = GlyphRunItem(item)
-        self.run_extend = run.glyphs.extend
+        self.run_glyphs = run.glyphs
         self.open_run_key = key
         self.open_run_index = len(items)
         items.append(run)

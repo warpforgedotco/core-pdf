@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Check that a glyph run paints the pixels its glyphs' items paint one at a time.
+"""Check that a glyph run paints the pixels its glyphs' items paint one at a time, and
+that the kernel that adds glyphs to a run adds what lowering them one by one adds.
 
 A display list holds consecutive glyph outlines of one style, filled with a plain colour,
 as one GlyphRunItem rather than a PathPaintItem for each, and the rasterizer paints a run
@@ -12,12 +13,13 @@ This writes pages of filled Helvetica-Bold text, each made to take some of the r
 glyph can: in a text object's knockout group, clear of the earlier glyphs and over them,
 with more glyphs than the boxes the group keeps, and with text knockout off; at a
 constant alpha, and with alpha as shape; under a rectangular clip that cuts glyphs and
-leaves others out, and under one that is no rectangle; off the page's edges; among
-glyphs whose outline is a rectangle, which stay items of their own; in a tiling
-pattern's cell and in a soft mask's group, whose lists are painted moved; under a soft
-mask; in a knockout group form; before a fill the text clips; in Multiply; and in
-DeviceCMYK and a Separation space with and without overprint, with overprint simulated,
-where a page is painted in passes over process and spot plates.
+leaves others out, and under one that is no rectangle; off the page's edges, and with
+a word moved off the page inside a line; among glyphs whose outline is a rectangle,
+which stay items of their own; in a tiling pattern's cell and in a soft mask's group,
+whose lists are painted moved; under a soft mask; in a knockout group form; before a
+fill the text clips; in Multiply; and in DeviceCMYK and a Separation space with and
+without overprint, with overprint simulated, where a page is painted in passes over
+process and spot plates.
 
 Each page is composed once and rasterized twice from the same display list, at several
 scales, backgrounds and crops: as composed, and with every run replaced by its glyphs'
@@ -34,6 +36,14 @@ reference, "plain" and "knockout", glyphs filled by fill_glyph_coverage_at and b
 fill_glyph_knockout_at, "other", glyphs filled by neither, and "whole page", a knockout
 group's boxes emptied to the whole page.
 
+Lowering adds the glyphs that continue an open run to it in the extend_glyph_run kernel,
+which leaves to the loop that calls it any glyph that is not such a one: invisible, of
+another style, without an outline, or of one contour of four points. Each page is
+therefore also composed with the kernel taking no glyph, so that the loop lowers every
+one, and the two display lists must hold the same items, runs of the same glyphs with the
+same boxes, paths and edges, and the same group boxes. The pages together must have
+glyphs the kernel takes and glyphs it leaves.
+
 uv run --all-packages python scripts/check_glyph_run_items.py
 """
 
@@ -46,9 +56,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+import numpy
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core_pdf import PdfDocument  # noqa: E402
-from core_pdf.impl.render import raster_coverage  # noqa: E402
+from core_pdf.impl.capture.records import CapturedPath  # noqa: E402
+from core_pdf.impl.render import commands, raster_coverage  # noqa: E402
 from core_pdf.impl.render.model import (  # noqa: E402
     GlyphRunItem,
     PathPaintItem,
@@ -193,6 +206,13 @@ def cases() -> list[Case]:
         ),
         # The glyphs beyond the edges are left out of the list painted, as items are.
         Case("off the page's edges", text((-31.6, 292.4), 23.0), every),
+        # A glyph shown beyond the page is invisible and has no item; the glyphs shown
+        # back on the page after it go on in the run it interrupted.
+        Case(
+            "with a word moved off the page inside a line",
+            b"BT /F 17 Tf 8.3 250.6 Td [(Sphinx of) -40000 (black) 40000 (quartz, judge)] TJ ET\n",
+            {"run", "plain", "knockout"},
+        ),
         Case(
             "among rectangle glyphs",
             text(lines=(b"A-B_C|D-E_F", b"-_|", b"l-I_i|.", b"G|H")),
@@ -382,15 +402,87 @@ def check(case: Case) -> list[str]:
     return problems
 
 
+def described(value: Any, depth: int = 0) -> Any:
+    """value as text that does not depend on which objects hold it: arrays and bytes by
+    their bytes, a path by its points, any other object by its slots or fields."""
+    if isinstance(value, numpy.ndarray):
+        return f"{type(value).__name__}{value.dtype}{value.shape}:{value.tobytes().hex()}"
+    if isinstance(value, bytes | bytearray | memoryview):
+        return "bytes:" + bytes(value).hex()
+    if isinstance(value, list | tuple):
+        return "[" + ",".join(described(member, depth + 1) for member in value) + "]"
+    if isinstance(value, dict):
+        members = (f"{key!r}:{described(member, depth + 1)}" for key, member in value.items())
+        return "{" + ",".join(members) + "}"
+    if value is None or isinstance(value, int | float | str):
+        return repr(value)
+    cls = type(value)
+    if cls is CapturedPath:
+        points = [(subpath.points, subpath.closed) for subpath in value.subpaths]
+        return f"path({described(points)},{value.bbox()!r})"
+    names = [name for base in cls.__mro__ for name in getattr(base, "__slots__", ())]
+    if not names:
+        names = sorted(getattr(value, "__dict__", ()))
+    if depth > 8 or not names:
+        return cls.__name__
+    members = (f"{name}={described(getattr(value, name, None), depth + 1)}" for name in names)
+    return cls.__name__ + "(" + ",".join(members) + ")"
+
+
+def held(rendered: Any) -> tuple[Any, ...]:
+    """What a composed page's display list holds, as values that compare: its items, a
+    run's glyphs among them, and the groups' boxes."""
+    display_list = rendered.display_list
+    return (
+        [described(item) for item in display_list.items],
+        list(display_list.group_member_boxes.values()),
+    )
+
+
+def check_lowering(case: Case, taken: Counter[str]) -> list[str]:
+    """What is wrong with how case's page is lowered: its display list is not the one the
+    loop makes when extend_glyph_run takes no glyph. taken counts the glyphs the kernel
+    took and the calls that ended at a glyph it left."""
+    module: Any = commands
+    kernel = module.extend_glyph_run
+
+    def counted_kernel(program: tuple[Any, ...], index: int, *rest: Any) -> Any:
+        after, box = kernel(program, index, *rest)
+        taken["taken"] += after - index
+        if after < len(program) and type(program[after]) is rest[0]:
+            taken["left"] += 1
+        return after, box
+
+    def no_kernel(program: tuple[Any, ...], index: int, *rest: Any) -> Any:
+        return index, None
+
+    lists = []
+    try:
+        for stand_in in (counted_kernel, no_kernel):
+            module.extend_glyph_run = stand_in
+            with PdfDocument(case.pdf()) as pdf:
+                lists.append(held(pdf.pages[0].render(RenderOptions(overprint=case.overprint))))
+    finally:
+        module.extend_glyph_run = kernel
+    return [] if lists[0] == lists[1] else ["the kernel lowers other items than the loop"]
+
+
 def main() -> int:
     selected = cases()
     failed = 0
+    taken: Counter[str] = Counter()
     for case in selected:
-        problems = check(case)
+        problems = check(case) + check_lowering(case, taken)
         if problems:
             failed += 1
             print(f"{case.name}: " + "; ".join(problems))
-    print(f"{len(selected)} pages of glyph runs, {len(VIEWS)} views each: {failed} failed")
+    if not taken["taken"] or not taken["left"]:
+        failed += 1
+        print(f"extend_glyph_run took {taken['taken']} glyphs and left {taken['left']}")
+    print(
+        f"{len(selected)} pages of glyph runs, {len(VIEWS)} views each, "
+        f"{taken['taken']} glyphs lowered in the kernel: {failed} failed"
+    )
     return 1 if failed else 0
 
 

@@ -10,6 +10,7 @@ from cython.cimports.core_pdf_cythonized._ndarray import (
     vector_length,
 )
 from cython.cimports.core_pdf_cythonized._outline import HAS_NAN, NEGATIVE_ZERO, POSITIVE_ZERO
+from cython.cimports.libc.math import isfinite
 
 cnp.import_array()
 
@@ -196,6 +197,22 @@ def glyph_outline_edges(
     (xs * a + ys * c) + e rounds; its edges, the spans it kept and whether it dropped one,
     as outline_edges gives them, made a SimpleEdges array when simple and none was dropped;
     and its bounds, None without edges."""
+    return _placed_outline(xs, ys, a, b, c, d, e, f, spans, simple)
+
+
+@cython.cfunc
+def _placed_outline(
+    xs,
+    ys,
+    a: cython.double,
+    b: cython.double,
+    c: cython.double,
+    d: cython.double,
+    e: cython.double,
+    f: cython.double,
+    spans,
+    simple: cython.bint,
+) -> tuple:
     subtype = _simple_edges() if simple else None
     if not (is_float64_vector(xs) and is_float64_vector(ys)):
         return glyph_outline_edges_view(xs, ys, a, b, c, d, e, f, spans, subtype)
@@ -205,6 +222,97 @@ def glyph_outline_edges(
     return _glyph_outline_edges(
         float64_data(xs), float64_data(ys), count, a, b, c, d, e, f, spans, subtype
     )
+
+
+def extend_glyph_run(
+    commands: tuple,
+    start: cython.Py_ssize_t,
+    glyph_type: type,
+    style,
+    outline_arrays,
+    deferred_outline,
+    glyphs: list,
+):
+    """Add to glyphs, a glyph run's list (seqno, box, path and edge array for each glyph),
+    the glyphs from commands[start] on that continue the run: instances of glyph_type of
+    this very style that paint, whose outline outline_arrays gives and deferred_outline
+    makes a path of, kept whole with finite bounds, and not one contour of four points,
+    which may be a rectangle and then is no member of a run. Return the index of the first
+    command left, for the caller to lower, and the union of the boxes added, None if none
+    was, taken as PlainFillScan.widen takes them one by one.
+
+    The caller has found that such a glyph's item would differ from the run's first only in
+    those four values: the style is one whose glyphs are plain fills by their outlines."""
+    index: cython.Py_ssize_t = start
+    count: cython.Py_ssize_t = len(commands)
+    found: cython.bint = False
+    a: cython.double
+    b: cython.double
+    c: cython.double
+    d: cython.double
+    e: cython.double
+    f: cython.double
+    x0: cython.double
+    y0: cython.double
+    x1: cython.double
+    y1: cython.double
+    low_x: cython.double = 0.0
+    low_y: cython.double = 0.0
+    high_x: cython.double = 0.0
+    high_y: cython.double = 0.0
+    kept: list
+    while index < count:
+        glyph = commands[index]
+        if type(glyph) is not glyph_type or glyph.style is not style:
+            break
+        if glyph.visible is False or not glyph.paint_glyph:
+            break
+        transform = glyph.glyph_transform
+        if transform is None:
+            break
+        code = glyph.bitmap_code
+        if code is None:
+            code = glyph.cid
+            if code is None:
+                code = glyph.char_code
+                if code is None:
+                    break
+        arrays = outline_arrays(code, glyph.gid, glyph.text)
+        if arrays is None:
+            break
+        a, b, c, d, e, f = transform
+        column_x, column_y, edges, kept, dropped, bounds = _placed_outline(
+            arrays.xs, arrays.ys, a, b, c, d, e, f, arrays.spans, arrays.simple
+        )
+        if edges is None or dropped or bounds is None:
+            break
+        x0, y0, x1, y1 = bounds
+        if not (isfinite(x0) and isfinite(y0) and isfinite(x1) and isfinite(y1)):
+            break
+        if len(kept) == 1:
+            span = kept[0]
+            if span[1] - span[0] == 4:
+                break
+        path = deferred_outline(column_x, column_y, kept)
+        glyphs.append(glyph.seqno)
+        glyphs.append(bounds)
+        glyphs.append(path)
+        glyphs.append(edges)
+        if not found:
+            found = True
+            low_x, low_y, high_x, high_y = x0, y0, x1, y1
+        else:
+            # The running value stays on ties, as in PlainFillScan.widen.
+            if x0 < low_x:
+                low_x = x0
+            if y0 < low_y:
+                low_y = y0
+            if x1 > high_x:
+                high_x = x1
+            if y1 > high_y:
+                high_y = y1
+        index += 1
+    return index, ((low_x, low_y, high_x, high_y) if found else None)
 
 
 def glyph_outline_edges_view(

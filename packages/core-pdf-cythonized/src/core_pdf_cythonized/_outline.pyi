@@ -26,6 +26,15 @@ def glyph_outline_edges(
     bool,
     tuple[float, float, float, float] | None,
 ]: ...
+def extend_glyph_run(
+    commands: tuple[Any, ...],
+    start: int,
+    glyph_type: type,
+    style: object,
+    outline_arrays: Any,
+    deferred_outline: Any,
+    glyphs: list[Any],
+) -> tuple[int, tuple[float, float, float, float] | None]: ...
 def outline_coordinate_arrays(
     contours: object,
 ) -> (
