@@ -17,6 +17,7 @@ from core_pdf.impl.base.values import (
 )
 from core_pdf.impl.graphics.stream_decoding import decode_stream_data
 from core_pdf.impl.recovery.lexer import PdfLexer
+from core_pdf.impl.recovery.policy import RecoveryMode
 from core_pdf.impl.recovery.xref import iter_indirect_object_headers
 from core_pdf.impl.spec.s_07_filters import pipeline
 from core_pdf.impl.spec.s_07_syntax import resources
@@ -38,6 +39,7 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
         "parsed_objects",
         "parsed_rules",
         "strict_reads",
+        "unterminated_objects",
     )
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -45,6 +47,9 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
         # The indirect objects whose dictionaries repeat a key or needed recovery, as their
         # lexers note them.
         self.irregular_dictionaries: set[tuple[int, int]] = set()
+        # The indirect objects read though something other than endobj followed their
+        # values, as their lexers note them.
+        self.unterminated_objects: set[tuple[int, int]] = set()
         self.parsed_objects: dict[int, object] = {}
         self.parsed_rules: LexicalRules | None = None
         # Once record_strict_reads is called, by offset, each plain indirect object the scanner
@@ -97,6 +102,9 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
         if lexer.current_obj_num is not None:
             self.irregular_dictionaries.add((lexer.current_obj_num, lexer.current_gen_num or 0))
 
+    def note_unterminated_object(self, object_number: int, generation_number: int) -> None:
+        self.unterminated_objects.add((object_number, generation_number))
+
     def load_indirect_object(
         self,
         lexer: core_pdf.impl.spec.s_07_syntax.lexer.PdfLexer,
@@ -147,8 +155,10 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
                 reference_resolver=self.resolve,
                 decipher=self.decipher,
                 semantic_context=self.semantic_context,
+                mode=RecoveryMode.RESOLVING,
             )
             lexer.on_irregular_dictionary = self.note_irregular_dictionary
+            lexer.on_unterminated_object = self.note_unterminated_object
             lexer.strict_reads = self.strict_reads
             return lexer
         lexer.reference_resolver = self.resolve

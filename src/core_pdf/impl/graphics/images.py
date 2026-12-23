@@ -429,6 +429,10 @@ def decode_image_samples(
         return None
     if len(decoded) in {expected_gray, expected_rgb, expected_source}:
         return decoded
+    if bits_per_component == 8 and 0 < expected_source < len(decoded):
+        # Data past the last sample is not part of the image, as for the smaller depths
+        # below: a trailing end-of-line counted in Length is no reason not to draw it.
+        return decoded[:expected_source]
     if bits_per_component in {1, 2, 4}:
         row_bytes = (width * bits_per_component + 7) // 8
         if len(decoded) >= row_bytes * height:

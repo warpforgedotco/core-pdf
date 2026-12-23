@@ -16,6 +16,7 @@ from core_pdf.impl.base.values import parse_text_string
 from core_pdf.impl.capture.program import DEFAULT_CAPTURE, CaptureOptions, PageProgram
 from core_pdf.impl.capture.recording import TextState
 from core_pdf.impl.recovery.resolver import resolve_resource_dict
+from core_pdf.impl.spec.s_07_content.streams import ContentStreamFrame
 from core_pdf.impl.spec.s_07_document.page import page_clip, page_rotation, page_user_unit
 from core_pdf.impl.spec.s_07_syntax.inherited_values import collect_inherited_values
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
@@ -68,6 +69,18 @@ def goto_action_destination(resolver: PdfValueResolver, action: object) -> PdfOb
     if isinstance(action, dict) and resolver.resolve_name(action.get("S")) == "GoTo":
         return action.get("D")
     return None
+
+
+def parts_after(parts: list[bytes], position: int) -> list[bytes]:
+    """The parts that start after position in parts joined by one byte each: those after
+    the part that holds position."""
+    start = 0
+    for index, part in enumerate(parts):
+        end = start + len(part)
+        if position <= end:
+            return parts[index + 1 :]
+        start = end + 1
+    return []
 
 
 PAGE_INHERITED_KEYS = (
@@ -234,13 +247,16 @@ class PdfPage:
 
     @property
     def rotation(self) -> int:
-        rotate_ref = self.inherited_values.get("Rotate")
-        if rotate_ref is None:
-            return 0
-        rotate = self.document.resolver.resolve_int(rotate_ref)
-        if rotate is None:
-            raise ValueError("invalid page Rotate value")
-        return page_rotation(rotate)
+        rotate = self.document.resolver.resolve(self.inherited_values.get("Rotate"))
+        if type(rotate) is float and rotate.is_integer():
+            # 90.0: writers emit a real for the integer the entry requires.
+            rotate = int(rotate)
+        try:
+            return page_rotation(rotate)
+        except ValueError as error:
+            # A Rotate that is not a multiple of 90 says nothing a page can do: the page
+            # is shown as the entry's default shows it, unrotated, rather than not at all.
+            return self.document.recovery.reject(error, "rotate", 0)
 
     @property
     def user_unit(self) -> float:
@@ -285,37 +301,45 @@ class PdfPage:
         return tuple(streams)
 
     def consume_contents(self, state: TextState) -> None:
+        """Run the page's content streams. A stream that cannot be decoded is left out, and
+        one that cannot be read to its end keeps what it painted before the token that
+        stopped it; the streams after it are read all the same. Nothing is run twice. This
+        holds for every file: a page is not lost to one bad stream because the file's
+        cross-reference table happens to be intact."""
         if self.contents is None:
             return
         resources = self.resources
         content_streams = self.content_streams
-        try:
-            contents_obj = self.document.resolver.resolve(self.contents)
-        except PdfParseError:
-            contents_obj = None
-        can_skip_bad_stream = (
-            len(content_streams) > 1
-            or (isinstance(contents_obj, (list, tuple)) and len(contents_obj) > 1)
-            or self.document.recovery_enabled
-        )
-        if len(content_streams) > 1:
+        executor = state.stream_executor
+        recovery = self.document.recovery
+        if len(content_streams) == 1:
             try:
-                data = b"\n".join(stream.data for stream in content_streams)
-                state.stream_executor.consume(
-                    PdfStream(raw_data=data, spec=None), resources, state.graphics.ctm, 0
-                )
-                return
-            except PdfParseError:
-                if not can_skip_bad_stream:
-                    raise
-
+                executor.consume(content_streams[0], resources, state.graphics.ctm, 0)
+            except PdfParseError as error:
+                recovery.reject(error, "content-stream", None)
+            return
+        parts: list[bytes] = []
         for stream in content_streams:
             try:
-                state.stream_executor.consume(stream, resources, state.graphics.ctm, 0)
-            except PdfParseError:
-                if can_skip_bad_stream:
-                    continue
-                raise
+                parts.append(stream.data)
+            except PdfParseError as error:
+                recovery.reject(error, "content-stream", None)
+        # The streams are one stream (7.8.2), so they are run joined, and an operator's
+        # operands may lie in the stream before it. After a token that cannot be read,
+        # reading starts again at the stream after the one that holds it.
+        while parts:
+            data = b"\n".join(parts)
+            frame = ContentStreamFrame(
+                PdfStream(raw_data=data, spec=None), resources, state.graphics.ctm, 0, None
+            )
+            try:
+                executor.consume_frame(frame)
+            except PdfParseError as error:
+                recovery.reject(error, "content-stream", None)
+                stopped = len(data) if frame.lexer is None else frame.lexer.pos
+                parts = parts_after(parts, stopped)
+            else:
+                return
 
     def get_page_program(
         self,

@@ -23,7 +23,7 @@ from core_pdf.impl.document.metadata import MetadataRecord, resolve_metadata
 from core_pdf.impl.document.pdf_page import PdfPage
 from core_pdf.impl.document.standards import discover_profile_claims
 from core_pdf.impl.fonts.fallback import RasterFontRepository
-from core_pdf.impl.recovery.policy import Recovery, recovery_policy
+from core_pdf.impl.recovery.policy import LENIENT, Recovery
 from core_pdf.impl.recovery.resolver import ObjectResolver
 from core_pdf.impl.spec.s_07_security.standard import StandardSecurityHandler
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
@@ -206,14 +206,15 @@ class PdfDocument(Generic[PageT]):
                         return True
         return any(claim.family == "PDF/X" for claim in self.get_standards().profile_claims)
 
-    def catalog_dict(self, key: str, *, recoverable: bool = False) -> PdfDict | None:
+    def catalog_dict(self, key: str) -> PdfDict | None:
+        """The catalog's dictionary under key; an entry of another type is declined
+        (malformed) and read as absent, so the document has no outline, say, rather
+        than no pages."""
         value = self.resolver.resolve(self.catalog().get(key))
         if value is None or isinstance(value, dict):
             return value
-        if recoverable:
-            self.malformed(f"invalid {key} dictionary")
-            return None
-        raise ValueError(f"invalid {key} dictionary")
+        self.malformed(f"invalid {key} dictionary")
+        return None
 
     @property
     def structure(self) -> StructureTree | None:
@@ -225,11 +226,21 @@ class PdfDocument(Generic[PageT]):
 
     @property
     def recovery_enabled(self) -> bool:
+        """Whether the file's structure was damaged and rebuilt: its cross-reference table
+        or its page tree. It turns on the searches a damaged file needs (widgets no field
+        tree names, content streams after one that cannot be read). It does not decide
+        whether a malformed object is tolerated: recovery does, for every file."""
         return self.xref_was_recovered or self.page_tree_was_recovered
 
     @property
     def recovery(self) -> Recovery:
-        return recovery_policy(self.recovery_enabled)
+        """How the document meets a malformed object: it declines the object and reads
+        the smallest thing around it that still makes sense (a bookmark without its
+        destination, a form without the one field, a page without its Rotate), whatever
+        state the cross-reference table is in. One bad object says nothing about the rest
+        of the file, so a file whose xref is intact is read no more strictly than one whose
+        xref had to be rebuilt."""
+        return LENIENT
 
     def malformed(self, message: str) -> None:
         self.recovery.malformed(message)
@@ -315,7 +326,7 @@ class PdfDocument(Generic[PageT]):
 
     @property
     def acroform(self) -> PdfDict | None:
-        return self.catalog_dict("AcroForm", recoverable=True)
+        return self.catalog_dict("AcroForm")
 
     def __enter__(self) -> Self:
         if self.closed:

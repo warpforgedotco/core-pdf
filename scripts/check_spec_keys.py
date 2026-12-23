@@ -42,6 +42,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core_pdf import PdfDocument  # noqa: E402
+from core_pdf.impl.extract.pipeline import link_annotations  # noqa: E402
+from core_pdf.impl.output.model import Annotation  # noqa: E402
 from core_pdf.impl.output.serialize import document_to_html, document_to_json_dict  # noqa: E402
 from core_pdf.impl.spec.s_07_content.operations import ContentOperands  # noqa: E402
 from scripts.check_patterns import document, stream  # noqa: E402
@@ -266,9 +268,10 @@ def check_replies(failures: list[str]) -> None:
 
 
 def check_links_past_dropped(failures: list[str]) -> None:
-    """An annotation whose record cannot be built (a Dest of broken UTF-16) is dropped,
-    and the links of the others still name the right records; a reply whose target is
-    not among them has no reply type."""
+    """An annotation with a string that cannot be decoded (a Dest of broken UTF-16) is
+    kept, the string's undecodable part replaced. One whose record cannot be built is
+    dropped, and the links of the others still name the right records; a reply whose
+    target is not among them has no reply type."""
     data = page_pdf(
         b"",
         page=b"/Annots [6 0 R 7 0 R 8 0 R 9 0 R 10 0 R] ",
@@ -282,20 +285,47 @@ def check_links_past_dropped(failures: list[str]) -> None:
     )
     with PdfDocument(data) as pdf:
         extracted = pdf.extract()
-    expectation(
-        failures,
-        "annotation links past a dropped record",
-        [
-            (item.contents, item.in_reply_to, item.reply_type, item.popup, item.popup_parent)
-            for item in extracted.pages[0].annotations
-        ],
-        [
-            ("a", None, None, 2, None),
-            ("c", 0, "R", 2, None),
-            ("", None, None, None, 0),
-            ("e", None, None, None, None),
-        ],
-    )
+        expectation(
+            failures,
+            "annotation links past a record with a broken string",
+            [
+                (item.contents, item.in_reply_to, item.reply_type, item.popup, item.popup_parent)
+                for item in extracted.pages[0].annotations
+            ],
+            [
+                ("a", None, None, 3, None),
+                ("bad", None, None, None, None),
+                ("c", 0, "R", 3, None),
+                ("", None, None, None, 0),
+                ("e", 1, "Group", None, None),
+            ],
+        )
+        expectation(
+            failures,
+            "annotation with a broken string",
+            extracted.pages[0].annotations[1].destination,
+            "\ufffd",
+        )
+        records = pdf.pages[0].get_annotations()
+        built = tuple(
+            (record, Annotation(subtype=record.subtype, contents=record.contents))
+            for record in records
+            if record.contents != "bad"
+        )
+        expectation(
+            failures,
+            "annotation links past a dropped record",
+            [
+                (item.contents, item.in_reply_to, item.reply_type, item.popup, item.popup_parent)
+                for item in link_annotations(built, pdf.resolver)
+            ],
+            [
+                ("a", None, None, 2, None),
+                ("c", 0, "R", 2, None),
+                ("", None, None, None, 0),
+                ("e", None, None, None, None),
+            ],
+        )
 
 
 def check_abbreviation_markup(failures: list[str]) -> None:

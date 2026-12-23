@@ -204,7 +204,9 @@ def parse_mapping_blocks(program: CMapProgram, mappings: dict[bytes, str]) -> No
                 valid_range_count += block_valid
             case b"begincidrange":
                 parse_cidrange_block(block, mappings, budget)
-    if invalid_range_count and not valid_range_count:
+    # A range that cannot be read is dropped and the other mappings stand: the CMap is
+    # refused only when its ranges are all it has and none of them can be read.
+    if invalid_range_count and not valid_range_count and not mappings:
         raise ValueError("invalid ToUnicode CMap bfrange")
 
 

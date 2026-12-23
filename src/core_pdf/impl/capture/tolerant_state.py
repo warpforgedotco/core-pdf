@@ -305,8 +305,14 @@ class RecoveringTextState(ContentInterpreter):
         return fallback
 
     def matrix_fallback(self, value: object, context: str) -> Matrix | None:
+        """The matrix to use for a Matrix entry that is not six numbers: the first six of
+        a longer form matrix if they are numbers, and otherwise the entry's default, the
+        identity, so that the form or pattern is drawn rather than dropped."""
         if context == "form" and isinstance(value, (list, tuple)) and len(value) > 6:
-            return Matrix.from_operand(value[:6])
-        if context == "pattern":
+            try:
+                return Matrix.from_operand(value[:6])
+            except ValueError:
+                return IDENTITY_MATRIX
+        if context in ("form", "pattern"):
             return IDENTITY_MATRIX
         return None

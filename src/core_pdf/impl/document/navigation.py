@@ -55,7 +55,8 @@ def walk_outlines(
     recovery = self.recovery
     malformed = recovery.malformed
     if level > 200:
-        raise ValueError("invalid outline depth")
+        malformed("invalid outline depth")
+        return []
     if not isinstance(item, dict):
         malformed("invalid outline item")
         return []
@@ -76,19 +77,22 @@ def walk_outlines(
         dest = current.get("Dest")
         if dest is None:
             dest = goto_action_destination(self.resolver, self.resolver.resolve(current.get("A")))
+        # A destination that cannot be resolved (a name no tree defines, a page that is
+        # not in the page tree) leaves the bookmark, with its title and its children, and
+        # no page to go to.
         try:
-            result.append(
-                RawOutlineItem(
-                    title=title or "",
-                    level=level,
-                    dest=dest,
-                    page_index=self.resolve_destination(dest, page_lookup=page_lookup),
-                    count=self.extract_outline_count(current),
-                )
+            page_index = self.resolve_destination(dest, page_lookup=page_lookup)
+        except ValueError as error:
+            page_index = recovery.reject(error, "outline-destination", None)
+        result.append(
+            RawOutlineItem(
+                title=title or "",
+                level=level,
+                dest=dest,
+                page_index=page_index,
+                count=self.extract_outline_count(current),
             )
-        except ValueError:
-            if not recovery.enabled:
-                raise
+        )
         first = current.get("First")
         if first is not None:
             first = self.resolver.as_dict(first)
@@ -205,7 +209,8 @@ def named_destinations(
         for name, val in dests.items():
             resolved_name = self.resolver.resolve_name(name)
             if resolved_name is None:
-                raise ValueError("invalid named destination key")
+                self.malformed("invalid named destination key")
+                continue
             targets[resolved_name] = self.resolver.resolve(val)
     names = self.resolver.dict_at(self.catalog(), "Names")
     if names is not None:
@@ -260,7 +265,7 @@ def build_oc_hidden_layers(self: PdfDocument[Any]) -> frozenset[str]:
         self.catalog()
     except ValueError:
         return frozenset()
-    oc = self.catalog_dict("OCProperties", recoverable=True)
+    oc = self.catalog_dict("OCProperties")
     if oc is None:
         return frozenset()
     ocgs = self.resolver.resolve(oc.get("OCGs"))
@@ -295,7 +300,7 @@ def build_oc_hidden_layers(self: PdfDocument[Any]) -> frozenset[str]:
                     on_layers.add(key)
 
         for override_name, update in (("ON", on_layers.add), ("OFF", on_layers.discard)):
-            refs = default_config.get(override_name)
+            refs = self.resolver.resolve(default_config.get(override_name))
             if not isinstance(refs, list):
                 continue
             for ref in refs:

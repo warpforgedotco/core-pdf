@@ -197,7 +197,8 @@ def build_page_labels(self: PdfDocument[Any], *, page_count: int | None = None) 
     if labels_root is None:
         return None
     if not isinstance(labels_root, dict):
-        raise ValueError("invalid PageLabels number tree")
+        self.malformed("invalid PageLabels number tree")
+        return None
 
     specs = [
         (page_index, spec)

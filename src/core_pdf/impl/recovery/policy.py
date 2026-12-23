@@ -34,9 +34,15 @@ LENIENT = Recovery(True)
 class RecoveryMode:
     objects: bool
     dictionary_structure: bool
+    # Whether an indirect object's dictionary, array or stream is kept when something other
+    # than endobj follows it. On where a cross-reference table has named the object, so
+    # that one stray token does not lose it; off where objects are candidates being told
+    # apart, as in the scan that rebuilds a table, which takes those that end cleanly.
+    unterminated: bool = False
 
     STRICT: ClassVar[RecoveryMode]
     TOLERANT: ClassVar[RecoveryMode]
+    RESOLVING: ClassVar[RecoveryMode]
 
     @property
     def dictionaries(self) -> bool:
@@ -45,6 +51,7 @@ class RecoveryMode:
 
 RecoveryMode.STRICT = RecoveryMode(False, False)
 RecoveryMode.TOLERANT = RecoveryMode(True, True)
+RecoveryMode.RESOLVING = RecoveryMode(True, True, True)
 
 
 def recovery_policy(recover: bool | Recovery) -> Recovery:

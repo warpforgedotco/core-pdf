@@ -47,14 +47,24 @@ def lenient_float(value: object, default: float | None = 0.0) -> float | None:
 
 
 def decode_pdf_text_string(data: bytes | memoryview) -> str:
+    """A text string as a reader shows it. Bytes its encoding does not allow (a UTF-16
+    string cut in the middle of a character, an unpaired surrogate, a broken UTF-8
+    sequence) become U+FFFD: that is the smallest thing a malformed string can lose, and
+    the title, field value or Info entry keeps its other characters, where raising would
+    lose the string and with it the bookmark, field or dictionary that holds it. The
+    strict decoder is spec's, in s_07_syntax_primitives.text_string."""
     if type(data) is memoryview:
         data = data.tobytes()
     if data.startswith(b"\xff\xfe"):
-        try:
-            return data[2:].decode("utf-16-le")
-        except UnicodeDecodeError as exc:
-            raise ValueError("invalid UTF-16LE data") from exc
-    return text_string.decode_pdf_text_string(data)
+        return data[2:].decode("utf-16-le", "replace")
+    try:
+        return text_string.decode_pdf_text_string(data)
+    except ValueError:
+        if data.startswith(b"\xfe\xff"):
+            return data[2:].decode("utf-16-be", "replace")
+        if data.startswith(b"\xef\xbb\xbf"):
+            return data[3:].decode("utf-8", "replace")
+        raise
 
 
 def parse_text_string(value: object) -> str | None:

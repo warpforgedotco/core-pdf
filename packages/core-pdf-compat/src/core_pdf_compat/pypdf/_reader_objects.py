@@ -137,6 +137,12 @@ class ObjectReader:
                     raise
                 # Core cannot decode the object stream; pypdf decodes it tolerantly.
                 return self._object_from_stream_as_pypdf(number)
+            if (number, generation) in getattr(source.resolver, "unterminated_objects", ()):
+                # Core kept a value that something other than endobj follows; pypdf reads
+                # such an object its own way, or fails.
+                return self._repaired_object(
+                    number, generation, PdfParseError("expected keyword 'endobj'")
+                )
             is_stream = False
             if isinstance(resolved, PdfStream):
                 is_stream = True

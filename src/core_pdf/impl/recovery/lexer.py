@@ -15,6 +15,7 @@ from core_pdf.impl.graphics.stream_decoding import decode_stream_data
 from core_pdf.impl.recovery.policy import RecoveryMode
 from core_pdf.impl.spec.s_07_filters.decode_spec import StreamDecoder
 from core_pdf.impl.spec.s_07_syntax import lexer
+from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import Decipher, PdfDict
 from core_pdf.impl.spec.s_07_syntax_primitives.numbers import is_integer_token, parse_integer_token
 from core_pdf.impl.spec.s_07_syntax_primitives.scanning import (
@@ -247,7 +248,7 @@ class StrictPdfLexer(ScannedLexer):
 
 
 class PdfLexer(ScannedLexer):
-    __slots__ = ("mode", "copied_data", "on_irregular_dictionary")
+    __slots__ = ("mode", "copied_data", "on_irregular_dictionary", "on_unterminated_object")
 
     scans_indirect_objects = True
 
@@ -265,6 +266,9 @@ class PdfLexer(ScannedLexer):
         # Told when a dictionary repeats a key or needs recovery: what a reader with other
         # rules may read differently, or warn about.
         self.on_irregular_dictionary: Callable[[PdfLexer], None] | None = None
+        # Told when an object's value is kept though something other than endobj follows
+        # it: a reader with other rules refuses the object there, or reads it its own way.
+        self.on_unterminated_object: Callable[[int, int], None] | None = None
         super().__init__(
             data,
             reference_resolver=reference_resolver,
@@ -342,7 +346,12 @@ class PdfLexer(ScannedLexer):
     def parse_real_token(self, token: bytes | memoryview) -> float:
         return float(token)
 
-    def handle_missing_endobj(self, keyword: tuple[bytes, int] | None) -> bool:
+    def handle_missing_endobj(
+        self,
+        keyword: tuple[bytes, int] | None,
+        value: object = None,
+        identifier: tuple[int, int] | None = None,
+    ) -> bool:
         if (
             keyword is not None
             and len(keyword[0]) == 6
@@ -356,13 +365,27 @@ class PdfLexer(ScannedLexer):
         if keyword is not None and keyword[0][:6] == b"endobj" and keyword[0][6:].isdigit():
             self.pos = keyword[1] - len(keyword[0]) + 6
             return True
-        return keyword is not None and looks_like_indirect_object_header(
+        if keyword is not None and looks_like_indirect_object_header(
             self.raw_data,
             keyword[1] - len(keyword[0]),
             self.data_len,
             rules=self.lexical_rules,
             parse_identifier=self.parse_identifier,
-        )
+        ):
+            return True
+        # A dictionary, array or stream ends at its own delimiter, so whatever else stands
+        # between it and endobj (a stray delimiter, a word, a number, the end of the file)
+        # is not part of it, and the value read stands: refusing it would lose a page to
+        # one extra token. A number or name followed by more is not known to be an object
+        # at all (bytes of a stream can read as "12 0 obj 100 600 Td"), and is refused.
+        mode = self.mode
+        if not (mode.objects and mode.unterminated):
+            return False
+        if not isinstance(value, (dict, list, PdfStream)):
+            return False
+        if self.on_unterminated_object is not None and identifier is not None:
+            self.on_unterminated_object(*identifier)
+        return True
 
     def handle_empty_indirect_object(self) -> object:
         self.advance(6)

@@ -83,7 +83,7 @@ def field_record(
     quadding = inherited_dictionary_value(node, "Q", parent_quadding, resolver.resolve)
     value_text = field_value_text(resolver, value)
     try:
-        kids = field_children(None if terminal_widget else node.get("Kids"))
+        kids = field_children(None if terminal_widget else resolver.resolve(node.get("Kids")))
     except ValueError as error:
         malformed(str(error))
         kids = []
@@ -196,7 +196,7 @@ def fields(self: PdfDocument[Any]) -> list[RawFormField]:
     af = self.acroform
     records: list[RawFormField] = []
     if af is not None:
-        field_list = af.get("Fields")
+        field_list = self.resolver.resolve(af.get("Fields"))
         if field_list is None:
             field_list = []
         elif not isinstance(field_list, list):
