@@ -41,7 +41,7 @@ which leaves to the loop that calls it any glyph that is not such a one: invisib
 another style, without an outline, or of one contour of four points. Each page is
 therefore also composed with the kernel taking no glyph, so that the loop lowers every
 one, and the two display lists must hold the same items, runs of the same glyphs with the
-same boxes, paths and edges, and the same group boxes. The pages together must have
+same boxes, outlines and matrices, and the same group boxes. The pages together must have
 glyphs the kernel takes and glyphs it leaves.
 
 uv run --all-packages python scripts/check_glyph_run_items.py

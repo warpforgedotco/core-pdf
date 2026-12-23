@@ -254,7 +254,6 @@ class ProgramLowering:
         append_plain_fill = display_list.append_plain_fill
         scans = display_list.open_group_scans
         build_item = PATH_PAINT_LAYOUT.build
-        deferred_outline = CapturedPath.deferred_outline
         text = self.text
         lowering = self.style_lowering
         while True:
@@ -312,7 +311,7 @@ class ProgramLowering:
                         arrays.xs, arrays.ys, a, b, c, d, e, f, arrays.spans, arrays.simple
                     )
                     if edge_array is not None:
-                        path = deferred_outline(column_x, column_y, kept)
+                        path = CapturedPath.deferred_outline(column_x, column_y, kept)
                         if mode >= 4:
                             text.clipping_subpaths.extend(path.subpaths)
                         if lowering.outline_paints and visible is not False:
@@ -345,7 +344,7 @@ class ProgramLowering:
                                         if scans and scans[-1].end > display_list.open_run_index:
                                             scans[-1].widen(x0, y0, x1, y1)
                                         display_list.run_glyphs.extend(
-                                            (seqno, bounds, path, edge_array)
+                                            (seqno, bounds, arrays, transform)
                                         )
                                         held = IN_RUN
                                     else:
@@ -368,7 +367,9 @@ class ProgramLowering:
                                     )
                                 )
                                 if held is RUN_FIRST:
-                                    display_list.begin_glyph_run(lowering, item, x0, y0, x1, y1)
+                                    display_list.begin_glyph_run(
+                                        lowering, item, arrays, transform, x0, y0, x1, y1
+                                    )
                                 elif held is PLAIN_FILL:
                                     append_plain_fill(item, x0, y0, x1, y1)
                                 else:
@@ -391,16 +392,16 @@ class ProgramLowering:
                 ):
                     # A glyph of this style that paints its outline now would join the
                     # open run above: no group to open, no clip, and an item that differs
-                    # from the run's first in four values. The kernel adds such glyphs to
-                    # the run, up to the first command it leaves to this loop; the open
-                    # group's scan, if it has read the run, takes their boxes in.
+                    # from the run's first only in what the run holds for each glyph. The
+                    # kernel adds such glyphs to the run, up to the first command it leaves
+                    # to this loop; the open group's scan, if it has read the run, takes
+                    # their boxes in.
                     index, box = extend_glyph_run(
                         commands,
                         index,
                         GlyphObservation,
                         style,
                         lowering.outline_arrays,
-                        deferred_outline,
                         display_list.run_glyphs,
                     )
                     if box is not None and scans and scans[-1].end > display_list.open_run_index:

@@ -32,7 +32,6 @@ def extend_glyph_run(
     glyph_type: type,
     style: object,
     outline_arrays: Any,
-    deferred_outline: Any,
     glyphs: list[Any],
 ) -> tuple[int, tuple[float, float, float, float] | None]: ...
 def outline_coordinate_arrays(

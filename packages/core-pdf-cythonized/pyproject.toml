@@ -1,6 +1,6 @@
 [project]
 name = "core-pdf-cythonized"
-version = "0.1.4"
+version = "0.1.5"
 description = "Compiled kernels for core-pdf hot paths"
 readme = "README.md"
 license = "AGPL-3.0-only"

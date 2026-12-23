@@ -33,6 +33,7 @@ from core_pdf.impl.spec.s_11_transparency.blending_space import (
     blending_profile,
     blending_space_of,
 )
+lazy from core_pdf_cythonized._outline import glyph_outline_edges
 
 OVERPRINT_MODES = frozenset({"groups", "simulate", "auto", "ignore"})
 
@@ -320,18 +321,22 @@ class GlyphRunItem:
     """Consecutive glyph outlines of one style, each a plain fill (is_plain_fill) of a
     finite box whose path is no axis-aligned rectangle: what one PathPaintItem for each
     would be, held once. first is the first glyph's item, whose every field but seqno,
-    bbox, path and edge_array the others share; glyphs holds those four for each glyph,
-    one after another in one list, first's at its start. A display list holds a run where
-    it would hold its glyphs' items; the item of a text run that came between two of them
-    follows the run."""
+    bbox, path and edge_array the others share. glyphs holds four values for each glyph,
+    one after another in one list, first's at its start: its seqno, its bbox, its
+    outline's arrays as its font gives them (xs, ys, spans and simple, shared by every
+    showing of the glyph) and the matrix that places them. A glyph's path and edge array
+    are that outline under that matrix (glyph_outline_edges): member makes them, and so
+    does the rasterizer for each glyph it fills, so a run holds no placed outline but its
+    first's. A display list holds a run where it would hold its glyphs' items; the item of
+    a text run that came between two of them follows the run."""
 
     __slots__ = ("first", "glyphs")
 
     kind = "glyph-run"
 
-    def __init__(self, first: PathPaintItem) -> None:
+    def __init__(self, first: PathPaintItem, arrays: Any, matrix: Any) -> None:
         self.first = first
-        self.glyphs: list[Any] = [first.seqno, first.bbox, first.path, first.edge_array]
+        self.glyphs: list[Any] = [first.seqno, first.bbox, arrays, matrix]
 
     def __len__(self) -> int:
         return len(self.glyphs) >> 2
@@ -348,7 +353,12 @@ class GlyphRunItem:
         """The PathPaintItem of the glyph at index."""
         if index == 0:
             return self.first
-        seqno, bbox, path, edge_array = self.glyphs[4 * index : 4 * index + 4]
+        seqno, bbox, arrays, matrix = self.glyphs[4 * index : 4 * index + 4]
+        a, b, c, d, e, f = matrix
+        column_x, column_y, edge_array, kept, _, _ = glyph_outline_edges(
+            arrays.xs, arrays.ys, a, b, c, d, e, f, arrays.spans, arrays.simple
+        )
+        path = CapturedPath.deferred_outline(column_x, column_y, kept)
         return replace(self.first, seqno=seqno, bbox=bbox, path=path, edge_array=edge_array)
 
     def members(self) -> Iterator[PathPaintItem]:
@@ -356,7 +366,8 @@ class GlyphRunItem:
 
     def chosen(self, indexes: list[int]) -> GlyphRunItem:
         """The run of the glyphs at indexes, which are in order and not empty."""
-        run = GlyphRunItem(self.member(indexes[0]))
+        first = indexes[0]
+        run = GlyphRunItem(self.member(first), *self.glyphs[4 * first + 2 : 4 * first + 4])
         for index in indexes[1:]:
             run.glyphs.extend(self.glyphs[4 * index : 4 * index + 4])
         return run
