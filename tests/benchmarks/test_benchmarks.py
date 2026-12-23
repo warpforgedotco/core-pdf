@@ -8,7 +8,8 @@ scripts/benchmark_facades.py times against the real libraries, on files picked f
 each takes tens of milliseconds, and most are where a facade was slowest next to its library.
 Core's own extraction and rendering run on files picked for what they exercise: CJK text,
 columns, dense tables, images. test_core_render builds a page's display list;
-test_core_rasterize also draws its pixels.
+test_core_rasterize also draws its pixels. Both read a file's first page, so
+test_core_render_pages builds the display lists of PAGES pages of the files in STEADY.
 Reading a file's bytes happens outside the timed call.
 
 Each facade's main calls read the first PAGES pages of the files in STEADY, each of 15 or 16
@@ -28,7 +29,9 @@ around every measured call. Three more kinds of benchmark measure what that leav
   leaves for the next (a font's caches, the resolver's objects) is in the measurement.
   llama_index's, unstructured's and x-ray's calls take no page limit, so on those files
   they are *_document benchmarks too. test_core_render_document builds every page's display
-  list and keeps them all, so the memory shard records what composed pages hold;
+  list and keeps them all, so the memory shard records what composed pages hold, and
+  test_core_rasterize_document draws each page and lets it go before the next, so the
+  shard records the most that drawing one page takes;
 - a *_collector benchmark makes one of the calls above with the collector on, as a
   caller's process has it: a save or a clone, which allocate the most, or PAGES pages of
   text, which leave the collector a page's objects to traverse five times over;
@@ -85,6 +88,10 @@ FILES = {
     "nics-rotated": f"{PLUMBER}/nics-background-checks-2015-11-rotated.pdf",
     # An image among many path operators.
     "issue-301": "pypdf/resources/issue-301.pdf",
+    # One RGB image of 3048 by 3942 samples, drawn a fifth as wide on a page whose group blends
+    # in DeviceCMYK, so every sample is converted to the group's space. No other file here has
+    # a page group in a space other than DeviceRGB.
+    "chevron-page": "unstructured/example-docs/pdf/chevron-page.pdf",
 }
 # The pages each file has. scripts/check_benchmark_pages.py compares them with the files.
 FILE_PAGES = {
@@ -104,6 +111,7 @@ FILE_PAGES = {
     "embedded-images": 1,
     "nics-rotated": 1,
     "issue-301": 1,
+    "chevron-page": 1,
 }
 # The files every facade reads PAGES pages of: running text in columns, small-print tables
 # that change the graphics state around each string, and a paper with many fonts and figures.
@@ -238,7 +246,9 @@ def test_core_render(benchmark: Any, name: str) -> None:
     benchmark(run)
 
 
-@pytest.mark.parametrize("name", ["pr-138", "nics", "layout-parser", "embedded-images"])
+@pytest.mark.parametrize(
+    "name", ["pr-138", "nics", "layout-parser", "embedded-images", "chevron-page"]
+)
 def test_core_rasterize(benchmark: Any, name: str) -> None:
     from core_pdf import PdfDocument  # noqa: PLC0415
 
@@ -247,6 +257,22 @@ def test_core_rasterize(benchmark: Any, name: str) -> None:
     def run() -> None:
         with PdfDocument.open(source) as document:
             document.pages[0].render().rasterize()
+
+    benchmark(run)
+
+
+# The display lists of a file's first PAGES pages, as test_core_extract reads their text: past
+# the first page the fonts are loaded, so most of the time is the pages' own.
+@paged("name", ("federal-register", PAGES), ("layout-parser", PAGES), ("warn-report", PAGES))
+def test_core_render_pages(benchmark: Any, name: str, pages: int) -> None:
+    from core_pdf import PdfDocument  # noqa: PLC0415
+
+    source = data(name)
+
+    def run() -> None:
+        with PdfDocument.open(source) as document:
+            for page in document.pages[:pages]:
+                page.render()
 
     benchmark(run)
 
@@ -590,6 +616,25 @@ def test_core_render_document(benchmark: Any, name: str) -> None:
     def run() -> list[Any]:
         with PdfDocument.open(source) as document:
             return [page.render() for page in document.pages]
+
+    benchmark(run)
+
+
+# Every page's pixels, each page composed, drawn and let go before the next, as a caller draws
+# a document page by page. The memory shard's peak is then the most one page takes to draw,
+# and nothing else draws pages past a file's first. layout-parser's pages hold what costs the
+# most to draw across the upstream files: text in runs of glyph outlines, transparency groups,
+# and five figures of 1 to 7 million RGB samples under soft masks, each drawn far smaller.
+@pytest.mark.parametrize("name", ["layout-parser"])
+def test_core_rasterize_document(benchmark: Any, name: str) -> None:
+    from core_pdf import PdfDocument  # noqa: PLC0415
+
+    source = data(name)
+
+    def run() -> None:
+        with PdfDocument.open(source) as document:
+            for page in document.pages:
+                page.render().rasterize()
 
     benchmark(run)
 
