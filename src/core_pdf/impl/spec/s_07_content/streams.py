@@ -184,7 +184,11 @@ class ContentStreamExecutor:
         state = self.state
         assert frame.lexer is not None
         for name, operands in iter_content_operations(frame.lexer):
-            child = state.execute_operation(name, operands, frame.depth)
+            try:
+                child = state.execute_operation(name, operands, frame.depth)
+            except Exception as error:
+                state.operator_failed(name, error)
+                continue
             if child is not None:
                 return child
         if state.compatibility_depth:

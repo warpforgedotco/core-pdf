@@ -11,7 +11,7 @@ from math import isfinite
 from typing import Any, ClassVar
 
 from core_pdf.impl.spec.citations import cites
-from core_pdf.impl.spec.exceptions import PdfParseError
+from core_pdf.impl.spec.exceptions import PdfParseError, as_parse_error
 from core_pdf.impl.spec.s_07_content.model import (
     NON_PAINTING_RENDER_MODES,
     ContentSink,
@@ -172,6 +172,17 @@ class ContentInterpreter:
 
     def reject[T](self, error: Exception, context: str, fallback: T) -> T:
         raise error
+
+    def operator_failed(self, name: str, error: Exception) -> None:  # noqa: ARG002
+        """The one place an operator's failure is converted: error, which the handler of
+        operator name raised, goes through reject as the PdfParseError as_parse_error makes
+        of it, so that an interpreter that tolerates malformed operands skips the operator
+        and a strict one raises the same error whatever line met the bad value. What is
+        not about the file (as_parse_error gives None) is raised as it is."""
+        failure = as_parse_error(error)
+        if failure is None:
+            raise error
+        self.reject(failure, "operator", None)
 
     def append_cubic_curve(
         self, x1: float, y1: float, x2: float, y2: float, x3: float, y3: float
@@ -393,7 +404,11 @@ class ContentInterpreter:
         return self.resources if resources is None else resources
 
     def resolve_form_bbox(self, value: object) -> tuple[float, float, float, float] | None:
-        bbox = self.resolver.resolve_box(value)
+        try:
+            bbox = self.resolver.resolve_box(value)
+        except ValueError as error:
+            # A BBox that is not four numbers is declined as an absent one is.
+            return self.reject(parse_error_from(error), "form-bbox", None)
         if bbox is None:
             return self.reject(PdfParseError("Form XObject requires a BBox"), "form-bbox", None)
         return bbox

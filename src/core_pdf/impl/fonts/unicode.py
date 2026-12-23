@@ -30,6 +30,7 @@ from core_pdf.impl.fonts.program import recover_descriptor, recover_font_file
 from core_pdf.impl.fonts.program_base import GlyphProgram
 from core_pdf.impl.fonts.program_cff import CFFFont
 from core_pdf.impl.fonts.widths import recover_descendant
+from core_pdf.impl.spec.exceptions import reading_input
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 lazy from core_pdf.impl.fonts.cff_repair import (
     CFFUnicodeRepairIndex,
@@ -318,9 +319,10 @@ def parse_to_unicode(font: dict[str, Any]) -> ToUnicodeCMap | None:
     if not isinstance(to_unicode_obj, PdfStream):
         return None
     try:
-        data = to_unicode_obj.data
-        return cached_to_unicode_cmap(data if type(data) is bytes else bytes(data))
-    except PdfParseError, ValueError:
+        with reading_input("ToUnicode CMap"):
+            data = to_unicode_obj.data
+            return cached_to_unicode_cmap(data if type(data) is bytes else bytes(data))
+    except PdfParseError:
         return None
 
 

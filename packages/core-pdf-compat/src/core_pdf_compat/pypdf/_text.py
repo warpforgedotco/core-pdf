@@ -116,6 +116,18 @@ def without_font_programs(font: dict[object, object]) -> dict[object, object]:
     }
 
 
+def decode_compact_program(font: dict[object, object]) -> None:
+    """Decode a Type 1 font's compact (CFF) program, raising the FilterError of one that
+    cannot be decoded: pypdf, which reads that program, does not read the font, where
+    core's FontDecoder reads the font without it."""
+    descriptor = font.get("FontDescriptor")
+    font_file = descriptor.get("FontFile3") if isinstance(descriptor, dict) else None
+    if isinstance(font_file, PdfStream) and recover_pdf_name(
+        font_file.dictionary.get("Subtype") or ""
+    ) in {"Type1C", "OpenType"}:
+        _ = font_file.data
+
+
 INLINE_IMAGE_START = re.compile(rb"(?<!\S)BI(?=\s)")
 
 
@@ -784,6 +796,8 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         try:
             resolved_font = self.document.resolver.resolve_font_dict(font)
             try:
+                if subtype in {"Type1", "MMType1"}:
+                    decode_compact_program(resolved_font)
                 decoder = FontDecoder(resolved_font)
             except FilterError:
                 # pypdf does not read a composite font's program, so one that cannot be

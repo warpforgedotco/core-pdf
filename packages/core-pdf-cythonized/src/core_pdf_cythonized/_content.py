@@ -1174,7 +1174,16 @@ class ContentScanner:
                     layout.style = None
             elif name not in keep_layout:
                 state.text_layout = None
-            child = handler(operands, depth)
+            try:
+                child = handler(operands, depth)
+            except Exception as error:
+                # The conversion point for an operator: the interpreter declines what a
+                # malformed file raised and the next operator runs, or raises it.
+                decline = getattr(state, "operator_failed", None)
+                if decline is None:
+                    raise
+                decline(name, error)
+                continue
             if child is not None:
                 return child
 

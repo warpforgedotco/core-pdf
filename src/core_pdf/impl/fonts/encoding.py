@@ -20,6 +20,7 @@ from core_pdf.impl.fonts.helpers import (
 from core_pdf.impl.fonts.program import recover_descriptor, recover_font_file
 from core_pdf.impl.fonts.program_base import GlyphProgram
 from core_pdf.impl.fonts.widths import recover_descendant
+from core_pdf.impl.spec.exceptions import reading_input
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_09_fonts.descriptor_flags import (
     NO_DESCRIPTOR_STYLE,
@@ -199,9 +200,10 @@ def builtin_font_encoding(
     font_file = recover_font_file(recover_descriptor(font.get("FontDescriptor")), "FontFile")
     if font_file is not None:
         try:
-            encoding = parse_type1_font_program_encoding(font_file.data)
-            return encoding, bool(encoding)
-        except PdfParseError, ValueError:
+            with reading_input("Type 1 font encoding"):
+                encoding = parse_type1_font_program_encoding(font_file.data)
+                return encoding, bool(encoding)
+        except PdfParseError:
             return {}, False
     return {}, False
 
@@ -240,8 +242,9 @@ def parse_encoding(
     match encoding_obj:
         case PdfStream():
             try:
-                cmap = CMapDecoder(encoding_obj.data, usecmap_resolver=resolve_cmap_resource)
-            except PdfParseError, ValueError:
+                with reading_input("embedded CMap"):
+                    cmap = CMapDecoder(encoding_obj.data, usecmap_resolver=resolve_cmap_resource)
+            except PdfParseError:
                 cmap = None
         case dict():
             base_encoding = recover_pdf_name(encoding_obj.get("BaseEncoding"))
