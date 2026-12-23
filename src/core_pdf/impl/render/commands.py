@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,7 +22,7 @@ from core_pdf.impl.render.model import DEFAULT_MITER_LIMIT, PathPaintKind
 from core_pdf.impl.spec.s_07_content.model import NON_PAINTING_RENDER_MODES
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
 from core_pdf.impl.spec.s_08_graphics.geometry import unit_square_placement
-lazy from core_pdf_cythonized._outline import glyph_outline_edges
+lazy from core_pdf_cythonized._outline import extend_glyph_run, glyph_outline_edges
 
 PAINT_KINDS_BY_MODE = {
     0: PathPaintKind.FILL,
@@ -30,8 +30,6 @@ PAINT_KINDS_BY_MODE = {
     1: PathPaintKind.STROKE,
     5: PathPaintKind.STROKE,
 }
-# The value lower_glyphs returns when the commands run out.
-END_OF_COMMANDS: Any = object()
 # How lower_glyphs holds a glyph's item in the display list.
 ALONE, PLAIN_FILL, RUN_FIRST, IN_RUN = range(4)
 
@@ -51,6 +49,7 @@ class GlyphStyleLowering:
         "outline_arrays",
         "paint_kind",
         "plain_fill",
+        "batched",
         "fields",
         "miter_limit",
         "stroke_matrix",
@@ -76,6 +75,15 @@ class GlyphStyleLowering:
             paint_kind is PathPaintKind.FILL
             and style.fill_pattern is None
             and declared_blend(style.blend_mode) is None
+        )
+        # Whether extend_glyph_run may add its glyphs to an open run of the style: each
+        # that paints its outline is a plain fill, and none adds to the text clip.
+        self.batched = (
+            self.plain_fill
+            and self.paints
+            and self.outline_paints
+            and mode < 4
+            and self.outline_arrays is not None
         )
         self.fields = display_list.glyph_paint_fields_of(style)
         self.fill_overprint = (
@@ -128,26 +136,26 @@ class ProgramLowering:
         self.style_lowering: GlyphStyleLowering | None = None
 
     def lower(self, commands: tuple[PageCommand, ...]) -> None:
-        iterator = iter(commands)
-        command = next(iterator, END_OF_COMMANDS)
-        while command is not END_OF_COMMANDS:
-            if type(command) is GlyphObservation:
-                command = self.lower_glyphs(command, iterator)
-                continue
+        index = 0
+        count = len(commands)
+        while index < count:
+            command = commands[index]
             command_type = type(command)
+            if command_type is GlyphObservation:
+                index = self.lower_glyphs(commands, index)
+                continue
+            index += 1
             if (
                 command_type is not CapturedTextBoundary
                 and not self.include_text
                 and self.glyph_scope_depth
             ):
-                command = next(iterator, END_OF_COMMANDS)
                 continue
             lowering = COMMAND_LOWERINGS.get(command_type)
             if lowering is None:
                 lowering = inherited_lowering(command_type)
             lowering(self, command)
-            command = next(iterator, END_OF_COMMANDS)
-        self.finish_text(len(commands))
+        self.finish_text(count)
 
     def flush_text_clip(self, seqno: int) -> None:
         subpaths = self.text.clipping_subpaths
@@ -221,21 +229,23 @@ class ProgramLowering:
         )
 
     def lower_glyph(self, glyph: GlyphObservation) -> None:
-        self.lower_glyphs(glyph, iter(()))
+        self.lower_glyphs((glyph,), 0)
 
-    def lower_glyphs(self, glyph: GlyphObservation, commands: Iterator[PageCommand]) -> Any:
-        """Lower glyph and the glyphs and text runs that follow it in commands; return the
-        first other command after them, or END_OF_COMMANDS.
+    def lower_glyphs(self, commands: tuple[PageCommand, ...], index: int) -> int:
+        """Lower the glyph at commands[index] and the glyphs and text runs that follow it;
+        return the index of the first other command after them, len(commands) if none.
 
         Each glyph whose outline the font gives becomes a path item; glyphs in a clipping
         render mode add their outline to the text clip; any other glyph that paints
         becomes a bitmap item.
         """
+        count = len(commands)
         if not self.include_text and self.glyph_scope_depth:
-            for command in commands:
-                if type(command) is not GlyphObservation:
-                    return command
-            return END_OF_COMMANDS
+            index += 1
+            while index < count and type(commands[index]) is GlyphObservation:
+                index += 1
+            return index
+        glyph: Any = commands[index]
         include_text = self.include_text
         explicit_boundaries = self.explicit_text_boundaries
         display_list = self.display_list
@@ -244,6 +254,7 @@ class ProgramLowering:
         append_plain_fill = display_list.append_plain_fill
         scans = display_list.open_group_scans
         build_item = PATH_PAINT_LAYOUT.build
+        deferred_outline = CapturedPath.deferred_outline
         text = self.text
         lowering = self.style_lowering
         while True:
@@ -301,7 +312,7 @@ class ProgramLowering:
                         arrays.xs, arrays.ys, a, b, c, d, e, f, arrays.spans, arrays.simple
                     )
                     if edge_array is not None:
-                        path = CapturedPath.deferred_outline(column_x, column_y, kept)
+                        path = deferred_outline(column_x, column_y, kept)
                         if mode >= 4:
                             text.clipping_subpaths.extend(path.subpaths)
                         if lowering.outline_paints and visible is not False:
@@ -333,7 +344,9 @@ class ProgramLowering:
                                         # takes this box in, as append_plain_fill would.
                                         if scans and scans[-1].end > display_list.open_run_index:
                                             scans[-1].widen(x0, y0, x1, y1)
-                                        display_list.run_extend((seqno, bounds, path, edge_array))
+                                        display_list.run_glyphs.extend(
+                                            (seqno, bounds, path, edge_array)
+                                        )
                                         held = IN_RUN
                                     else:
                                         held = RUN_FIRST
@@ -367,13 +380,41 @@ class ProgramLowering:
             finally:
                 if glyph_group_open:
                     display_list.append_group_end(seqno)
-            command = next(commands, END_OF_COMMANDS)
-            # A text run's item comes between its glyphs' items.
-            while type(command) is TextRun:
+            index += 1
+            while True:
+                if (
+                    lowering.batched
+                    and display_list.open_run_key is lowering
+                    and display_list.run_tail == len(items)
+                    and not text.group_pending
+                    and (text.group_open or not explicit_boundaries)
+                ):
+                    # A glyph of this style that paints its outline now would join the
+                    # open run above: no group to open, no clip, and an item that differs
+                    # from the run's first in four values. The kernel adds such glyphs to
+                    # the run, up to the first command it leaves to this loop; the open
+                    # group's scan, if it has read the run, takes their boxes in.
+                    index, box = extend_glyph_run(
+                        commands,
+                        index,
+                        GlyphObservation,
+                        style,
+                        lowering.outline_arrays,
+                        deferred_outline,
+                        display_list.run_glyphs,
+                    )
+                    if box is not None and scans and scans[-1].end > display_list.open_run_index:
+                        scans[-1].widen(*box)
+                if index == count:
+                    return index
+                command = commands[index]
+                # A text run's item comes between its glyphs' items, and leaves a run open.
+                if type(command) is not TextRun:
+                    break
                 self.lower_text_run(command)
-                command = next(commands, END_OF_COMMANDS)
+                index += 1
             if type(command) is not GlyphObservation:
-                return command
+                return index
             glyph = command
 
     def append_glyph_bitmap(self, glyph: GlyphObservation) -> None:
