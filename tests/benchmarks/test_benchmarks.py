@@ -27,7 +27,8 @@ around every measured call. Three more kinds of benchmark measure what that leav
 - a *_document benchmark reads every page of a file of 15 or 16 pages, so what one page
   leaves for the next (a font's caches, the resolver's objects) is in the measurement.
   llama_index's, unstructured's and x-ray's calls take no page limit, so on those files
-  they are *_document benchmarks too;
+  they are *_document benchmarks too. test_core_render_document builds every page's display
+  list and keeps them all, so the memory shard records what composed pages hold;
 - a *_collector benchmark makes one of the calls above with the collector on, as a
   caller's process has it: a save or a clone, which allocate the most, or PAGES pages of
   text, which leave the collector a page's objects to traverse five times over;
@@ -573,6 +574,22 @@ def test_core_document(benchmark: Any, name: str) -> None:
     def run() -> None:
         with PdfDocument.open(source) as document:
             document.extract()
+
+    benchmark(run)
+
+
+# Every page's display list, each kept until the last is built, as a caller holds them that
+# composes a document before it draws any of it. The memory shard's peak is then what composed
+# pages keep. federal-register is running text: nearly all a page of it holds is glyph outlines.
+@pytest.mark.parametrize("name", ["federal-register"])
+def test_core_render_document(benchmark: Any, name: str) -> None:
+    from core_pdf import PdfDocument  # noqa: PLC0415
+
+    source = data(name)
+
+    def run() -> list[Any]:
+        with PdfDocument.open(source) as document:
+            return [page.render() for page in document.pages]
 
     benchmark(run)
 
