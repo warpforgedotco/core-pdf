@@ -233,7 +233,8 @@ class DisplayList:
         self.open_group_scans: list[PlainFillScan] = []
         # The glyph run the next glyph of open_run_key's style joins, at open_run_index in
         # items, while only text items follow it there: while run_tail is len(items);
-        # run_glyphs is its list, which takes a glyph's seqno, box, path and edge array.
+        # run_glyphs is its list, which takes a glyph's seqno, box, outline arrays and
+        # matrix.
         self.run_glyphs: list[Any] = []
         self.open_run_key: object = None
         self.open_run_index = -1
@@ -469,18 +470,27 @@ class DisplayList:
         items.append(item)
 
     def begin_glyph_run(
-        self, key: object, item: PathPaintItem, bx0: float, by0: float, bx1: float, by1: float
+        self,
+        key: object,
+        item: PathPaintItem,
+        arrays: Any,
+        matrix: Any,
+        bx0: float,
+        by0: float,
+        bx1: float,
+        by1: float,
     ) -> None:
         """Append a glyph run of item, a plain fill (is_plain_fill) of the finite box bx0,
-        by0, bx1, by1, as append_plain_fill appends the item; ProgramLowering.lower_glyphs
-        adds the glyphs of key's style that follow to it while it is open."""
+        by0, bx1, by1 whose path is arrays, its glyph's outline, under matrix, as
+        append_plain_fill appends the item; ProgramLowering.lower_glyphs adds the glyphs
+        of key's style that follow to it while it is open."""
         items = self.items
         scans = self.open_group_scans
         if scans:
             scan = scans[-1]
             if scan.end == len(items):
                 scan.add_box(bx0, by0, bx1, by1)
-        run = GlyphRunItem(item)
+        run = GlyphRunItem(item, arrays, matrix)
         self.run_glyphs = run.glyphs
         self.open_run_key = key
         self.open_run_index = len(items)

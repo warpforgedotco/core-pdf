@@ -225,18 +225,12 @@ def _placed_outline(
 
 
 def extend_glyph_run(
-    commands: tuple,
-    start: cython.Py_ssize_t,
-    glyph_type: type,
-    style,
-    outline_arrays,
-    deferred_outline,
-    glyphs: list,
+    commands: tuple, start: cython.Py_ssize_t, glyph_type: type, style, outline_arrays, glyphs: list
 ):
-    """Add to glyphs, a glyph run's list (seqno, box, path and edge array for each glyph),
-    the glyphs from commands[start] on that continue the run: instances of glyph_type of
-    this very style that paint, whose outline outline_arrays gives and deferred_outline
-    makes a path of, kept whole with finite bounds, and not one contour of four points,
+    """Add to glyphs, a glyph run's list (seqno, box, outline arrays and matrix for each
+    glyph), the glyphs from commands[start] on that continue the run: instances of
+    glyph_type of this very style that paint, whose outline outline_arrays gives, placed
+    by the glyph's matrix whole and with finite bounds, and not one contour of four points,
     which may be a rectangle and then is no member of a run. Return the index of the first
     command left, for the caller to lower, and the union of the boxes added, None if none
     was, taken as PlainFillScan.widen takes them one by one.
@@ -293,11 +287,10 @@ def extend_glyph_run(
             span = kept[0]
             if span[1] - span[0] == 4:
                 break
-        path = deferred_outline(column_x, column_y, kept)
         glyphs.append(glyph.seqno)
         glyphs.append(bounds)
-        glyphs.append(path)
-        glyphs.append(edges)
+        glyphs.append(arrays)
+        glyphs.append(transform)
         if not found:
             found = True
             low_x, low_y, high_x, high_y = x0, y0, x1, y1

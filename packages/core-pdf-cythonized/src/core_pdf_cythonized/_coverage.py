@@ -2548,6 +2548,24 @@ def fill_glyph_knockout_at(
     )
 
 
+GLYPH_OUTLINE_EDGES = None
+
+
+@cython.cfunc
+def placed_edges(arrays, matrix) -> object:
+    """The edge array of a glyph outline's arrays under matrix, as glyph_outline_edges
+    gives it for a display item: what a glyph run holds the two in place of."""
+    global GLYPH_OUTLINE_EDGES
+    if GLYPH_OUTLINE_EDGES is None:
+        from core_pdf_cythonized._outline import glyph_outline_edges  # noqa: PLC0415
+
+        GLYPH_OUTLINE_EDGES = glyph_outline_edges
+    a, b, c, d, e, f = matrix
+    return GLYPH_OUTLINE_EDGES(arrays.xs, arrays.ys, a, b, c, d, e, f, arrays.spans, arrays.simple)[
+        2
+    ]
+
+
 def fill_glyph_run(
     glyphs: list,
     start: cython.Py_ssize_t,
@@ -2572,7 +2590,8 @@ def fill_glyph_run(
 ):
     """Fill the outlines of the glyphs of a run from the one at start on, one after another
     as the rasterizer's paint_glyph_fill does a glyph at a time. glyphs is a GlyphRunItem's
-    list, four values a glyph: its page box is the second and its edge array the fourth.
+    list, four values a glyph: its page box is the second, and its edge array is made here
+    of the third and fourth, its outline's arrays placed by its matrix (placed_edges).
     Each is filled within its box clipped to clip_box (None for no clip) on a page_width
     x page_height pixel grid: by fill_glyph_coverage_at on target, source_alpha and
     source_shape, or, in a knockout group, by fill_glyph_knockout_at on destination,
@@ -2660,8 +2679,8 @@ def fill_glyph_run(
         iy1 = _grid_index(fy1, page_height)
         if ix1 <= ix0 or iy1 <= iy0:
             break
-        edges = glyphs[4 * index + 3]
-        if len(edges) == 0:
+        edges = placed_edges(glyphs[4 * index + 2], glyphs[4 * index + 3])
+        if edges is None or len(edges) == 0:
             break
         elementary = knockout
         if tracked:
