@@ -32,6 +32,8 @@ PAINT_KINDS_BY_MODE = {
 }
 # The value lower_glyphs returns when the commands run out.
 END_OF_COMMANDS: Any = object()
+# How lower_glyphs holds a glyph's item in the display list.
+ALONE, PLAIN_FILL, RUN_FIRST, IN_RUN = range(4)
 
 
 class GlyphStyleLowering:
@@ -237,8 +239,10 @@ class ProgramLowering:
         include_text = self.include_text
         explicit_boundaries = self.explicit_text_boundaries
         display_list = self.display_list
-        append_item = display_list.items.append
+        items = display_list.items
+        append_item = items.append
         append_plain_fill = display_list.append_plain_fill
+        scans = display_list.open_group_scans
         build_item = PATH_PAINT_LAYOUT.build
         text = self.text
         lowering = self.style_lowering
@@ -301,32 +305,61 @@ class ProgramLowering:
                         if mode >= 4:
                             text.clipping_subpaths.extend(path.subpaths)
                         if lowering.outline_paints and visible is not False:
-                            # PathPaintItem's __init__ only assigns its fields, in this
-                            # order.
-                            item = build_item(
-                                (
-                                    lowering.paint_kind,
-                                    seqno,
-                                    path.bbox() if dropped else bounds,
-                                    path,
-                                    *lowering.fields,
-                                    edge_array,
-                                    lowering.miter_limit,
-                                    lowering.stroke_matrix,
-                                    lowering.fill_overprint,
-                                    lowering.stroke_overprint,
-                                )
-                            )
+                            # How the glyph's item is held: alone; alone as a plain fill
+                            # of a finite box; as the first of a glyph run; in the open run.
+                            held = ALONE
                             if lowering.plain_fill and not dropped and bounds is not None:
                                 # The bounds are floats; x - x is 0.0 for each only when
                                 # all four are finite.
                                 x0, y0, x1, y1 = bounds
                                 if x0 - x0 + (y0 - y0) + (x1 - x1) + (y1 - y1) == 0.0:
+                                    if (
+                                        len(kept) == 1
+                                        and kept[0][1] - kept[0][0] == 4
+                                        and path.axis_aligned_rect() is not None
+                                    ):
+                                        # A rectangle, which only an outline of one
+                                        # contour of four points can be
+                                        # (deferred_axis_aligned_rect), is filled as one.
+                                        held = PLAIN_FILL
+                                    elif (
+                                        display_list.open_run_key is lowering
+                                        and display_list.run_tail == len(items)
+                                    ):
+                                        # Its item would differ from the run's first only
+                                        # in these four. The open group's scan is the one
+                                        # open when the run began, as a group's beginning
+                                        # or end closes a run: if it has read the run, it
+                                        # takes this box in, as append_plain_fill would.
+                                        if scans and scans[-1].end > display_list.open_run_index:
+                                            scans[-1].widen(x0, y0, x1, y1)
+                                        display_list.run_extend((seqno, bounds, path, edge_array))
+                                        held = IN_RUN
+                                    else:
+                                        held = RUN_FIRST
+                            if held is not IN_RUN:
+                                # PathPaintItem's __init__ only assigns its fields, in
+                                # this order.
+                                item = build_item(
+                                    (
+                                        lowering.paint_kind,
+                                        seqno,
+                                        path.bbox() if dropped else bounds,
+                                        path,
+                                        *lowering.fields,
+                                        edge_array,
+                                        lowering.miter_limit,
+                                        lowering.stroke_matrix,
+                                        lowering.fill_overprint,
+                                        lowering.stroke_overprint,
+                                    )
+                                )
+                                if held is RUN_FIRST:
+                                    display_list.begin_glyph_run(lowering, item, x0, y0, x1, y1)
+                                elif held is PLAIN_FILL:
                                     append_plain_fill(item, x0, y0, x1, y1)
                                 else:
                                     append_item(item)
-                            else:
-                                append_item(item)
                     elif include_text and glyph.text_render_mode not in NON_PAINTING_RENDER_MODES:
                         self.append_glyph_bitmap(glyph)
                 elif include_text and glyph.text_render_mode not in NON_PAINTING_RENDER_MODES:

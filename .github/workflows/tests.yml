@@ -331,6 +331,7 @@ jobs:
           $run/check_strokes.py
           $run/check_rect_routes.py
           $run/check_stroked_text.py
+          $run/check_glyph_run_items.py
           $run/check_mesh_shading.py
           $run/check_pdf_functions.py
           $run/check_soft_masks.py

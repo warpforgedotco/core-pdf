@@ -13,6 +13,8 @@ from cython.cimports.core_pdf_cythonized._alpha_blend import (
 from cython.cimports.core_pdf_cythonized._byte_clamp import unit_to_byte
 from cython.cimports.core_pdf_cythonized._coverage import (
     DENSE_CELLS,
+    RUN_BOX_VALUES,
+    RUN_BOXES,
     STACK_CELLS,
     STACK_EDGE_VALUES,
     STACK_EDGES,
@@ -22,7 +24,7 @@ from cython.cimports.core_pdf_cythonized._coverage import (
 from cython.cimports.core_pdf_cythonized._knockout_math import knockout_component
 from cython.cimports.core_pdf_cythonized._pymath import py_max, py_min
 from cython.cimports.cpython.mem import PyMem_Free, PyMem_Malloc
-from cython.cimports.libc.math import INFINITY, NAN, ceil, fabs, floor, rint
+from cython.cimports.libc.math import INFINITY, NAN, ceil, fabs, floor, isfinite, rint
 from cython.cimports.libc.stdlib import qsort
 from cython.cimports.libc.string import memcpy, memset
 
@@ -2031,6 +2033,39 @@ def fill_glyph_coverage_at(
     shape_scale: cython.double,
 ):
     """fill_glyph_coverage over whole planes, painting the width x height window at (ix0, iy0)."""
+    return _glyph_coverage_at(
+        edges,
+        crop_x0,
+        crop_y1,
+        scale,
+        ix0,
+        iy0,
+        width,
+        height,
+        rgba,
+        target,
+        source_alpha,
+        source_shape,
+        shape_scale,
+    )
+
+
+@cython.cfunc
+def _glyph_coverage_at(
+    edges: object,
+    crop_x0: cython.double,
+    crop_y1: cython.double,
+    scale: cython.double,
+    ix0: cython.Py_ssize_t,
+    iy0: cython.Py_ssize_t,
+    width: cython.int,
+    height: cython.int,
+    rgba: object,
+    target: object,
+    source_alpha: object,
+    source_shape: object,
+    shape_scale: cython.double,
+) -> object:
     pixels = cython.declare(BytePlane)
     alpha_plane: FloatPlane = FloatPlane(cython.NULL, 0, 0)
     shape_plane: FloatPlane = FloatPlane(cython.NULL, 0, 0)
@@ -2495,6 +2530,255 @@ def fill_glyph_knockout_at(
     shape_scale: cython.double,
 ):
     """fill_glyph_knockout over whole planes, painting the width x height window at (ix0, iy0)."""
+    return _glyph_knockout_at(
+        edges,
+        crop_x0,
+        crop_y1,
+        scale,
+        ix0,
+        iy0,
+        width,
+        height,
+        rgba,
+        destination,
+        backdrop,
+        group_alpha,
+        parent_shape,
+        shape_scale,
+    )
+
+
+def fill_glyph_run(
+    glyphs: list,
+    start: cython.Py_ssize_t,
+    crop_x0: cython.double,
+    crop_y1: cython.double,
+    scale: cython.double,
+    page_width: cython.Py_ssize_t,
+    page_height: cython.Py_ssize_t,
+    clip_box,
+    rgba,
+    shape_scale: cython.double,
+    target,
+    source_alpha,
+    source_shape,
+    knockout: cython.bint,
+    painted,
+    limit: cython.Py_ssize_t,
+    destination,
+    backdrop,
+    group_alpha,
+    parent_shape,
+):
+    """Fill the outlines of the glyphs of a run from the one at start on, one after another
+    as the rasterizer's paint_glyph_fill does a glyph at a time. glyphs is a GlyphRunItem's
+    list, four values a glyph: its page box is the second and its edge array the fourth.
+    Each is filled within its box clipped to clip_box (None for no clip) on a page_width
+    x page_height pixel grid: by fill_glyph_coverage_at on target, source_alpha and
+    source_shape, or, in a knockout group, by fill_glyph_knockout_at on destination,
+    backdrop, group_alpha and parent_shape where the glyph's pixel box meets one of
+    painted, the boxes the group's earlier members painted (every glyph, for painted
+    None), each box painted then joining painted, which is emptied to the whole page at
+    limit boxes.
+
+    Returns (stop, window). stop is the index of the first glyph left unpainted, the
+    count when there is none: one whose box the clip or the grid leaves nothing of or
+    that is not finite there, one without edges, or one the knockout group cannot take
+    for want of a backdrop (backdrop None). With rgba None it is instead ~index of the
+    first glyph that needs the colour. window is (y0, y1, x0, x1), the union of the
+    pixel boxes drawn in, or None.
+    """
+    count: cython.Py_ssize_t = len(glyphs) >> 2
+    index: cython.Py_ssize_t = start
+    known: cython.Py_ssize_t = 0
+    slot: cython.Py_ssize_t
+    boxes = cython.declare(cython.Py_ssize_t[RUN_BOX_VALUES])
+    tracked: cython.bint = knockout and painted is not None
+    clipped: cython.bint = clip_box is not None
+    needs_color: cython.bint = False
+    elementary: cython.bint
+    drew: cython.bint = False
+    x0: cython.double
+    y0: cython.double
+    x1: cython.double
+    y1: cython.double
+    cx0: cython.double = 0.0
+    cy0: cython.double = 0.0
+    cx1: cython.double = 0.0
+    cy1: cython.double = 0.0
+    fx0: cython.double
+    fy0: cython.double
+    fx1: cython.double
+    fy1: cython.double
+    ix0: cython.Py_ssize_t
+    iy0: cython.Py_ssize_t
+    ix1: cython.Py_ssize_t
+    iy1: cython.Py_ssize_t
+    wx0: cython.Py_ssize_t = 0
+    wy0: cython.Py_ssize_t = 0
+    wx1: cython.Py_ssize_t = 0
+    wy1: cython.Py_ssize_t = 0
+    if tracked:
+        known = len(painted)
+        if known >= RUN_BOXES or limit >= RUN_BOXES:
+            return start, None
+        for slot in range(known):
+            box = painted[slot]
+            boxes[4 * slot] = box[0]
+            boxes[4 * slot + 1] = box[1]
+            boxes[4 * slot + 2] = box[2]
+            boxes[4 * slot + 3] = box[3]
+    if clipped:
+        cx0 = clip_box[0]
+        cy0 = clip_box[1]
+        cx1 = clip_box[2]
+        cy1 = clip_box[3]
+    while index < count:
+        bbox = glyphs[4 * index + 1]
+        x0 = bbox[0]
+        y0 = bbox[1]
+        x1 = bbox[2]
+        y1 = bbox[3]
+        if clipped:
+            # intersect_box: max and min as Python's, which keep the first of two equals.
+            x0 = py_max(x0, cx0)
+            y0 = py_max(y0, cy0)
+            x1 = py_min(x1, cx1)
+            y1 = py_min(y1, cy1)
+            if x1 <= x0 or y1 <= y0:
+                break
+        # DeviceGrid.page_box_to_pixels.
+        fx0 = floor((x0 - crop_x0) * scale)
+        fx1 = ceil((x1 - crop_x0) * scale)
+        fy0 = floor((crop_y1 - y1) * scale)
+        fy1 = ceil((crop_y1 - y0) * scale)
+        if not (isfinite(fx0) and isfinite(fx1) and isfinite(fy0) and isfinite(fy1)):
+            break
+        ix0 = _grid_index(fx0, page_width)
+        ix1 = _grid_index(fx1, page_width)
+        iy0 = _grid_index(fy0, page_height)
+        iy1 = _grid_index(fy1, page_height)
+        if ix1 <= ix0 or iy1 <= iy0:
+            break
+        edges = glyphs[4 * index + 3]
+        if len(edges) == 0:
+            break
+        elementary = knockout
+        if tracked:
+            # A fill painting pixels no earlier member touched needs no elementary group.
+            elementary = False
+            for slot in range(known):
+                if (
+                    ix0 < boxes[4 * slot + 2]
+                    and boxes[4 * slot] < ix1
+                    and iy0 < boxes[4 * slot + 3]
+                    and boxes[4 * slot + 1] < iy1
+                ):
+                    elementary = True
+                    break
+        if elementary and backdrop is None:
+            break
+        if rgba is None:
+            needs_color = True
+            break
+        if elementary:
+            drawn = _glyph_knockout_at(
+                edges,
+                crop_x0,
+                crop_y1,
+                scale,
+                ix0,
+                iy0,
+                cython.cast(cython.int, ix1 - ix0),
+                cython.cast(cython.int, iy1 - iy0),
+                rgba,
+                destination,
+                backdrop,
+                group_alpha,
+                parent_shape,
+                shape_scale,
+            )
+        else:
+            drawn = _glyph_coverage_at(
+                edges,
+                crop_x0,
+                crop_y1,
+                scale,
+                ix0,
+                iy0,
+                cython.cast(cython.int, ix1 - ix0),
+                cython.cast(cython.int, iy1 - iy0),
+                rgba,
+                target,
+                source_alpha,
+                source_shape,
+                shape_scale,
+            )
+        if drawn is not None:
+            if not drew:
+                drew = True
+                wx0 = ix0
+                wy0 = iy0
+                wx1 = ix1
+                wy1 = iy1
+            else:
+                if ix0 < wx0:
+                    wx0 = ix0
+                if iy0 < wy0:
+                    wy0 = iy0
+                if ix1 > wx1:
+                    wx1 = ix1
+                if iy1 > wy1:
+                    wy1 = iy1
+        if tracked and (not elementary or drawn is not None):
+            if known >= limit:
+                painted.clear()
+                painted.append((0, 0, page_width, page_height))
+                known = 1
+                boxes[0] = 0
+                boxes[1] = 0
+                boxes[2] = page_width
+                boxes[3] = page_height
+            else:
+                painted.append((ix0, iy0, ix1, iy1))
+                boxes[4 * known] = ix0
+                boxes[4 * known + 1] = iy0
+                boxes[4 * known + 2] = ix1
+                boxes[4 * known + 3] = iy1
+                known += 1
+        index += 1
+    return (~index if needs_color else index), ((wy0, wy1, wx0, wx1) if drew else None)
+
+
+@cython.cfunc
+@cython.inline
+@cython.exceptval(check=False)
+def _grid_index(value: cython.double, size: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    """A finite, whole pixel coordinate kept within 0..size, as page_box_to_pixels keeps it."""
+    if value > size:
+        return size
+    if value < 0:
+        return 0
+    return cython.cast(cython.Py_ssize_t, value)
+
+
+@cython.cfunc
+def _glyph_knockout_at(
+    edges: object,
+    crop_x0: cython.double,
+    crop_y1: cython.double,
+    scale: cython.double,
+    ix0: cython.Py_ssize_t,
+    iy0: cython.Py_ssize_t,
+    width: cython.int,
+    height: cython.int,
+    rgba: object,
+    destination: object,
+    backdrop: object,
+    group_alpha: object,
+    parent_shape: object,
+    shape_scale: cython.double,
+) -> object:
     target = cython.declare(BytePlane)
     base = cython.declare(BytePlane)
     alpha_plane = cython.declare(FloatPlane)
