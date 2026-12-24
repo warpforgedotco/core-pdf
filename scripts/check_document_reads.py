@@ -17,6 +17,10 @@ array of them, each optionally followed by a revision number, and any of them ma
 by reference (14.7.6). Every form must give the attributes, and of several objects the one
 with the highest revision.
 
+pages: the pages found by scanning a file whose page tree is damaged come in the order of
+the file, whatever each page holds. A closed document must refuse to give its pages rather
+than give none.
+
 uv run --all-packages python scripts/check_document_reads.py
 """
 
@@ -31,6 +35,7 @@ from typing import Any
 
 from core_pdf import PdfDocument
 from core_pdf.cli import main as command
+from core_pdf.impl.base.exceptions import PdfDocumentClosedError
 
 FONT = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"
 WIDGET = b"/Type/Annot/Subtype/Widget/Rect[10 10 100 30]"
@@ -256,8 +261,49 @@ def plain(value: object) -> object:
     return getattr(value, "value", value)
 
 
+# pages
+
+
+def check_pages() -> list[str]:
+    failures = []
+    # Three pages under a page tree that also holds an object that is no page, so the pages
+    # are found by scanning. The second has annotations, which the others do not.
+    bodies = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[10 0 R 12 0 R 14 0 R 20 0 R]/Count 3>>",
+        5: FONT,
+        20: b"<</Foo 1>>",
+    }
+    for index, extra in enumerate((b"", b"/Annots[]", b"")):
+        number = 10 + 2 * index
+        bodies[number] = (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents %d 0 R"
+            b"/Resources<</Font<</F 5 0 R>>>>%b>>" % (number + 1, extra)
+        )
+        bodies[number + 1] = stream(b"", b"BT /F 12 Tf 20 40 Td (Page %d) Tj ET" % (index + 1))
+    with PdfDocument.open(table_file(bodies)) as opened:
+        texts = ["".join(run.text for run in page.chars) for page in opened.pages]
+    if texts != ["Page 1", "Page 2", "Page 3"]:
+        failures.append(f"pages, found by scanning: in the order {texts}")
+
+    closed = PdfDocument(document())
+    count = len(closed.pages)
+    closed.close()
+    for name, read in (("pages", lambda: closed.pages), ("page_count()", closed.page_count)):
+        try:
+            found = read()
+        except PdfDocumentClosedError:
+            continue
+        failures.append(f"pages, after close: {name} gave {found!r}, where there were {count}")
+    unread = PdfDocument(document())
+    unread.close()
+    if outcome(lambda: unread.pages) != "PdfDocumentClosedError":
+        failures.append("pages, after close: a document never read gave its pages")
+    return failures
+
+
 def main() -> int:
-    checks = (check_no_pages, check_fields, check_attributes)
+    checks = (check_no_pages, check_fields, check_attributes, check_pages)
     failures = []
     for check in checks:
         try:

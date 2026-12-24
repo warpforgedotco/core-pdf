@@ -378,6 +378,10 @@ class PdfDocument(Generic[PageT]):
 
     @property
     def pages(self) -> tuple[PageT, ...]:
+        # A closed document has let go of its bytes, and would read as one with no pages.
+        # One that is closing still serves the operations that hold it.
+        if self._closed:
+            raise PdfDocumentClosedError("PDF document is closed")
         return self.caches.get("pages", self.build_page_tree)
 
     @property

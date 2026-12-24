@@ -17,7 +17,8 @@ the same calls.
 
 A document without pages extracts to a `Document` with none, and `extract_images()` gives
 nothing; a selection that names a page it lacks raises `IndexError`, and one that names no
-page raises `ValueError`.
+page raises `ValueError`. Once a document is closed, `pages`, `page_count()` and the
+extraction calls raise `PdfDocumentClosedError`.
 
 ## Page coordinates and physical size
 
