@@ -12,11 +12,11 @@ one block when it is drawn into one pixel.
 
 This reduces random grids of 1 to 4 channels, packed and not, to targets that take each
 route, and grids of 255 and random grids of more than 2**32 / 255 samples a block, of more
-rows and of more columns than that, and compares each with the sums numpy makes in 64
-bits. It draws a 4200 x 4200 white image into one pixel of a black page, which must be
-white. And it gives the kernel block edges it cannot honour, out of order, before the grid
-and past it, which it must refuse, and a block of no rows or columns, which is zero and
-reads nothing.
+rows and of more columns than that, and of exactly as many as fit and a column more, and
+compares each with the sums numpy makes in 64 bits. It draws a 4200 x 4200 white image
+into one pixel of a black page, which must be white. And it gives the kernel block edges
+it cannot honour, out of order, before the grid and past it, which it must refuse, and a
+block of no rows or columns, which is zero and reads nothing.
 
 uv run --all-packages python scripts/check_image_downsample.py
 """
@@ -113,6 +113,12 @@ def check_large() -> tuple[int, list[str]]:
         one,
         edges(FITS + 1, 1),
     )
+    # FITS is 65537 x 257: the largest block the rows are summed first for, whose sum is
+    # the largest 32 bits hold, and one of a column more, which goes block by block.
+    most = numpy.full((65537, 258, 1), 255, dtype=numpy.uint8)
+    cases["65537 x 257 of 255 to one pixel"] = (most[:, :257], edges(65537, 1), edges(257, 1))
+    cases["65537 x 258 of 255 to one pixel"] = (most, edges(65537, 1), edges(258, 1))
+    cases["65537 x 258 of 255 to 1 x 2"] = (most, edges(65537, 1), edges(258, 2))
     failures = []
     for name, (grid, rows, columns) in cases.items():
         failures += differs(name, grid, rows, columns)
