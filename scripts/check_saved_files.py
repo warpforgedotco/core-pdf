@@ -21,6 +21,11 @@ subsection (7.5.4), and an entry it removes must be gone when the file is opened
 reals: a real must be written as a token that reads back as a real: one too large for an
 integer keeps a fraction digit, and none is larger than the largest a file may hold.
 
+origins: readers count the offsets of a file whose %PDF- header has bytes before it from the
+header. An update of such a file must count the same way, so that the bytes from the header
+on are a file with a correct table; a file that counts from its first byte keeps doing so;
+and a rewrite starts at the header and keeps its version.
+
 uv run --all-packages python scripts/check_saved_files.py
 """
 
@@ -44,6 +49,7 @@ FONT = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"
 TEXT = "Kept"
 JBIG2_FILE = Path("tests/upstream/pdfminer.six/samples/contrib/pdf-with-jbig2.pdf")
 MAX_REAL = 3.4028234663852886e38
+JUNK = b"bytes before the header\n"
 
 
 def stream(dictionary: bytes, data: bytes) -> bytes:
@@ -390,6 +396,59 @@ def check_reals() -> list[str]:
     return failures
 
 
+# origins
+
+
+def rotated(source: bytes, **options: Any) -> bytes:
+    with PdfDocument.open(source) as document:
+        editor = EditableDocument(document)
+        editor.edit_object(PdfReference(3, 0))["Rotate"] = 90
+        return bytes(editor.save_incremental(**options))
+
+
+def rotation(data: bytes) -> object:
+    try:
+        with PdfDocument.open(data) as document:
+            return document.pages[0].rotation
+    except Exception as error:  # noqa: BLE001
+        return f"{type(error).__name__}: {error}"
+
+
+def check_origins() -> list[str]:
+    failures = []
+    table = table_file(page_bodies())
+    with PdfDocument.open(table) as document:
+        streamed = bytes(EditableDocument(document).save(xref_stream=True))
+    for name, plain in (("a table", table), ("an xref stream", streamed)):
+        source = JUNK + plain
+        for options in ({}, {"xref_stream": True}):
+            label = f"bytes before {name}, save_incremental({options or ''})"
+            output = rotated(source, **options)
+            if not output.startswith(source):
+                failures.append(f"{label}: the source's bytes changed")
+            # From the header on, the offsets must be those of a file that starts there.
+            body = output[len(JUNK) :]
+            failures += [f"{label}, from its header: {fault}" for fault in faults(body)]
+            failures += [f"{label}: {fault}" for fault in qpdf_faults(output, "")]
+            for which, data in (("from its header", body), ("as saved", output)):
+                if rotation(data) != 90 or page_text(data) != TEXT:
+                    failures.append(f"{label}, {which}: {rotation(data)!r}, {page_text(data)!r}")
+    # A file that counts from its first byte, bytes before the header included, which core
+    # reads as it stands and qpdf does not.
+    source = JUNK + table_file(page_bodies(), origin=len(JUNK))
+    output = rotated(source)
+    failures += [f"offsets from the first byte: {fault}" for fault in faults(output, qpdf=False)]
+    if rotation(output) != 90 or page_text(output) != TEXT:
+        failures.append(f"offsets from the first byte: {rotation(output)!r}")
+    for version in (b"1.4", b"2.0"):
+        with PdfDocument.open(JUNK + table_file(page_bodies(), version=version)) as document:
+            output = EditableDocument(document).save()
+        failures += [f"rewrite of bytes before a header: {fault}" for fault in faults(output)]
+        if not output.startswith(b"%PDF-" + version + b"\n") or page_text(output) != TEXT:
+            failures.append(f"rewrite of bytes before a {version.decode()} header: {output[:9]!r}")
+    return failures
+
+
 def main() -> int:
     checks = (
         check_file_streams,
@@ -398,6 +457,7 @@ def main() -> int:
         check_numbers,
         check_trailers,
         check_reals,
+        check_origins,
     )
     failures = []
     for check in checks:

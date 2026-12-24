@@ -72,6 +72,10 @@ object 0, since readers reject a table without one. A trailer entry that an upda
 written as null: pypdf and core fill the entries a trailer lacks from earlier trailers, and
 null, which means the same as leaving the entry out, tells them it is gone.
 
+When bytes come before a file's `%PDF-` header and its offsets count from the header, as qpdf,
+Poppler and MuPDF count them, an update's offsets count from the header too. A full rewrite
+starts at the header and keeps its version.
+
 ### PdfWriter
 
 The pypdf facade works over its own table of generic objects, and its job is to write exactly

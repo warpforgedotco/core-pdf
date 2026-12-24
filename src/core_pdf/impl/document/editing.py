@@ -17,6 +17,7 @@ from core_pdf.impl.document.object_writer import (
     serialize_indirect_object,
     serialize_object,
 )
+from core_pdf.impl.document.standards import find_pdf_header
 from core_pdf.impl.recovery.lexer import StrictPdfLexer
 from core_pdf.impl.recovery.xref import XRefScanner
 from core_pdf.impl.spec.citations import cites
@@ -52,6 +53,25 @@ ENCRYPTED_HEADER_VERSION = b"1.7"
 XREF_STREAM_HEADER_VERSION = b"1.5"
 # A stale startxref points at neither kind of section, and counts as a table.
 XREF_STREAM_START = re.compile(rb"[\x00\t\n\x0c\r ]*\d+[\x00\t\n\x0c\r ]+\d+[\x00\t\n\x0c\r ]+obj")
+XREF_TABLE_START = re.compile(rb"[\x00\t\n\x0c\r ]*xref[\x00\t\n\x0c\r ]")
+
+
+def offset_origin(data: bytes, startxref: int) -> int:
+    """Where the offsets of a file count from: its first byte, or its %PDF- header.
+
+    7.5.2 puts the header first, and readers find one that bytes precede. Most of them then
+    count every offset from the header, so a file made valid and then given such bytes still
+    reads; some files count from the first byte all the same. The one whose startxref finds
+    an xref section is the file's own, and an update has to keep to it.
+    """
+    header = find_pdf_header(data)
+    if header <= 0:
+        return 0
+    for origin in (0, header):
+        position = origin + startxref
+        if XREF_TABLE_START.match(data, position) or XREF_STREAM_START.match(data, position):
+            return origin
+    return 0
 
 
 class SavedPdf(bytes):
@@ -330,7 +350,9 @@ class EditableDocument:
         minimum = ENCRYPTED_HEADER_VERSION if security is not None else b"1.0"
         if xref_stream:
             minimum = max(minimum, XREF_STREAM_HEADER_VERSION)
-        header = output_header(self.document.raw_data[:8], minimum)
+        # Bytes before the header are not part of the file, and a rewrite leaves them out.
+        start = max(0, find_pdf_header(self.document.raw_data))
+        header = output_header(self.document.raw_data[start : start + 8], minimum)
         output = bytearray(file_header(header))
         output += serialize_body(
             len(output),
@@ -375,7 +397,8 @@ class EditableDocument:
         previous = XRefScanner.find_startxref(original)
         if previous is None:
             raise PdfUnsupportedError("an incremental update needs a readable startxref")
-        continues_stream = XREF_STREAM_START.match(original, previous) is not None
+        origin = offset_origin(original, previous)
+        continues_stream = XREF_STREAM_START.match(original, origin + previous) is not None
         if xref_stream is False and continues_stream:
             raise PdfUnsupportedError("a file that uses xref streams must be updated by one")
         use_stream = continues_stream if xref_stream is None else xref_stream
@@ -426,7 +449,7 @@ class EditableDocument:
         )
         for reference, value in sorted(objects.items(), key=_object_number):
             number = reference.object_number
-            offsets[number] = (len(output), reference.generation_number)
+            offsets[number] = (len(output) - origin, reference.generation_number)
             sealed = (
                 value
                 if security is None
@@ -437,10 +460,16 @@ class EditableDocument:
             trailer["Prev"] = previous
         if security is not None:
             trailer["Encrypt"] = self.encrypt_entry
-        section_offset = len(output)
+        section_offset = len(output) - origin
         size = max(self.next_object_number, max(offsets, default=0) + 1)
         if standalone:
             kept, compressed = self.existing_entries()
+            if origin:
+                kept = {
+                    number: (offset - origin, generation)
+                    for number, (offset, generation) in kept.items()
+                    if offset >= origin
+                }
             size = max(size, *(number + 1 for number in (*kept, *compressed)))
             output += serialize_xref_stream(
                 size,
