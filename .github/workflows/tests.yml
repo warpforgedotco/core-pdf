@@ -317,6 +317,7 @@ jobs:
           $run/check_xref_entries.py
           $run/check_damaged_streams.py
           $run/check_diagnostics.py
+          $run/check_document_reads.py
           $run/check_object_writer.py
           $run/check_to_unicode_cmaps.py
           $run/check_glyph_run_capture.py

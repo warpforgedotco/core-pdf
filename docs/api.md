@@ -15,6 +15,10 @@ with PdfDocument.open("document.pdf") as document:
 structured `Page`. `structured_document` and `structured_view` are property forms of
 the same calls.
 
+A document without pages extracts to a `Document` with none, and `extract_images()` gives
+nothing; a selection that names a page it lacks raises `IndexError`, and one that names no
+page raises `ValueError`.
+
 ## Page coordinates and physical size
 
 `PdfPage`'s boxes, a page program's records and raster crop arguments use the PDF's
