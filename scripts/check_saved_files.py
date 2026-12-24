@@ -15,6 +15,9 @@ when the stream is the file's, one object when the stream is held twice.
 numbers: an object added to a file whose table was rebuilt, and so has no /Size, must take a
 number no object in the file has, an object stream that the trailer does not reach included.
 
+trailers: an update that changes only the trailer must still write a cross-reference
+subsection (7.5.4), and an entry it removes must be gone when the file is opened again.
+
 uv run --all-packages python scripts/check_saved_files.py
 """
 
@@ -313,8 +316,44 @@ def check_numbers() -> list[str]:
     return failures
 
 
+# trailers
+
+
+def check_trailers() -> list[str]:
+    failures = []
+    bodies = page_bodies() | {7: b"<</Title(Removed)>>"}
+    table = table_file(bodies, b"/Info 7 0 R", free_head=4)
+    with PdfDocument.open(table) as document:
+        streamed = bytes(EditableDocument(document).save(xref_stream=True))
+    for name, source in (("a table", table), ("an xref stream", streamed)):
+        with PdfDocument.open(source) as document:
+            editor = EditableDocument(document)
+            del editor.trailer["Info"]
+            output = editor.save_incremental()
+        update = bytes(output[len(source) :])
+        failures += [f"trailer of {name}: {fault}" for fault in faults(output)]
+        if not output.startswith(source) or not update:
+            failures.append(f"trailer of {name}: the update is not the source and more")
+        with PdfDocument.open(bytes(output)) as document:
+            if document.trailer_dict.get("Info") is not None:
+                failures.append(f"trailer of {name}: /Info is still there after its removal")
+            if document.metadata.get("info"):
+                failures.append(f"trailer of {name}: metadata {document.metadata.get('info')}")
+        if page_text(output) != TEXT:
+            failures.append(f"trailer of {name}: text {page_text(output)!r}")
+        if name == "a table" and not update.startswith(b"xref\n0 1\n0000000004 65535 f \ntrailer"):
+            failures.append(f"trailer of a table: the update starts {update[:40]!r}")
+    return failures
+
+
 def main() -> int:
-    checks = (check_file_streams, check_upstream_image, check_given_streams, check_numbers)
+    checks = (
+        check_file_streams,
+        check_upstream_image,
+        check_given_streams,
+        check_numbers,
+        check_trailers,
+    )
     failures = []
     for check in checks:
         try:

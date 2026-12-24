@@ -411,6 +411,12 @@ class EditableDocument:
                 xref_stream=continues_stream,
                 removed=tuple(sorted(self.source_reachable - reachable.keys())),
             )
+        if layout is not ObjectLayout.SPACED:
+            # 7.5.6: the new trailer stands for the whole file, so an entry it leaves out is
+            # gone. A reader that fills a trailer from the earlier ones, as pypdf does, would
+            # bring it back; null says the same as leaving it out (7.3.7), and stops that.
+            for key in self.source_trailer:
+                trailer.setdefault(key, None)
         objects = {
             reachable.get(number, PdfReference(number, 0)): changed[number] for number in changed
         }
@@ -451,7 +457,8 @@ class EditableDocument:
             ).rstrip()
         else:
             trailer["Size"] = size
-            output += table_section(offsets) + b"trailer\n" + serialize_object(trailer)
+            section = table_section(offsets, self.free_list_head())
+            output += section + b"trailer\n" + serialize_object(trailer)
         output += b"\nstartxref\n%d\n%%%%EOF\n" % section_offset
         return write_output(
             bytes(output),
@@ -591,6 +598,12 @@ class EditableDocument:
                 offsets.pop(number, None)
         return offsets, compressed
 
+    def free_list_head(self) -> tuple[int, int]:
+        """Object 0's entry in the source: the next free object's number, and a generation."""
+        xref = self.document.xref
+        entry = xref.get(65535) or xref.get(0)
+        return (0, 65535) if entry is None or entry.in_use else (entry.offset, entry.generation)
+
     def sealing_handler(self) -> StandardSecurityHandler:
         """Return the input's handler, or raise if its encryption cannot be carried over."""
         security = self.security
@@ -697,7 +710,15 @@ def write_output(
     )
 
 
-def table_section(offsets: dict[int, tuple[int, int]]) -> bytes:
+def table_section(offsets: dict[int, tuple[int, int]], free_head: tuple[int, int]) -> bytes:
+    """7.5.4: an xref table of these objects' entries, in subsections of consecutive numbers.
+
+    A table has at least one subsection. One that lists no object, as an update that changes
+    only the trailer writes, repeats the entry of object 0, the head of the free list, as
+    `free_head` gives it: other readers reject `xref` followed by `trailer`.
+    """
+    if not offsets:
+        return b"xref\n0 1\n%010d %05d f \n" % free_head
     section = bytearray(b"xref\n")
     numbers = sorted(offsets)
     start = 0

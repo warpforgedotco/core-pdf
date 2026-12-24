@@ -480,11 +480,27 @@ def infer_catalog_root(self: PdfDocument[Any]) -> PdfReference | None:
         resolver.close()
 
 
+def missing_trailer_keys(trailer: PdfDict) -> list[str]:
+    """The entries a trailer lacks that an earlier trailer, or the file's objects, may give.
+
+    7.5.6 has an update's trailer repeat every entry of the one before, and files leave
+    some out, so those are looked for. An entry given as null is not one of them: null is
+    how an update says the entry is gone, which leaving it out cannot say to a reader that
+    looks further. The security entries are looked for either way, as a file whose strings
+    are encrypted cannot be read without them.
+    """
+    return [
+        key
+        for key in TRAILER_METADATA_KEYS
+        if trailer.get(key) is None and (key in SECURITY_TRAILER_KEYS or key not in trailer)
+    ]
+
+
 def merge_revision_trailers(self: PdfDocument[Any], revisions: Sequence[XRefRevision]) -> PdfDict:
     trailer = revisions[0].trailer
     if len(revisions) == 1:
         return trailer
-    missing_keys = [key for key in TRAILER_METADATA_KEYS if trailer.get(key) is None]
+    missing_keys = missing_trailer_keys(trailer)
     if not missing_keys:
         return trailer
     merged: PdfDict | None = None
@@ -502,7 +518,7 @@ def merge_revision_trailers(self: PdfDocument[Any], revisions: Sequence[XRefRevi
 
 
 def merge_recovered_trailer_metadata(self: PdfDocument[Any], trailer: PdfDict) -> PdfDict:
-    missing_keys = [key for key in TRAILER_METADATA_KEYS if trailer.get(key) is None]
+    missing_keys = missing_trailer_keys(trailer)
     if not missing_keys:
         return trailer
     if SECURITY_TRAILER_KEYS.issuperset(missing_keys):
@@ -524,9 +540,9 @@ def merge_recovered_trailer_metadata(self: PdfDocument[Any], trailer: PdfDict) -
     if not recovered:
         return trailer
     merged = dict(trailer)
-    for key, value in recovered.items():
-        if merged.get(key) is None:
-            merged[key] = value
+    for key in missing_keys:
+        if key in recovered:
+            merged[key] = recovered[key]
     return merged
 
 
