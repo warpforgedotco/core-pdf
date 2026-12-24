@@ -386,8 +386,12 @@ class CapturedPath:
             self.move_to(x, y)
             return
         subpath = subpaths[-1]
-        if not subpath.closed:
-            subpath.points.append((x, y))
+        if subpath.closed:
+            # After a closed subpath the current point is its first, and a segment appended
+            # there begins a new subpath from it (ISO 32000-2 8.5.2.1).
+            subpath = CapturedSubpath([subpath.points[0]])
+            subpaths.append(subpath)
+        subpath.points.append((x, y))
 
     def close(self) -> None:
         if self.subpaths:

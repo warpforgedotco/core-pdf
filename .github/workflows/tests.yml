@@ -337,6 +337,7 @@ jobs:
           $run/check_image_interpolation.py
           $run/check_image_downsample.py
           $run/check_strokes.py
+          $run/check_path_construction.py
           $run/check_rect_routes.py
           $run/check_stroked_text.py
           $run/check_glyph_run_items.py
