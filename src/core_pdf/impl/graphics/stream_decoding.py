@@ -628,6 +628,16 @@ def tiff_predictor_tolerant(data: bytes | memoryview, params: decode_spec.Filter
 
 def apply_predictor(data: bytes | memoryview, parms: object) -> bytes:
     params = filter_params(parms)
+    predictor = params.predictor
+    if predictor != 1 and params.bits_per_component in SUPPORTED_PREDICTOR_BITS:
+        # Bytes after the last whole row are no row. MuPDF, poppler and qpdf decode the
+        # rows and go on, where the strict predictor refuses the stream.
+        stride = (params.columns * params.colors * params.bits_per_component + 7) // 8
+        stride += predictor >= 10
+        whole = len(data) // stride * stride
+        if whole != len(data) and not params.damaged_rows_before_error:
+            report(MALFORMED, "stream", "predictor data does not end at the end of a row")
+            data = memoryview(data)[:whole]
     return predictors.apply_predictor(
         data, params, png=png_predictor_tolerant, tiff=tiff_predictor_tolerant
     )
@@ -663,9 +673,14 @@ def apply_ascii85(data: bytes | memoryview, parms: object) -> bytes:
     clean = bytes(data).lstrip(WHITESPACE)
     if clean.startswith(b"<~"):
         clean = clean[2:]
-    if b"~>" not in clean:
-        clean += b"~>"
-    return codecs.apply_ascii85(clean, parms)
+    # No digit is a tilde, so the first one starts the end marker, whether or not its
+    # ">" follows: a marker cut short, or none at all, still ends the data.
+    end = clean.find(b"~")
+    if end >= 0:
+        if not clean[end + 1 :].lstrip(WHITESPACE).startswith(b">"):
+            report(MALFORMED, "stream", "ASCII85 data ends with half an end marker")
+        clean = clean[:end]
+    return codecs.apply_ascii85(clean + b"~>", parms)
 
 
 def apply_lzw(data: bytes | memoryview, parms: object) -> bytes:

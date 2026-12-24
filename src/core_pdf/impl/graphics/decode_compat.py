@@ -89,6 +89,23 @@ def with_ccitt_image_rows(parms: object, dictionary: object) -> object:
 
 
 PARAMETERIZED_FILTERS = PREDICTOR_FILTERS | CCITT_FILTERS | {"JBIG2Decode"}
+# The entries that describe the rows a predictor works on (ISO 32000-2 Table 8).
+PREDICTOR_ROW_ENTRIES = ("Columns", "Colors", "BitsPerComponent")
+
+
+def without_unused_row_entries(parms: object) -> object:
+    """The parameters of a Flate or LZW filter without the entries that describe a
+    predictor's rows, when they name no predictor (Predictor absent or 1). Those entries
+    say nothing then, so a value no row can have, a Columns of 0, is no reason to lose the
+    stream, which MuPDF, poppler and qpdf all read."""
+    if not isinstance(parms, dict):
+        return parms
+    predictor = parms.get("Predictor")
+    if not (is_pdf_null(predictor) or lenient_int(predictor, None) == 1):
+        return parms
+    if not any(name in parms for name in PREDICTOR_ROW_ENTRIES):
+        return parms
+    return {key: value for key, value in parms.items() if key not in PREDICTOR_ROW_ENTRIES}
 
 
 SINGLE_FILTER_SPECS: dict[PdfName, StreamDecodeSpec] = {}
@@ -175,6 +192,8 @@ def decode_spec_for(dictionary: dict[Any, Any]) -> StreamDecodeSpec:
         parms = decode_parms[index] if decode_parms else None
         if filter_name in CCITT_FILTERS:
             parms = with_ccitt_image_rows(parms, dictionary)
+        elif filter_name in PREDICTOR_FILTERS:
+            parms = without_unused_row_entries(parms)
         if filter_name in PARAMETERIZED_FILTERS and type(parms) is not FilterParams:
             with suppress(Exception):
                 parms = FilterParams.from_parms(parms)
