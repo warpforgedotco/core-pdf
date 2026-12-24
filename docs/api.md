@@ -163,7 +163,8 @@ may be wrong. `object-stream` is an object stream that could not be decoded, who
 left out: a page among them is not in the document, and a font among them leaves its text read
 without it. `tiling-pattern` is a tiling pattern with more cells than core paints. An `image`
 whose data, or whose mask's data, ends before its last sample is drawn with the missing samples
-as zeros, and recorded as `malformed`. The kinds:
+as zeros, and recorded as `malformed`; so is a `color-space` that is Indexed with a lookup
+shorter than its hival says, or a hival over 255, whose missing entries are zeros. The kinds:
 
 - `malformed`: the file breaks a rule of its format and was read as other readers read it,
   which may lose nothing (a colour set with `sc` in a space that calls for `scn`) or may

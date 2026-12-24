@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Check what an image draws when its mask or its data is not the plain case.
+"""Check what an image draws when its mask, its data or its palette is not the plain case.
 
 Each case is a blue page 40 by 40 under an image of a few samples drawn over all of it, so
 a sample is a square of pixels, and the middle of each square must be the colour named. The
@@ -15,6 +15,9 @@ wrong.
   are what MuPDF draws, and both are recorded.
 - An image whose data ends before its last sample is drawn as far as the data goes, with
   the samples that are missing as zeros, at 8 bits a component and at 1.
+- An Indexed colour space (8.6.6.3) whose lookup has fewer entries than its hival says, or
+  whose hival is over 255, uses the entries that are there: the others are zeros, which is
+  black in DeviceRGB, as an image's sample and as a fill's colour.
 
 uv run --all-packages python scripts/check_image_samples.py
 """
@@ -37,6 +40,8 @@ BLACK = (0, 0, 0)
 IMAGE = b"/Type/XObject/Subtype/Image"
 RGB = IMAGE + b"/Width 2/Height 2/BitsPerComponent 8/ColorSpace/DeviceRGB"
 MASK = IMAGE + b"/Width 2/Height 2/BitsPerComponent 1/ImageMask true"
+# Four entries, where a hival of 255 asks for 256.
+PALETTE = b"<ff0000 00ff00 0000ff ffffff>"
 
 type Color = tuple[int, int, int]
 type Notes = set[tuple[str, str]]
@@ -77,6 +82,12 @@ def imaged(image: bytes, *others: bytes) -> bytes:
     return document(content, b"/XObject<</X 5 0 R>>", objects)
 
 
+def filled(space: bytes, index: int) -> bytes:
+    """A page filled with the colour index of space."""
+    content = b"/CS0 cs %d sc 0 0 %d %d re f" % (index, SIZE, SIZE)
+    return document(content, b"/ColorSpace<</CS0 %b>>" % space, {})
+
+
 def drawn(data: bytes, side: int) -> tuple[list[Color], Notes]:
     """The colours at the middles of side by side squares of the page, row by row from the
     top, and the kind and context of each diagnostic drawing it recorded."""
@@ -104,6 +115,8 @@ def cases() -> dict[str, tuple[bytes, list[Color], Notes]]:
     red = bytes(RED) * 4
     masked = stream(RGB + b"/Mask 6 0 R", red)
     cut: Notes = {("malformed", "image")}
+    short: Notes = {("malformed", "color-space")}
+    indexed = IMAGE + b"/Width 2/Height 2/BitsPerComponent 8/ColorSpace[/Indexed/DeviceRGB "
     gray = IMAGE + b"/Width 2/Height 2/BitsPerComponent 8/ColorSpace/DeviceGray"
     levels = [(200, 200, 200), (150, 150, 150), (100, 100, 100), (50, 50, 50)]
     return {
@@ -169,6 +182,36 @@ def cases() -> dict[str, tuple[bytes, list[Color], Notes]]:
             [WHITE, BLACK, BLACK, BLACK],
             cut,
         ),
+        "an Indexed image whose lookup is whole": (
+            imaged(stream(indexed + b"3 %b]" % PALETTE, bytes((0, 1, 2, 3)))),
+            [RED, GREEN, BLUE, WHITE],
+            set(),
+        ),
+        "an Indexed image of four entries and a hival of 255": (
+            imaged(stream(indexed + b"255 %b]" % PALETTE, bytes((0, 1, 3, 4)))),
+            [RED, GREEN, WHITE, BLACK],
+            short,
+        ),
+        "an Indexed image with a hival of 300": (
+            imaged(stream(indexed + b"300 %b]" % PALETTE, bytes((2, 3, 4, 255)))),
+            [BLUE, WHITE, BLACK, BLACK],
+            short,
+        ),
+        "an Indexed fill of four entries and a hival of 255": (
+            filled(b"[/Indexed/DeviceRGB 255 %b]" % PALETTE, 1),
+            [GREEN],
+            short,
+        ),
+        "an Indexed fill past the entries of its lookup": (
+            filled(b"[/Indexed/DeviceRGB 255 %b]" % PALETTE, 9),
+            [BLACK],
+            short,
+        ),
+        "an Indexed fill with a hival of 300": (
+            filled(b"[/Indexed/DeviceRGB 300 <ff0000 00ff00>]", 1),
+            [GREEN],
+            short,
+        ),
     }
 
 
@@ -187,7 +230,7 @@ def main() -> int:
             failures.append(f"{name}: recorded {sorted(recorded)}, {sorted(notes)} wanted")
     for failure in failures:
         print(failure)
-    print(f"{len(cases())} images: {len(failures)} failures")
+    print(f"{len(cases())} images and fills: {len(failures)} failures")
     return 1 if failures else 0
 
 
