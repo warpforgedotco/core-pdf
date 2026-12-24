@@ -13,7 +13,11 @@ from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.types import PdfByteBuffer
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.graphics.stream_decoding import decode_stream_data
-from core_pdf.impl.recovery.lexer import PdfLexer, matches_keyword_with_one_substitution
+from core_pdf.impl.recovery.lexer import (
+    PdfLexer,
+    matches_keyword_with_one_substitution,
+    stream_data_end,
+)
 from core_pdf.impl.recovery.policy import RecoveryMode
 from core_pdf.impl.spec.s_07_filters.codecs import bounded_inflate
 from core_pdf.impl.spec.s_07_syntax import xref
@@ -442,7 +446,7 @@ class XRefScanner(xref.XRefScanner):
             endstream = lexer.find_stream_end(data_start)
             if endstream < data_start or lexer.find_object_end(endstream + 9) < 0:
                 return None
-            raw_data = data[data_start:endstream]
+            raw_data = data[data_start : stream_data_end(data, data_start, endstream)]
         return dict_obj, raw_data
 
     @staticmethod
