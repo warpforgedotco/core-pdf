@@ -14,6 +14,11 @@ Each case is a page written here, with what must be captured from it.
   the colour its tint transform gives. Past 33 the operands written last are kept, which
   are the operator's own when stray ones come before them, and a diagnostic says some
   were left out.
+- Marked content belongs to the stream that opens it. A sequence still open where its
+  stream ends is closed there, as if EMC had been written: the text of an ActualText span
+  left open is given, as its replacement text, rather than lost with the span. An EMC with
+  no sequence open in its own stream closes nothing, so a form cannot close a sequence of
+  the page that draws it, nor leave one of its own open over what follows.
 
 uv run --all-packages python scripts/check_content_streams.py
 """
@@ -187,8 +192,100 @@ def check_operands() -> list[str]:
     return failures
 
 
+SPAN = b"/Span <</ActualText (fi)>> BDC (f) Tj (i) Tj"
+FORM = b"/Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>"
+DRAW_FORM = b"/XObject<</X1 6 0 R>>"
+AFTER_FORM = b"/X1 Do BT /F1 10 Tf 100 600 Td (after) Tj ET"
+IN_SEQUENCE = (
+    b"/P <</MCID 5>> BDC BT /F1 10 Tf 100 700 Td (before) Tj ET /X1 Do "
+    b"BT /F1 10 Tf 100 600 Td (after) Tj ET EMC"
+)
+
+# Each case: its name, the page's content and the content of the form X1 it draws (or
+# None), the same two written as they should be, each run's text with its MCID, and the
+# diagnostics. The text extracted is that of the page as it should be.
+MARKED: tuple[
+    tuple[
+        str,
+        tuple[bytes, bytes | None],
+        tuple[bytes, bytes | None],
+        list[tuple[str, int | None]],
+        list[tuple[str, str]],
+    ],
+    ...,
+] = (
+    (
+        "a span left open on the page",
+        (b"BT /F1 10 Tf 100 700 Td (intro ) Tj " + SPAN + b" ET", None),
+        (b"BT /F1 10 Tf 100 700 Td (intro ) Tj " + SPAN + b" EMC ET", None),
+        [("intro ", None), ("fi", None)],
+        [],
+    ),
+    (
+        "a span left open over the text object after it",
+        (
+            b"BT /F1 10 Tf 100 700 Td (intro ) Tj " + SPAN + b" (rst line) Tj ET "
+            b"BT /F1 10 Tf 100 680 Td (second line) Tj ET",
+            None,
+        ),
+        (
+            b"BT /F1 10 Tf 100 700 Td (intro ) Tj " + SPAN + b" (rst line) Tj ET "
+            b"BT /F1 10 Tf 100 680 Td (second line) Tj ET EMC",
+            None,
+        ),
+        [("intro ", None), ("fi", None)],
+        [],
+    ),
+    (
+        "a span left open in a form",
+        (AFTER_FORM, b"BT /F1 10 Tf 100 700 Td (in form ) Tj " + SPAN + b" ET"),
+        (AFTER_FORM, b"BT /F1 10 Tf 100 700 Td (in form ) Tj " + SPAN + b" EMC ET"),
+        [("in form ", None), ("fi", None), ("after", None)],
+        [],
+    ),
+    (
+        "a sequence left open in a form",
+        (AFTER_FORM, b"/P <</MCID 3>> BDC BT /F1 10 Tf 100 700 Td (in form) Tj ET"),
+        (AFTER_FORM, b"/P <</MCID 3>> BDC BT /F1 10 Tf 100 700 Td (in form) Tj ET EMC"),
+        [("in form", 3), ("after", None)],
+        [],
+    ),
+    (
+        "an EMC in a form, inside a sequence of the page",
+        (IN_SEQUENCE, b"EMC BT /F1 10 Tf 100 650 Td (in form) Tj ET"),
+        (IN_SEQUENCE, b"BT /F1 10 Tf 100 650 Td (in form) Tj ET"),
+        [("before", 5), ("in form", 5), ("after", 5)],
+        [("malformed", "marked-content")],
+    ),
+)
+
+
+def marked_page(
+    content: bytes, form: bytes | None
+) -> tuple[str, list[tuple[str, object]], list[tuple[str, str]]]:
+    """The page's text, each run's text with its MCID, and the diagnostics."""
+    objects = {6: stream(FORM, form)} if form is not None else None
+    with PdfDocument(document(content, DRAW_FORM, objects)) as pdf:
+        program = pdf.pages[0].get_page_program()
+        notes: list[tuple[str, str]] = [(note.kind, note.context) for note in pdf.diagnostics]
+        text = pdf.extract().pages[0].text
+    return text, [(run.text, dict(run.provenance).get("mcid")) for run in program.runs], notes
+
+
+def check_marked_content() -> list[str]:
+    failures = []
+    for name, written, meant, runs, notes in MARKED:
+        got = marked_page(*written)
+        text = marked_page(*meant)[0]
+        if got != (text, runs, notes):
+            failures.append(
+                f"{name}: text {got[0]!r} for {text!r}, runs {got[1]}, diagnostics {got[2]}"
+            )
+    return failures
+
+
 def main() -> int:
-    failures = check_text_sizes() + check_operands()
+    failures = check_text_sizes() + check_operands() + check_marked_content()
     for failure in failures:
         print(failure)
     print(f"content streams: {len(failures)} failures")

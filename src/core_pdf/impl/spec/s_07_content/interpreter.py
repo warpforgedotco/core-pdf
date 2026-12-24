@@ -136,6 +136,9 @@ class ContentInterpreter:
         self.xobject_depth = 0
         self.compatibility_depth = 0
         self.marked_content_stack: list[MarkedContentEntry] = []
+        # How much of the stack the streams around the one being read opened: an EMC
+        # closes only what its own stream opened (ISO 32000-2 14.6.1).
+        self.marked_content_floor = 0
         # The optional content groups that are off (8.11), or None to read the content as
         # one that has no optional content; and how many of the open marked-content
         # sequences are hidden, inside which nothing is painted.
@@ -224,6 +227,7 @@ class ContentInterpreter:
             initial_text_knockout=self.initial_text_knockout,
             in_text_object=self.in_text_object,
             stream_ctm=self.stream_ctm,
+            marked_content_floor=self.marked_content_floor,
         )
 
     def restore_stream_state(self, state: StreamState) -> None:
@@ -238,10 +242,13 @@ class ContentInterpreter:
         self.initial_text_knockout = state.initial_text_knockout
         self.in_text_object = state.in_text_object
         self.stream_ctm = state.stream_ctm
+        self.marked_content_floor = state.marked_content_floor
         while len(self.stack) > state.graphics_stack_len:
             self.pop_graphics_save()
+        # A sequence the stream left open ends with it, as if its EMC had been written:
+        # what the sink holds for the sequence, the text an ActualText replaces, is given.
         while len(self.marked_content_stack) > state.marked_content_stack_len:
-            self.pop_marked_content()
+            self.sink.end_marked_content(self, self.pop_marked_content())
         self.graphics = copy(state.graphics_state)
 
     def execute_operation(
@@ -260,7 +267,7 @@ class ContentInterpreter:
             self.default_handlers[name](operands, depth)
         if name in {"l", "c", "v", "y"} and self.current_point is None:
             raise PdfParseError("path operator has no current point")
-        if name == "EMC" and not self.marked_content_stack:
+        if name == "EMC" and len(self.marked_content_stack) <= self.marked_content_floor:
             raise PdfParseError("unmatched EMC operator")
         if override is not None:
             self.validate_color_operation(name, operands)
@@ -876,7 +883,7 @@ class ContentInterpreter:
         self.marked_content_stack.append(MarkedContentEntry())
 
     def op_EMC(self, operands: ContentOperands, depth: int) -> None:
-        if not self.marked_content_stack:
+        if len(self.marked_content_stack) <= self.marked_content_floor:
             self.reject(PdfParseError("unmatched EMC operator"), "marked-content", None)
             return
         self.sink.end_marked_content(self, self.pop_marked_content())
