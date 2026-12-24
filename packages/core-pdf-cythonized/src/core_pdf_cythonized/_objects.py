@@ -331,14 +331,17 @@ class ObjectScanner:
             cython.cast(cython.p_const_char, self.data) + start, end - start
         )
         # A real too large to hold is read as the largest a PDF real may be (FLT_MAX: ISO
-        # 32000-1 Annex C), as core_pdf.impl.recovery.lexer reads it, not as infinity.
+        # 32000-1 Annex C), as core_pdf.impl.recovery.lexer reads it, not as infinity. The
+        # strict lexer gives one a double holds as it is and raises for one it does not
+        # (ISO 32000-2 7.3.3 leaves the range to the implementation), so it has those.
         value: cython.double = PyOS_string_to_double(
             PyBytes_AS_STRING(token), cython.NULL, cython.NULL
         )
-        if value > MAX_REAL:
-            return MAX_REAL
-        if value < -MAX_REAL:
-            return -MAX_REAL
+        if value > MAX_REAL or value < -MAX_REAL:
+            if self.strict:
+                return BAIL
+            self.lenient = True
+            return MAX_REAL if value > 0 else -MAX_REAL
         return value
 
     @cython.cfunc
@@ -517,7 +520,16 @@ class ObjectScanner:
     @cython.inline
     @cython.exceptval(check=False)
     def line_end_pair(self, first: cython.uchar, second: cython.uchar) -> cython.bint:
-        return (first == 13 and second == 10) or (first == 10 and second == 13)
+        # A carriage return and the line feed after it are one end of line (ISO 32000-2
+        # 7.2.3), which a literal string holds as one line feed (7.3.4.2). A line feed and
+        # then a carriage return are two, and the strict lexer reads two; the tolerant
+        # reader takes them as one, as core_pdf.impl.recovery.lexer does.
+        if first == 13:
+            return second == 10
+        if second == 13 and not self.strict:
+            self.lenient = True
+            return True
+        return False
 
     @cython.cfunc
     @cython.inline
