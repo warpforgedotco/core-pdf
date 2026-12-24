@@ -11,6 +11,10 @@ __all__ = ("box_downsample_blocks",)
 # pixels the block-by-block loop below is faster (measured, see box_downsample_blocks).
 ROWS_FIRST_MAX_BLOCK_WIDTH = 16
 
+# The most 8-bit samples whose sum fits 32 bits: 255 * 16843009 is 2**32 - 1. A sum over
+# more is kept in 64 bits.
+MAX_SAMPLES_IN_32_BITS = cython.declare(cython.longlong, 16843009)
+
 
 @cython.cfunc
 @cython.exceptval(check=False)
@@ -24,7 +28,9 @@ def downsample_by_rows(
 ) -> cython.void:
     """Box-downsample packed rows by summing each block's rows across the full width first
     (one contiguous add per source row, which vectorizes), then each block's columns. The
-    unsigned sums are the same integers as summing block by block, in any order."""
+    unsigned sums are the same integers as summing block by block, in any order. A column's
+    sum is 32 bits wide, so the caller sends no grid of more than MAX_SAMPLES_IN_32_BITS
+    rows; a block's sum is 64 bits wide once the block holds more samples than that."""
     target_height: cython.Py_ssize_t = row_edges.shape[0] - 1
     target_width: cython.Py_ssize_t = column_edges.shape[0] - 1
     channels: cython.Py_ssize_t = grid.shape[2]
@@ -41,14 +47,19 @@ def downsample_by_rows(
     row: cython.p_const_uchar
     block: cython.p_uint
     total: cython.uint
+    wide_total: cython.ulonglong
     for r in range(target_height):
-        row = cython.address(grid[row_edges[r], 0, 0])
-        for i in range(span):
-            sums[i] = row[i]
-        for y in range(row_edges[r] + 1, row_edges[r + 1]):
-            row = cython.address(grid[y, 0, 0])
+        if row_edges[r + 1] <= row_edges[r]:
+            # A block of no rows, which has no first row to start the sums from.
+            memset(sums, 0, span * cython.sizeof(cython.uint))
+        else:
+            row = cython.address(grid[row_edges[r], 0, 0])
             for i in range(span):
-                sums[i] += row[i]
+                sums[i] = row[i]
+            for y in range(row_edges[r] + 1, row_edges[r + 1]):
+                row = cython.address(grid[y, 0, 0])
+                for i in range(span):
+                    sums[i] += row[i]
         for c in range(target_width):
             x0 = column_edges[c]
             x1 = column_edges[c + 1]
@@ -56,6 +67,15 @@ def downsample_by_rows(
             if count < 1:
                 count = 1
             block = sums + x0 * channels
+            if count > MAX_SAMPLES_IN_32_BITS:
+                for k in range(channels):
+                    wide_total = 0
+                    for x in range(x1 - x0):
+                        wide_total += block[x * channels + k]
+                    out[r, c, k] = cython.cast(
+                        cython.uchar, wide_total // cython.cast(cython.ulonglong, count)
+                    )
+                continue
             for k in range(channels):
                 total = 0
                 for x in range(x1 - x0):
@@ -77,13 +97,28 @@ def box_downsample_blocks(
         raise ValueError("downsampling needs at least one block each way")
     if row_edges[target_height] > grid.shape[0] or column_edges[target_width] > grid.shape[1]:
         raise ValueError("block edges run past the image")
+    edge: cython.Py_ssize_t
+    if row_edges[0] < 0 or column_edges[0] < 0:
+        raise ValueError("block edges start before the image")
+    for edge in range(target_height):
+        if row_edges[edge + 1] < row_edges[edge]:
+            raise ValueError("block edges are out of order")
+    for edge in range(target_width):
+        if column_edges[edge + 1] < column_edges[edge]:
+            raise ValueError("block edges are out of order")
     output = numpy.empty((target_height, target_width, channels), dtype=numpy.uint8)
     out: cython.uchar[:, :, ::1] = output
     row_width: cython.Py_ssize_t = target_width * channels
-    packed: cython.bint = grid.strides[2] == 1 and grid.strides[1] == channels
+    # A row of a block is summed in 32 bits, and so is a column of one when the rows are
+    # summed first: neither route is taken for a grid with more samples that way than fit.
+    packed: cython.bint = (
+        grid.strides[2] == 1
+        and grid.strides[1] == channels
+        and 0 < grid.shape[1] <= MAX_SAMPLES_IN_32_BITS
+    )
     rows_first: cython.bint = (
         packed
-        and grid.shape[1] > 0
+        and grid.shape[0] <= MAX_SAMPLES_IN_32_BITS
         and (
             channels == 1 or column_edges[target_width] <= ROWS_FIRST_MAX_BLOCK_WIDTH * target_width
         )
@@ -101,8 +136,10 @@ def box_downsample_blocks(
         finally:
             PyMem_Free(sums_rows)
         return output
-    sums: cython.p_uint = cython.cast(
-        cython.p_uint, PyMem_Malloc(row_width * cython.sizeof(cython.uint))
+    # A block's sums, 64 bits wide: a block of more than MAX_SAMPLES_IN_32_BITS samples,
+    # which an image drawn very small has, would wrap a 32-bit sum.
+    sums: cython.p_ulonglong = cython.cast(
+        cython.p_ulonglong, PyMem_Malloc(row_width * cython.sizeof(cython.ulonglong))
     )
     if sums == cython.NULL:
         raise MemoryError()
@@ -125,9 +162,9 @@ def box_downsample_blocks(
     try:
         with cython.nogil:
             for r in range(target_height):
-                memset(sums, 0, row_width * cython.sizeof(cython.uint))
+                memset(sums, 0, row_width * cython.sizeof(cython.ulonglong))
                 for y in range(row_edges[r], row_edges[r + 1]):
-                    if packed and grid.shape[1] > 0:
+                    if packed:
                         row = cython.address(grid[y, 0, 0])
                         for c in range(target_width):
                             x0 = column_edges[c]
@@ -184,7 +221,7 @@ def box_downsample_blocks(
                     base = c * channels
                     for k in range(channels):
                         out[r, c, k] = cython.cast(
-                            cython.uchar, cython.cast(cython.longlong, sums[base + k]) // count
+                            cython.uchar, sums[base + k] // cython.cast(cython.ulonglong, count)
                         )
     finally:
         PyMem_Free(sums)
