@@ -18,6 +18,9 @@ AES_GCM_KEY_BYTES = 32
 AES_GCM_IV_BYTES = 12
 AES_GCM_TAG_BYTES = 16
 AES_GCM_MAX_PLAINTEXT_BYTES = (1 << 39) - 256
+RC4_STATE_SIZE = 256
+# The key lengths the library's RC4 takes, in bytes.
+ARC4_KEY_BYTES = frozenset(bits // 8 for bits in ARC4.key_sizes)
 
 
 def aes_algorithm(key: bytes) -> algorithms.AES:
@@ -109,8 +112,41 @@ def aes_gcm_decrypt(key: bytes, data: bytes) -> bytes:
 
 
 def rc4_crypt(key: bytes, data: bytes) -> bytes:
+    """data under RC4 with key, of any length from 1 to 256 bytes. The library's cipher
+    takes keys of a few lengths only, and a PDF's keys have others: a file key of 40 to 128
+    bits in steps of 8 (ISO 32000-2 Table 20), and an object key five bytes longer, up to
+    16 bytes (7.6.3.2). Those it refuses go to rc4_crypt_any_key."""
+    if len(key) not in ARC4_KEY_BYTES:
+        return rc4_crypt_any_key(key, data)
     cryptor = Cipher(ARC4(key), mode=None).encryptor()
     return cryptor.update(data) + cryptor.finalize()
+
+
+def rc4_crypt_any_key(key: bytes, data: bytes) -> bytes:
+    """RC4 as it is defined, for a key length the library's cipher does not take: the key
+    schedule, then one byte of key stream for each byte of data."""
+    key_length = len(key)
+    if not 1 <= key_length <= RC4_STATE_SIZE:
+        raise ValueError(f"RC4 key must be 1 to {RC4_STATE_SIZE} bytes, got {key_length}")
+    state = list(range(RC4_STATE_SIZE))
+    j = 0
+    for i in range(RC4_STATE_SIZE):
+        j = (j + state[i] + key[i % key_length]) & 255
+        state[i], state[j] = state[j], state[i]
+    i = j = 0
+    stream = bytearray(len(data))
+    for position in range(len(data)):
+        i = (i + 1) & 255
+        first = state[i]
+        j = (j + first) & 255
+        second = state[j]
+        state[i] = second
+        state[j] = first
+        stream[position] = state[(first + second) & 255]
+    size = len(data)
+    return (int.from_bytes(data, "little") ^ int.from_bytes(stream, "little")).to_bytes(
+        size, "little"
+    )
 
 
 __all__ = (
@@ -126,4 +162,5 @@ __all__ = (
     "aes_gcm_decrypt",
     "aes_gcm_encrypt",
     "rc4_crypt",
+    "rc4_crypt_any_key",
 )

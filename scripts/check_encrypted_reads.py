@@ -12,6 +12,8 @@ dictionary, sealed with core's own handler and then changed. The cases:
 - /P with its reserved bits clear, bit 13 among them, on AES-256 files. Such a file has no
   PDF MAC and asks for none (ISO 32000-2 7.6.4.2), so it opens, saves, and refuses a wrong
   password as any file does. One that declares ISO/TS 32004 is refused without its MAC.
+- RC4 keys of every length the format allows, 40 to 128 bits in steps of 8. qpdf, when
+  installed, is a second reader of those files.
 
 uv run --all-packages python scripts/check_encrypted_reads.py
 """
@@ -19,15 +21,22 @@ uv run --all-packages python scripts/check_encrypted_reads.py
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
+import tempfile
 from collections.abc import Callable
 from typing import Any
 
+from cryptography.hazmat.decrepit.ciphers.algorithms import ARC4
+from cryptography.hazmat.primitives.ciphers import Cipher
+
 from core_pdf import EditableDocument, NewEncryption, PdfDocument
 from core_pdf.impl.base.exceptions import PdfDecryptionError, PdfError, PdfPasswordError
-from core_pdf.impl.crypto.ciphers import aes_cbc_encrypt
+from core_pdf.impl.crypto.ciphers import aes_cbc_encrypt, rc4_crypt, rc4_crypt_any_key
 from core_pdf.impl.spec.s_07_security.output import (
     create_security_handler,
     encryption_dictionary,
+    legacy_handler,
     modern_handler,
 )
 from core_pdf.impl.spec.s_07_security.standard import (
@@ -241,8 +250,51 @@ def check_reserved_permission_bits() -> list[str]:
     return failures
 
 
+def qpdf_reads(data: bytes) -> bool | None:
+    if shutil.which("qpdf") is None:
+        return None
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as output:
+        output.write(data)
+        output.flush()
+        result = subprocess.run(
+            ["qpdf", "--password=", "--decrypt", "--stream-data=uncompress", output.name, "-"],
+            capture_output=True,
+            check=False,
+        )
+    return result.returncode == 0 and FIRST in result.stdout and LAST in result.stdout
+
+
+def check_rc4_key_lengths() -> list[str]:
+    failures = []
+    # RFC 6229: the key stream of the 40-bit key 0x0102030405 starts with these bytes.
+    if rc4_crypt_any_key(bytes.fromhex("0102030405"), bytes(8)).hex() != "b2396305f03dc027":
+        failures.append("rc4_crypt_any_key does not give RFC 6229's key stream")
+    for size in sorted(bits // 8 for bits in ARC4.key_sizes):
+        key, data = os.urandom(size), os.urandom(301)
+        library = Cipher(ARC4(key), mode=None).encryptor().update(data)
+        if rc4_crypt_any_key(key, data) != library:
+            failures.append(f"rc4_crypt_any_key differs from the library's RC4 for {size} bytes")
+    for size in range(1, 33):
+        key, data = os.urandom(size), os.urandom(77)
+        if rc4_crypt(key, rc4_crypt(key, data)) != data:
+            failures.append(f"rc4_crypt is not its own inverse for a key of {size} bytes")
+    for bits in range(40, 129, 8):
+        handler = legacy_handler(config(2, 3, bits, None, -4), "", "owner")
+        data = document(handler)
+        for password in ("", "owner"):
+            found = read(data, password)
+            if found != ("FirstLast", SUBJECT.decode(), set()):
+                failures.append(f"RC4 {bits} bits, password {password!r}: {found!r}")
+        refused = read(data, "wrong")[0]
+        if refused != "PdfPasswordError: Incorrect password":
+            failures.append(f"RC4 {bits} bits, a wrong password: {refused}")
+        if qpdf_reads(data) is False:
+            failures.append(f"RC4 {bits} bits: qpdf does not read the file")
+    return failures
+
+
 def main() -> int:
-    checks = (check_damaged_aes, check_reserved_permission_bits)
+    checks = (check_damaged_aes, check_reserved_permission_bits, check_rc4_key_lengths)
     failures = [failure for check in checks for failure in check()]
     print(f"{len(checks)} kinds of encrypted file: {len(failures)} failures")
     for failure in failures:

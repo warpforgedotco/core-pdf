@@ -62,7 +62,8 @@ SASLPREP_PROHIBITED: tuple[tuple[Callable[[str], bool], str], ...] = (
     (stringprep.in_table_a1, "unassigned code point"),
 )
 
-SUPPORTED_RC4_KEY_BITS = (40, 56, 64, 80, 128)
+# ISO 32000-2 Table 20: the Length of a V 2 key is a multiple of 8 from 40 to 128.
+SUPPORTED_RC4_KEY_BITS = tuple(range(40, 129, 8))
 REVISION_3_PERMISSION_BITS = (9, 10, 11, 12)
 PDF_MAC_PERMISSION_BIT = 13
 PDF_MAC_PERMISSION_MASK = 1 << (PDF_MAC_PERMISSION_BIT - 1)
@@ -310,9 +311,7 @@ def parse_config(
                 raise ValueError(f"invalid V=1 encryption key length: {length_bits}")
         case 2:
             if length_bits not in SUPPORTED_RC4_KEY_BITS:
-                raise ValueError(
-                    f"unsupported legacy RC4 key length for the cryptography backend: {length_bits}"
-                )
+                raise ValueError(f"invalid V=2 encryption key length: {length_bits}")
         case 4:
             if length_bits != 128:
                 raise ValueError(f"invalid V=4 encryption key length: {length_bits}")
