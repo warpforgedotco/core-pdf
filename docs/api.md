@@ -181,9 +181,10 @@ or a hival over 255, whose missing entries are zeros. The kinds:
   table).
 - `unreadable`: a stream, image or font program could not be decoded, because it is damaged
   or uses something core does not implement, and was left out.
-- `limit`: something is past a limit of this reader and was left out or simplified: content
-  nested or repeated past the page's work limit, an image or stream that decodes to more
-  than core takes, a dash pattern too fine to draw, a glyph of more parts or operators than
+- `limit`: something is past a limit of this reader and was left out or simplified: forms
+  nested more than 100 deep, content repeated past the page's work limit, the operands of
+  an operator before its last 33, an image or stream that decodes to more than core
+  takes, a dash pattern too fine to draw, a glyph of more parts or operators than
   a glyph has, ToUnicode ranges wider than core expands, a page's box or a run of text that
   reaches farther than 10^9 units from the origin.
 
