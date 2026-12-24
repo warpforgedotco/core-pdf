@@ -122,7 +122,8 @@ Each `Diagnostic` has a `kind`, a `context` naming what was being read (`content
 on (from 1, `None` outside a page), and a `count` of how many times it was met. A font's
 contexts are `font-program` (its program or one of the program's tables), `font-cmap` (the
 program's character map), `glyph` (one glyph's outline), `tounicode`, `encoding` and `cmap`
-(a CMap that is either). The kinds:
+(a CMap that is either). `page-box` is a page's MediaBox or CropBox, and `text` is text
+placed where no layout can use it. The kinds:
 
 - `malformed`: the file breaks a rule of its format and was read as other readers read it,
   which may lose nothing (a colour set with `sc` in a space that calls for `scn`) or may
@@ -133,14 +134,33 @@ program's character map), `glyph` (one glyph's outline), `tounicode`, `encoding`
 - `limit`: something is past a limit of this reader and was left out or simplified: content
   nested or repeated past the page's work limit, an image or stream that decodes to more
   than core takes, a dash pattern too fine to draw, a glyph of more parts or operators than
-  a glyph has, ToUnicode ranges wider than core expands.
+  a glyph has, ToUnicode ranges wider than core expands, a page's box or a run of text that
+  reaches farther than 10^9 units from the origin.
 
 A file that keeps to the format and to the limits has no diagnostics. At most 1,024
 distinct diagnostics are kept for a document; a last `limit` entry counts the rest. A font
 program or a ToUnicode CMap parsed for one document is kept for the next with the same
 bytes, which is told what the first was. Not every place that reads around damage reports
-yet: a Type 1 glyph whose charstring stops short draws what it had and says nothing, and
-the non-finite numbers a path or matrix may hold are not recorded.
+yet: a Type 1 glyph whose charstring stops short draws what it had and says nothing.
+
+### Numbers too large to be numbers
+
+A PDF real has no exponent, but nothing stops a file writing one of 400 digits, and
+arithmetic on large numbers makes larger ones. Core never reads or keeps an infinite number
+or one that is not a number, so what it extracts is always valid JSON and a page with one
+bad number keeps the rest of its text:
+
+- A real past the largest a file may hold (the largest single-precision value, about
+  3.4 × 10^38) is read as that value, as MuPDF reads it.
+- A `cm` whose product with the current matrix is not finite is left out (`malformed`,
+  `matrix`), and so is a line cap or join style there is not (`line-cap`, `line-join`).
+- Text whose size, spacing or matrix puts it farther than 10^9 units from the origin is
+  kept, moved to that distance (`limit`, `text`). Text that is merely off the page is not
+  on the page, as before.
+- A page's MediaBox or CropBox with an edge past 10^9 units is cut there (`limit`,
+  `page-box`). A page with no MediaBox, or one of no width or height, is read as US Letter
+  (`malformed`, `page-box`), as MuPDF, pdf.js and pdfminer.six read it; `PdfPage.media_box`
+  is never `None`. A `UserUnit` past 10^6 is read as 1.
 
 ## Limits
 
@@ -157,6 +177,10 @@ read under; without it the defaults apply, which take any file core can hold in 
 - `max_content_work` (default 2^28): what the forms, Type 3 glyphs and pattern cells a page
   invokes may cost together, in bytes run plus 1,024 for each entry. Past it the streams not
   yet entered are not run, and that is recorded.
+
+- `max_raster_pixels` (default 2^30): the pixels a page may be drawn to when `rasterize` is
+  given no `max_pixels`. A page's size is four numbers of its MediaBox, and the raster is
+  allocated before anything is drawn. Past it `rasterize` raises `PdfRasterTooLargeError`.
 
 A service reading files it does not trust lowers them; a caller with very large scans or
 maps raises them. A document's streams are decoded under its limits wherever their data is

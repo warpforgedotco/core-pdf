@@ -96,6 +96,14 @@ PAGE_INHERITED_KEYS = (
 )
 
 
+# The farthest from the origin a corner of a page's box may be, in its units: a hundred
+# thousand times the largest page there is (14,400 units: ISO 32000-1 Annex C).
+MAX_PAGE_COORDINATE = 1.0e9
+
+# The page a file gives no size for.
+LETTER = (0.0, 0.0, 612.0, 792.0)
+
+
 class PdfPage:
     document: PdfDocument[Any]
     page_dict: PdfDict
@@ -136,8 +144,16 @@ class PdfPage:
         return values
 
     @property
-    def media_box(self) -> tuple[float, float, float, float] | None:
-        return self.resolve_box("MediaBox")
+    def media_box(self) -> tuple[float, float, float, float]:
+        """The page's MediaBox, or US Letter for a page that has none or one of no size,
+        as MuPDF, pdf.js and pdfminer.six read such a page: its content is still there."""
+        box = self.resolve_box("MediaBox")
+        if box is None or box[2] <= box[0] or box[3] <= box[1]:
+            self.document.recovery.malformed(
+                "a page has no MediaBox of any size and was read as US Letter", "page-box"
+            )
+            return LETTER
+        return box
 
     @property
     def crop_box(self) -> tuple[float, float, float, float] | None:
@@ -394,15 +410,28 @@ class PdfPage:
             box = self.document.resolver.resolve_box(self.inherited_values.get(key))
         except ValueError:
             return None
-        return None if box is None else normalize_rect(box)
+        if box is None:
+            return None
+        if not all(-MAX_PAGE_COORDINATE <= value <= MAX_PAGE_COORDINATE for value in box):
+            if any(value != value for value in box):
+                return None
+            # Read as reaching as far as a box can: what the page holds is still in it.
+            self.document.recovery.limit(
+                "page-box", f"a page's {key} reaches farther than a page can and was cut short"
+            )
+            box = (
+                min(max(box[0], -MAX_PAGE_COORDINATE), MAX_PAGE_COORDINATE),
+                min(max(box[1], -MAX_PAGE_COORDINATE), MAX_PAGE_COORDINATE),
+                min(max(box[2], -MAX_PAGE_COORDINATE), MAX_PAGE_COORDINATE),
+                min(max(box[3], -MAX_PAGE_COORDINATE), MAX_PAGE_COORDINATE),
+            )
+        return normalize_rect(box)
 
     def effective_page_clip(self) -> tuple[float, float, float, float] | None:
-        media = self.resolve_box("MediaBox")
+        media = self.media_box
         crop = self.resolve_box("CropBox")
         if crop is None:
             return media
-        if media is None:
-            return crop
         clip = page_clip(media, crop)
         return media if clip[0] >= clip[2] or clip[1] >= clip[3] else clip
 
@@ -475,16 +504,12 @@ class PdfPage:
     @property
     def width(self) -> float:
         mb = self.media_box
-        if mb is not None:
-            return mb[2] - mb[0]
-        return 0.0
+        return mb[2] - mb[0]
 
     @property
     def height(self) -> float:
         mb = self.media_box
-        if mb is not None:
-            return mb[3] - mb[1]
-        return 0.0
+        return mb[3] - mb[1]
 
     @property
     def width_points(self) -> float:

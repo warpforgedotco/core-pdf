@@ -68,6 +68,64 @@ class MarkedContentEntry:
         captured.absorb_extent(run)
 
 
+# The farthest from the origin text is placed, in page units: a hundred thousand times the
+# largest page there is, and small enough that a layout's sums, products and single
+# precision arrays of such numbers stay finite. core_pdf_cythonized._text_array has the
+# same number, and tells the state of a run with a corner past it.
+FAR_TEXT = 1.0e9
+
+
+def placed(value: float) -> float:
+    """value where text can be: itself within FAR_TEXT, the nearer limit past it, and the
+    origin for what is no number."""
+    if -FAR_TEXT <= value <= FAR_TEXT:
+        return value
+    if value != value:
+        return 0.0
+    return FAR_TEXT if value > 0 else -FAR_TEXT
+
+
+def placed_box(box: Rectangle) -> Rectangle:
+    return (placed(box[0]), placed(box[1]), placed(box[2]), placed(box[3]))
+
+
+def place_far_text(runs: list[TextRun]) -> int:
+    """Move the runs that are farther than FAR_TEXT from the origin, or nowhere a number
+    says (a matrix or a width that overflowed), to the nearest place text can be, and
+    return how many were moved. The text is kept: an infinite or undefined coordinate
+    would otherwise take the lines beside it, and the page's JSON, with it."""
+    moved = 0
+    for run in runs:
+        numbers = (
+            run.x0,
+            run.y0,
+            run.x1,
+            run.y1,
+            run.tx,
+            run.ty,
+            run.font_size,
+            run.space_width,
+            *run.advance_bbox,
+            *run.ink_bbox,
+            *(run.baseline or ()),
+        )
+        if all(-FAR_TEXT <= number <= FAR_TEXT for number in numbers):
+            continue
+        moved += 1
+        run.x0, run.y0, run.x1, run.y1 = placed_box((run.x0, run.y0, run.x1, run.y1))
+        run.tx = placed(run.tx)
+        run.ty = placed(run.ty)
+        run.font_size = placed(run.font_size)
+        run.space_width = placed(run.space_width)
+        run.advance_bbox = placed_box(run.advance_bbox)
+        run.ink_bbox = placed_box(run.ink_bbox)
+        if run.baseline is not None:
+            run.baseline = placed_box(run.baseline)
+        # Its glyphs are where the run was.
+        run.glyph_clusters = ()
+    return moved
+
+
 MATRIX_TOLERANCE = 0.1
 
 

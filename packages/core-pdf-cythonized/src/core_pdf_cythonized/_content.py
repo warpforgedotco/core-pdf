@@ -465,7 +465,8 @@ class ContentScanner:
     @cython.cfunc
     def concatenated(self, ctm: object) -> object:
         # Matrix(*operands).multiply(ctm), for a float_matrix ctm: the same
-        # identity shortcuts, and multiply_affine's products in its order.
+        # identity shortcuts, and multiply_affine's products in its order. None
+        # when a product is not finite.
         v: cython.p_double = self.pending_value
         r = cython.declare(cython.double[6])
         i: cython.Py_ssize_t
@@ -489,14 +490,16 @@ class ContentScanner:
             and v[5] == 0.0
         ):
             return ctm
-        return self.new_matrix(
-            v[0] * r[0] + v[1] * r[2],
-            v[0] * r[1] + v[1] * r[3],
-            v[2] * r[0] + v[3] * r[2],
-            v[2] * r[1] + v[3] * r[3],
-            v[4] * r[0] + v[5] * r[2] + r[4],
-            v[4] * r[1] + v[5] * r[3] + r[5],
-        )
+        a: cython.double = v[0] * r[0] + v[1] * r[2]
+        b: cython.double = v[0] * r[1] + v[1] * r[3]
+        c: cython.double = v[2] * r[0] + v[3] * r[2]
+        d: cython.double = v[2] * r[1] + v[3] * r[3]
+        e: cython.double = v[4] * r[0] + v[5] * r[2] + r[4]
+        f: cython.double = v[4] * r[1] + v[5] * r[3] + r[5]
+        # a - a is zero for a finite a alone.
+        if (a - a) + (b - b) + (c - c) + (d - d) + (e - e) + (f - f) != 0.0:
+            return None
+        return self.new_matrix(a, b, c, d, e, f)
 
     @cython.cfunc
     def new_matrix(
@@ -527,6 +530,7 @@ class ContentScanner:
         # anything when the operands are not ones it is known to accept.
         v: cython.p_double = self.pending_value
         count: cython.Py_ssize_t = self.pending
+        product: object = None
         listed: cython.Py_ssize_t = PyList_GET_SIZE(self.operands)
         state = self.native_state
         action: cython.int
@@ -546,6 +550,9 @@ class ContentScanner:
         elif op == NATIVE_LINE_CAP or op == NATIVE_LINE_JOIN:
             if listed or count != 1 or not self.pending_integer[0]:
                 return False
+            # A style there is not is the handler's to decline.
+            if not 0.0 <= self.pending_value[0] <= 2.0:
+                return False
         elif op == NATIVE_SAVE or op == NATIVE_RESTORE:
             stack = state.stack
             if type(stack) is not list:
@@ -557,6 +564,10 @@ class ContentScanner:
                 return False
             ctm = state.graphics.ctm
             if not self.float_matrix(ctm):
+                return False
+            # A product too large to hold is the handler's to decline.
+            product = self.concatenated(ctm)
+            if product is None:
                 return False
         elif op != NATIVE_NEXT_LINE and (listed or count != native_operand_count(op)):
             return False
@@ -638,7 +649,7 @@ class ContentScanner:
             state.sink.restore_graphics(state)
             state.graphics = saved
         elif op == NATIVE_CONCAT:
-            state.graphics.ctm = self.concatenated(ctm)
+            state.graphics.ctm = product
         else:
             state.sink.text_boundary(state, "matrix")
             matrix = self.new_matrix(v[0], v[1], v[2], v[3], v[4], v[5])

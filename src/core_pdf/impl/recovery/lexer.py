@@ -18,7 +18,12 @@ from core_pdf.impl.spec.s_07_filters.decode_spec import StreamDecoder
 from core_pdf.impl.spec.s_07_syntax import lexer
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import Decipher, PdfDict
-from core_pdf.impl.spec.s_07_syntax_primitives.numbers import is_integer_token, parse_integer_token
+from core_pdf.impl.spec.s_07_syntax_primitives.numbers import (
+    MAX_REAL,
+    clamped_real,
+    is_integer_token,
+    parse_integer_token,
+)
 from core_pdf.impl.spec.s_07_syntax_primitives.scanning import (
     HEX_VALUE,
     FindableSizedBuffer,
@@ -359,7 +364,11 @@ class PdfLexer(ScannedLexer):
             raise
 
     def parse_real_token(self, token: bytes | memoryview) -> float:
-        return float(token)
+        # A real of hundreds of digits is infinite as a float, and an infinite number
+        # in a box or a matrix is NaN one multiplication later: it is read as the
+        # largest real a file may hold.
+        value = float(token)
+        return value if -MAX_REAL <= value <= MAX_REAL else clamped_real(value)
 
     def handle_missing_endobj(
         self,

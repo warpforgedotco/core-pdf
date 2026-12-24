@@ -95,6 +95,10 @@ def parse_error_from(error: Exception) -> PdfParseError:
 ANCESTOR_CACHE_LIMIT = 4096
 
 
+# The line cap styles, and the line join styles (ISO 32000-2 8.4.3.3 and 8.4.3.4).
+LINE_STYLES = (0, 1, 2)
+
+
 class ContentInterpreter:
     stream_executor_type: ClassVar[type[ContentStreamExecutor]] = ContentStreamExecutor
 
@@ -451,6 +455,9 @@ class ContentInterpreter:
                 group_color_space, group_color_value = entry
         xobj_matrix = xobj_dict.get("Matrix")
         nested_ctm = self.matrix_operand(xobj_matrix, "form").multiply(self.graphics.ctm)
+        if not all(map(isfinite, nested_ctm)):
+            # As op_cm: nothing can be placed by an infinite matrix, and the form is not run.
+            return self.reject(PdfParseError("matrix is too large to concatenate"), "matrix", None)
         raw_form_bbox = xobj_dict.get("BBox")
         form_bbox = self.resolve_form_bbox(raw_form_bbox)
         if form_bbox is not None:
@@ -878,10 +885,16 @@ class ContentInterpreter:
 
     def op_J(self, operands: ContentOperands, depth: int) -> None:
         if (value := self.as_int_operand(operands)) is not None:
+            if value not in LINE_STYLES:
+                self.reject(PdfParseError("no such line cap style"), "line-cap", None)
+                return
             self.graphics.line_cap = value
 
     def op_j(self, operands: ContentOperands, depth: int) -> None:
         if (value := self.as_int_operand(operands)) is not None:
+            if value not in LINE_STYLES:
+                self.reject(PdfParseError("no such line join style"), "line-join", None)
+                return
             self.graphics.line_join = value
 
     def op_M(self, operands: ContentOperands, depth: int) -> None:
@@ -1427,7 +1440,13 @@ class ContentInterpreter:
     def op_cm(self, operands: ContentOperands, depth: int) -> None:
         if (values := self.as_floats(operands, 6)) is None:
             return
-        self.graphics.ctm = Matrix(*values).multiply(self.graphics.ctm)
+        ctm = Matrix(*values).multiply(self.graphics.ctm)
+        # Matrices of large numbers concatenated often enough overflow, and nothing
+        # can be placed by an infinite matrix: the one that would is left out.
+        if not all(map(isfinite, ctm)):
+            self.reject(PdfParseError("matrix is too large to concatenate"), "matrix", None)
+            return
+        self.graphics.ctm = ctm
 
     def op_g(self, operands: ContentOperands, depth: int) -> None:
         self.set_device_color(operands, DEVICE_GRAY, stroke=False)

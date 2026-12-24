@@ -8,7 +8,11 @@ import math
 from typing import TypeGuard, cast, overload
 
 from core_pdf.impl.spec.exceptions import PdfParseError
-from core_pdf.impl.spec.s_07_syntax_primitives.numbers import parse_integer_token, parse_real_token
+from core_pdf.impl.spec.s_07_syntax_primitives.numbers import (
+    clamped_real,
+    parse_integer_token,
+    parse_real_token,
+)
 from core_pdf.impl.spec.s_07_syntax_primitives.text_string import decode_pdf_text_string
 from core_pdf.impl.spec.types import PdfName, PdfString
 
@@ -166,7 +170,10 @@ def parse_float(
     value: object, default: float | None = 0.0, *, python_syntax: bool = False
 ) -> float | None:
     if type(value) is float:
-        return value if python_syntax or math.isfinite(value) else default
+        if math.isfinite(value):
+            return value
+        # Infinite in the syntax a tolerant reader takes is the largest real there is.
+        return clamped_real(value) if python_syntax and value == value else default
     if type(value) is int:
         try:
             return float(value)
@@ -177,7 +184,8 @@ def parse_float(
         if text is None:
             return default
         try:
-            return float(text)
+            # "1e999" and "inf" are the largest real there is, and "nan" is no number.
+            return clamped_real(float(text))
         except ValueError, OverflowError:
             return default
     token = scalar_token(value)

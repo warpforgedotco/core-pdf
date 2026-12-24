@@ -85,6 +85,7 @@ from core_pdf.impl.capture.recording_support import (
     MarkedContentEntry,
     StrokeLineRows,
     TextLayout,
+    place_far_text,
     state_key,
 )
 
@@ -404,6 +405,9 @@ class TextState(RecoveringTextState):
         self.document = document
         self.name_resolver = document.resolver
         self.runs = []
+        # Set by the text kernel when a run has a corner past FAR_TEXT or one that is no
+        # number: captured_program then moves the runs to where text can be.
+        self.far_text = False
         self.glyphs = []
         self.glyph_cluster_count = 0
         self.lines = StrokeLineRows()
@@ -496,6 +500,10 @@ class TextState(RecoveringTextState):
 
     def captured_program(self, since: CaptureMarks = NO_MARKS) -> CapturedProgram:
         runs, glyphs, drawings, inline_images, lines, text_boundaries = since
+        if self.far_text:
+            self.far_text = False
+            if place_far_text(self.runs):
+                report(LIMIT, "text", "text placed too far away to lay out was moved nearer")
         return CapturedProgram(
             runs=tuple(self.runs[runs:]),
             glyphs=tuple(self.glyphs[glyphs:]),

@@ -35,6 +35,11 @@ class Limits:
     # form several times over, ten deep, is otherwise run as many times as the product.
     # Past it the streams not yet entered are not run.
     max_content_work: int = 1 << 28
+    # The pixels a page may be drawn to when the caller of rasterize names no maximum. A
+    # page's size is four numbers of its MediaBox and a UserUnit, and a raster of that
+    # size is allocated before anything is drawn. Past it rasterize raises
+    # PdfRasterTooLargeError.
+    max_raster_pixels: int = 1 << 30
 
     def __post_init__(self) -> None:
         for field in fields(self):

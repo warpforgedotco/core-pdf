@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
@@ -31,6 +32,7 @@ from core_pdf.impl.render.model import (
     flat_items,
 )
 from core_pdf.impl.render.target import RasterTarget
+from core_pdf.impl.spec.limits import current_limits
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
 from core_pdf.impl.spec.s_08_graphics.color_spec import DEVICE_CMYK
 from core_pdf.impl.spec.s_11_transparency.blending_space import (
@@ -163,10 +165,16 @@ class RenderedPage:
         *,
         crop: tuple[float, float, float, float] | None = None,
     ) -> None:
-        if max_pixels is None or max_pixels <= 0:
-            return
         width, height = self.unrotated_raster_size(scale, crop=crop)
         pixels = width * height
+        # More than a buffer can index, whatever the caller allows.
+        if pixels * 4 > sys.maxsize:
+            raise PdfRasterTooLargeError(
+                "PDF page raster dimensions exceed the supported numeric range"
+            )
+        if max_pixels is None or max_pixels <= 0:
+            # What the document is read under, for a caller that names no maximum.
+            max_pixels = current_limits().max_raster_pixels
         if pixels > max_pixels:
             raise PdfRasterTooLargeError(
                 "PDF page would render to too many pixels for safe processing: "

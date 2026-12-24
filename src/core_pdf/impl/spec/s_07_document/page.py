@@ -40,6 +40,11 @@ def page_rotation(value: object) -> int:
     return value % 360
 
 
+# The largest UserUnit read: far past the 75,000 Acrobat takes, and small
+# enough that a page's size in points stays a number a layout can use.
+MAX_USER_UNIT = 1.0e6
+
+
 def page_user_unit(value: object) -> float:
     if value is None:
         return 1.0
@@ -49,7 +54,7 @@ def page_user_unit(value: object) -> float:
         unit = float(value)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     except OverflowError as error:
         raise ValueError("invalid page UserUnit value") from error
-    if not isfinite(unit) or unit <= 0.0:
+    if not isfinite(unit) or unit <= 0.0 or unit > MAX_USER_UNIT:
         raise ValueError("invalid page UserUnit value")
     return unit
 

@@ -34,14 +34,18 @@ class DeviceGrid:
         crop_x0 = self.crop_x0
         crop_y1 = self.crop_y1
         scale = self.scale
-        ix0 = floor((x0 - crop_x0) * scale)
-        ix0 = width if ix0 > width else max(ix0, 0)
-        ix1 = ceil((x1 - crop_x0) * scale)
-        ix1 = width if ix1 > width else max(ix1, 0)
-        iy0 = floor((crop_y1 - y1) * scale)
-        iy0 = height if iy0 > height else max(iy0, 0)
-        iy1 = ceil((crop_y1 - y0) * scale)
-        iy1 = height if iy1 > height else max(iy1, 0)
+        left = (x0 - crop_x0) * scale
+        right = (x1 - crop_x0) * scale
+        top = (crop_y1 - y1) * scale
+        bottom = (crop_y1 - y0) * scale
+        # A box with an edge that is no number has no pixels, and one with an infinite
+        # edge is cut at the grid's before it is rounded: neither can be made an integer.
+        if not (left < right and top < bottom):
+            return None
+        ix0 = width if left > width else floor(left) if left > 0 else 0
+        ix1 = width if right > width else ceil(right) if right > 0 else 0
+        iy0 = height if top > height else floor(top) if top > 0 else 0
+        iy1 = height if bottom > height else ceil(bottom) if bottom > 0 else 0
         if ix1 <= ix0 or iy1 <= iy0:
             return None
         return ix0, iy0, ix1, iy1

@@ -13,6 +13,7 @@ from functools import partial
 from html import escape
 from io import StringIO
 from itertools import groupby
+from math import isfinite
 from typing import NamedTuple, Protocol
 from xml.etree.ElementTree import Element, SubElement, tostring
 
@@ -421,7 +422,8 @@ def document_to_json(document: Document, *, indent: int | None, sort_keys: bool)
 
 
 def bbox_to_json(bbox: tuple[float, float, float, float] | None) -> list[JsonValue] | None:
-    return list(bbox) if bbox is not None else None
+    # JSON has no infinity and no NaN: a box that holds one is written as no box.
+    return list(bbox) if bbox is not None and all(map(isfinite, bbox)) else None
 
 
 def selected_pages(document: Document, pages: PageSelection | None) -> tuple[Page, ...]:
@@ -1104,7 +1106,10 @@ def list_prefix(text: str) -> str:
 
 
 def json_safe(value: object, *, path: str = "$") -> JsonValue:
-    if value is None or isinstance(value, (str, int, float, bool)):
+    if isinstance(value, float):
+        # JSON has no infinity and no NaN.
+        return value if isfinite(value) else None
+    if value is None or isinstance(value, (str, int, bool)):
         return value
     if isinstance(value, Mapping):
         result: dict[str, JsonValue] = {}

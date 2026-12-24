@@ -7,19 +7,22 @@ must still be found, and PdfDocument.diagnostics must say what was declined: its
 was being read, and the page. A page with nothing wrong must record nothing, a fault met many
 times must be one diagnostic that counts them, and two documents read in turn must each keep
 their own. A document opened with its own limits must be read under them, and a font read
-around must be recorded for every document that has it.
+around must be recorded for every document that has it. A number too large to be one, in
+the content or in a page's box, must leave the text, valid JSON and a diagnostic.
 
 uv run --all-packages python scripts/check_diagnostics.py
 """
 
 from __future__ import annotations
 
+import json
 import struct
 import sys
 import zlib
 
 from core_pdf import Limits, PdfDocument
 from core_pdf.impl.base.diagnostics import MAX_DIAGNOSTICS, Diagnostics
+from core_pdf.impl.base.exceptions import PdfRasterTooLargeError
 from core_pdf.impl.spec.s_07_filters.errors import FilterLimitError
 
 TEXT = b"BT /F 12 Tf 20 70 Td (Text) Tj ET\n"
@@ -367,6 +370,134 @@ def check_fonts() -> list[str]:
     return failures
 
 
+# A real of 400 digits, which is infinite as a float.
+HUGE = b"9" * 400 + b"."
+
+
+def boxed(box: bytes) -> bytes:
+    """A page of text with box for its MediaBox entry, or with none."""
+    page = b"<</Type/Page/Parent 2 0 R%b/Contents 11 0 R/Resources<</Font<</F 5 0 R>>>>>>" % box
+    return document([TEXT], {10: page})
+
+
+def numbers_read(
+    data: bytes, limits: Limits | None = None
+) -> tuple[str, set[tuple[str, str]], tuple[float, float], str]:
+    """The document's text, the kind and context of its diagnostics, the first page's size,
+    and what drawing it gave: "drawn", "too large", or the error that is neither. The
+    extraction must also be JSON a strict reader takes."""
+
+    def refuse(constant: str) -> float:
+        raise ValueError(f"{constant} in JSON")
+
+    with PdfDocument.open(data, limits=limits) as opened:
+        extracted = opened.extract()
+        json.loads(extracted.to_json(), parse_constant=refuse)
+        page = opened.pages[0]
+        try:
+            page.render().rasterize()
+            outcome = "drawn"
+        except PdfRasterTooLargeError:
+            outcome = "too large"
+        found = {(str(entry.kind), entry.context) for entry in opened.diagnostics}
+        return page.extract().text.strip(), found, (page.width, page.height), outcome
+
+
+def check_numbers() -> list[str]:
+    """A number no float holds, or one arithmetic makes of large ones, is read as the
+    largest there is and never as infinity: the text beside it is kept, what is extracted
+    is valid JSON, and drawing gives a page or PdfRasterTooLargeError. A page without a
+    MediaBox it can be laid out in is read as US Letter."""
+    failures = []
+    far_text = b"BT /F 12 Tf 0 0 Td (Far) Tj ET"
+    scale = HUGE + b" 0 0 " + HUGE + b" 0 0 cm "
+    letter = (612.0, 792.0)
+    expected: dict[str, tuple[bytes, set[tuple[str, str]], tuple[float, float], str]] = {
+        "matrices concatenated past what a number holds": (
+            document([TEXT + b"q " + scale * 12 + far_text + b" Q"]),
+            {("malformed", "matrix"), ("limit", "text")},
+            (200.0, 100.0),
+            "drawn",
+        ),
+        "a font size no number holds": (
+            document([TEXT + b"BT /F " + HUGE + b" Tf 20 50 Td (Far) Tj ET"]),
+            {("limit", "text")},
+            (200.0, 100.0),
+            "drawn",
+        ),
+        "a character spacing and a text matrix no number holds": (
+            document(
+                [
+                    TEXT
+                    + b"BT /F 12 Tf "
+                    + HUGE
+                    + b" Tc "
+                    + HUGE
+                    + b" 0 0 "
+                    + HUGE
+                    + b" 0 0 Tm (Far) Tj ET"
+                ]
+            ),
+            {("limit", "text")},
+            (200.0, 100.0),
+            "drawn",
+        ),
+        "line styles there are not": (
+            document([TEXT + b"9999999999 J 9999999999 j 0 0 m 50 50 l S"]),
+            {("malformed", "line-cap"), ("malformed", "line-join")},
+            (200.0, 100.0),
+            "drawn",
+        ),
+        "a MediaBox with an edge no number holds": (
+            boxed(b"/MediaBox[0 0 " + HUGE + b" 100]"),
+            {("limit", "page-box")},
+            (1e9, 100.0),
+            "too large",
+        ),
+        "a MediaBox with an edge in exponent form": (
+            boxed(b"/MediaBox[0 0 1.5e999 100]"),
+            {("limit", "page-box")},
+            (1e9, 100.0),
+            "too large",
+        ),
+        "a MediaBox with an edge that is not a number": (
+            boxed(b"/MediaBox[0 0 nan 100]"),
+            {("malformed", "page-box")},
+            letter,
+            "drawn",
+        ),
+        "a MediaBox of no size": (
+            boxed(b"/MediaBox[0 0 0 0]"),
+            {("malformed", "page-box")},
+            letter,
+            "drawn",
+        ),
+        "a page without a MediaBox": (boxed(b""), {("malformed", "page-box")}, letter, "drawn"),
+        "a CropBox with an edge no number holds": (
+            boxed(b"/MediaBox[0 0 200 100]/CropBox[0 0 " + HUGE + b" 100]"),
+            {("limit", "page-box")},
+            (200.0, 100.0),
+            "drawn",
+        ),
+    }
+    for name, (data, diagnostics, size, outcome) in expected.items():
+        try:
+            found = numbers_read(data)
+        except Exception as error:  # noqa: BLE001 - any error here is the failure
+            failures.append(f"{name}: {type(error).__name__}: {error}")
+            continue
+        # Text placed too far away is kept, and may be read first.
+        if "Text" not in found[0] or found[1:] != (diagnostics, size, outcome):
+            failures.append(f"{name}: {found}, expected {(diagnostics, size, outcome)}")
+    small = numbers_read(document([TEXT]), Limits(max_raster_pixels=1000))
+    if small[3] != "too large":
+        failures.append(f"a page of 20,000 pixels under a limit of 1,000: {small[3]}")
+    with PdfDocument.open(document([TEXT]), limits=Limits(max_raster_pixels=1000)) as opened:
+        # The caller's own maximum is the one that counts.
+        opened.pages[0].render().rasterize(max_pixels=1 << 20)
+    return failures
+
+
 def main() -> int:
     failures = []
     for name, (data, draw, expected) in cases().items():
@@ -378,10 +509,12 @@ def main() -> int:
                 f"{name}: diagnostics {sorted(found, key=str)}, "
                 f"expected {sorted(expected, key=str)}"
             )
-    failures += check_counts() + check_two_documents() + check_limits() + check_fonts()
+    failures += (
+        check_counts() + check_two_documents() + check_limits() + check_fonts() + check_numbers()
+    )
     for failure in failures:
         print(failure)
-    print(f"{len(cases()) + 4} diagnostics checks: {len(failures)} failures")
+    print(f"{len(cases()) + 5} diagnostics checks: {len(failures)} failures")
     return 1 if failures else 0
 
 

@@ -13,6 +13,8 @@ from cython.cimports.cpython.bytes import PyBytes_AS_STRING, PyBytes_FromStringA
 from cython.cimports.libc.stdint import int64_t
 from cython.cimports.libc.string import memchr
 
+MAX_REAL = cython.declare(cython.double, 3.4028234663852886e38)
+
 BAIL = cython.declare(object, object())
 
 HEX_VALUE = cython.declare(cython.uchar[256])
@@ -328,7 +330,16 @@ class ObjectScanner:
         token = PyBytes_FromStringAndSize(
             cython.cast(cython.p_const_char, self.data) + start, end - start
         )
-        return PyOS_string_to_double(PyBytes_AS_STRING(token), cython.NULL, cython.NULL)
+        # A real too large to hold is read as the largest a PDF real may be (FLT_MAX: ISO
+        # 32000-1 Annex C), as core_pdf.impl.recovery.lexer reads it, not as infinity.
+        value: cython.double = PyOS_string_to_double(
+            PyBytes_AS_STRING(token), cython.NULL, cython.NULL
+        )
+        if value > MAX_REAL:
+            return MAX_REAL
+        if value < -MAX_REAL:
+            return -MAX_REAL
+        return value
 
     @cython.cfunc
     def keyword(self, start: cython.Py_ssize_t, end: cython.Py_ssize_t) -> object:

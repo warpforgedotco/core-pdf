@@ -81,6 +81,8 @@ def glyph_feature_cells(contours):
     py: cython.double
     width: cython.double
     height: cython.double
+    cell_x: cython.double
+    cell_y: cython.double
     xs: cython.p_double
     ys: cython.p_double
     for contour in contours:
@@ -123,8 +125,14 @@ def glyph_feature_cells(contours):
             for y in range(GRID_HEIGHT):
                 occupied[x][y] = False
         for index in range(total):
-            x = cython.cast(cython.Py_ssize_t, rint((xs[index] - min_x) / width * CELL_X_SCALE))
-            y = cython.cast(cython.Py_ssize_t, rint((ys[index] - min_y) / height * CELL_Y_SCALE))
+            # Points far enough apart make width or height infinite, and the cell of a
+            # point then no number: those are left out, not cast to an index.
+            cell_x = rint((xs[index] - min_x) / width * CELL_X_SCALE)
+            cell_y = rint((ys[index] - min_y) / height * CELL_Y_SCALE)
+            if not (0.0 <= cell_x <= CELL_X_SCALE and 0.0 <= cell_y <= CELL_Y_SCALE):
+                continue
+            x = cython.cast(cython.Py_ssize_t, cell_x)
+            y = cython.cast(cython.Py_ssize_t, cell_y)
             occupied[x][y] = True
     finally:
         PyMem_Free(xs)
