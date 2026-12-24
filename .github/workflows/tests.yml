@@ -305,6 +305,7 @@ jobs:
           $run/check_document_rewrite.py --incremental --xref-stream
           $run/check_saved_files.py
           $run/check_encrypted_output.py
+          $run/check_encrypted_reads.py
           $run/check_pdf_mac.py
           $run/check_lazy_imports.py
           $run/check_impl_imports.py

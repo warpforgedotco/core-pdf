@@ -52,6 +52,22 @@ def aes_cbc_decrypt(
     return plaintext
 
 
+def aes_cbc_decrypt_damaged(key: bytes, data: bytes) -> bytes:
+    """What decrypts of an initialization vector and ciphertext that aes_cbc_decrypt refuses
+    with its padding: the whole blocks, without a last partial one. The padding is taken off
+    when the last whole block ends in a valid one, and kept as data when it does not, since
+    the plaintext of a writer that padded wrongly is then all there."""
+    block = algorithms.AES.block_size // 8
+    whole = len(data) // block * block
+    if whole < 2 * block:
+        return b""
+    plaintext = aes_cbc_decrypt(key, data[:block], data[block:whole], use_padding=False)
+    pad = plaintext[-1]
+    if 1 <= pad <= block and plaintext.endswith(bytes((pad,)) * pad):
+        return plaintext[:-pad]
+    return plaintext
+
+
 def aes_ecb_decrypt(key: bytes, ciphertext: bytes) -> bytes:
     algorithm = aes_algorithm(key)
     try:
@@ -104,6 +120,7 @@ __all__ = (
     "AES_GCM_MAX_PLAINTEXT_BYTES",
     "aes_cbc_encrypt",
     "aes_cbc_decrypt",
+    "aes_cbc_decrypt_damaged",
     "aes_ecb_decrypt",
     "aes_ecb_encrypt",
     "aes_gcm_decrypt",

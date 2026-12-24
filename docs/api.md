@@ -144,7 +144,11 @@ contexts are `font-program` (its program or one of the program's tables), `font-
 program's character map), `glyph` (one glyph's outline), `tounicode`, `encoding` and `cmap`
 (a CMap that is either). `page-box` is a page's MediaBox or CropBox, `text` is text
 placed where no layout can use it, and `shading` is a shading with a colour that could not
-be found, which is painted up to that colour. The kinds:
+be found, which is painted up to that colour. `encryption` is AES data that is not an
+initialization vector and whole padded blocks: a stream gives what decrypts of it (its whole
+blocks, with padding that is not valid left on, or nothing), as does a string of whole
+blocks, and a string too short or too uneven to be ciphertext is read as it is written.
+AES-GCM data that fails its tag is not read: the error is raised. The kinds:
 
 - `malformed`: the file breaks a rule of its format and was read as other readers read it,
   which may lose nothing (a colour set with `sc` in a space that calls for `scn`) or may

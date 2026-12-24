@@ -33,6 +33,7 @@ from core_pdf.impl.spec.s_07_syntax_primitives.coercion import (
 from core_pdf.impl.spec.types import MISSING, PdfReference
 lazy from core_pdf.impl.crypto.ciphers import (
     aes_cbc_decrypt,
+    aes_cbc_decrypt_damaged,
     aes_cbc_encrypt,
     aes_ecb_decrypt,
     aes_gcm_decrypt,
@@ -158,6 +159,27 @@ class StandardSecurityHandler:
                 return aes_cbc_decrypt(self.file_key, data[:16], data[16:], use_padding=True)
             case "AESV4":
                 return aes_gcm_decrypt(self.file_key, data)
+
+    def decrypt_damaged(
+        self,
+        object_number: int,
+        generation_number: int,
+        data: bytes,
+        attrs: PdfDict | None = None,
+        name: str | None = None,
+    ) -> bytes | None:
+        """What decrypts of data that decrypt refused: under AES-CBC, the whole blocks after
+        the initialization vector, with padding that is not valid left on. None under a
+        method with nothing to salvage: AES-GCM authenticates what it decrypts, and data
+        that fails its tag is not to be used."""
+        match self.crypt_method(attrs, name):
+            case "AESV2":
+                key = self.object_key(object_number, generation_number, b"sAlT")
+            case "AESV3":
+                key = self.file_key
+            case _:
+                return None
+        return aes_cbc_decrypt_damaged(key, data)
 
     def object_key(self, object_number: int, generation_number: int, extra: bytes = b"") -> bytes:
         seed = (
