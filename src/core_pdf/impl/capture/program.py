@@ -113,6 +113,10 @@ class PageProgram:
     # page group (render.page.simulation_program); None for a program built otherwise,
     # which cannot be.
     capture_settings: CaptureSettings | None = None
+    # The point of the page's default user space that everything captured calls (0, 0):
+    # the origin of that space, or for a program captured in page space
+    # (capture_page_program's in_page_space) the lower-left corner of the page's MediaBox.
+    origin: tuple[float, float] = (0.0, 0.0)
     runs: tuple[TextRun, ...] = field(init=False)
     glyphs: tuple[GlyphObservation, ...] = field(init=False)
     drawings: tuple[CapturedDrawing, ...] = field(init=False)

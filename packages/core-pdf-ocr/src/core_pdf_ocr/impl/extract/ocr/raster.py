@@ -433,6 +433,12 @@ def rendered_page_raster(
     user_unit = float(getattr(page, "user_unit", 1.0))
     safe_scale = math.sqrt(max_pixels / raster_area) * 0.999 / user_unit
     scale = min(requested_scale, safe_scale)
+    if crop is not None:
+        # crop is in the space the page was captured in, and the page is drawn in its
+        # default user space: the two differ by the capture's origin.
+        origin_x, origin_y = capture.program.origin
+        if origin_x or origin_y:
+            crop = (crop[0] + origin_x, crop[1] + origin_y, crop[2] + origin_x, crop[3] + origin_y)
     scale = fit_raster_scale(rendered, scale, max_pixels, crop=crop)
     try:
         data = rendered.rasterize(

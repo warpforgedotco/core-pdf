@@ -93,7 +93,10 @@ def capture_annotation_appearances(
     *,
     fields: Iterable[RawFormField] | None = None,
     annotations: Iterable[RawAnnotation] | None = None,
+    to_page: Matrix = IDENTITY_MATRIX,
 ) -> tuple[AppearanceProgram, ...]:
+    """The appearance streams of the page's annotations and widgets, each placed in its
+    Rect. to_page: what takes the page's default user space to the space captured in."""
     document = page.document
     try:
         candidates = (
@@ -143,6 +146,9 @@ def capture_annotation_appearances(
                 appearance_matrix(rect, bbox, matrix) if bbox is not None else IDENTITY_MATRIX
             )
             nested_ctm = matrix.multiply(placement)
+            if to_page is not IDENTITY_MATRIX:
+                nested_ctm = nested_ctm.multiply(to_page)
+                rect = transform_bbox(rect, to_page)
             clip = transform_bbox(bbox, nested_ctm) if bbox is not None else rect
 
             resolved_resources = resolve_resource_dict(
@@ -192,19 +198,34 @@ def capture_page_program(
     annotations: Iterable[RawAnnotation] | None = None,
     options: CaptureOptions = DEFAULT_CAPTURE,
     cmyk_page: bool = False,
+    in_page_space: bool = False,
 ) -> PageProgram:
     """The page's program. cmyk_page: capture its paint for a DeviceCMYK page group, as
-    overprint simulation composites the page in, whatever group the page has."""
+    overprint simulation composites the page in, whatever group the page has. in_page_space:
+    capture it in the space whose origin is the lower-left corner of the page's MediaBox,
+    which is where extraction lays a page out, rather than in the page's default user
+    space, where the renderer finds its crop. The two differ for a page whose MediaBox
+    does not start at (0, 0), and the program's origin says by how much."""
     if hidden_layers is None:
         hidden_layers = page.document.oc_hidden_layers()
     fields = tuple(fields) if fields is not None else None
     annotations = tuple(annotations) if annotations is not None else None
+    page_clip = page.effective_page_clip()
+    origin = (0.0, 0.0)
+    to_page = IDENTITY_MATRIX
+    if in_page_space:
+        media = page.media_box
+        if media[0] or media[1]:
+            origin = (media[0], media[1])
+            to_page = Matrix(1.0, 0.0, 0.0, 1.0, -media[0], -media[1])
+            if page_clip is not None:
+                page_clip = transform_bbox(page_clip, to_page)
     state = TextState(
-        page.document,
-        hidden_layers=hidden_layers,
-        page_clip=page.effective_page_clip(),
-        options=options,
+        page.document, hidden_layers=hidden_layers, page_clip=page_clip, options=options
     )
+    if to_page is not IDENTITY_MATRIX:
+        # The matrix the page's content starts with, and its patterns are placed by.
+        state.graphics.ctm = to_page
     try:
         page_entry = page.resolve_transparency_group_entry()
         page_space = None if page_entry is None else page_entry[0]
@@ -220,7 +241,7 @@ def capture_page_program(
         state.run_accumulator.flush()
         body = state.captured_program()
         appearances = capture_annotation_appearances(
-            page, state, fields=fields, annotations=annotations
+            page, state, fields=fields, annotations=annotations, to_page=to_page
         )
         return PageProgram(
             body=body,
@@ -231,6 +252,7 @@ def capture_page_program(
             overprint_on=state.overprint_on,
             cmyk_page=cmyk_page,
             capture_settings=CaptureSettings(hidden_layers, options, fields, annotations),
+            origin=origin,
         )
     finally:
         state.release()

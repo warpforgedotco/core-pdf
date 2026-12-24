@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import copy
 from dataclasses import dataclass
 
 from core_pdf.impl.base.diagnostics import LIMIT, report
+from core_pdf.impl.base.glyphs import GlyphCluster
 from core_pdf.impl.base.runs import (
     EMPTY_LAYOUT_LINE_TEXT,
     LayoutLineText,
@@ -50,12 +52,109 @@ class LayoutLineTextAtom:
     __hash__ = None  # type: ignore[assignment]
 
 
+type Box = tuple[float, float, float, float]
+
+# The angles text runs at when it does not run left to right.
+TURNED_ANGLES = (90, 180, 270)
+
+
+def upright_box(box: Box, angle: int) -> Box:
+    """box where text running at angle (of TURNED_ANGLES) runs left to right."""
+    x0, y0, x1, y1 = box
+    if angle == 90:
+        return (y0, -x1, y1, -x0)
+    if angle == 180:
+        return (-x1, -y1, -x0, -y0)
+    return (-y1, x0, -y0, x1)
+
+
+def turned_box(box: Box, angle: int) -> Box:
+    """upright_box undone."""
+    x0, y0, x1, y1 = box
+    if angle == 90:
+        return (-y1, x0, -y0, x1)
+    if angle == 180:
+        return (-x1, -y1, -x0, -y0)
+    return (y0, -x1, y1, -x0)
+
+
+def upright_baseline(baseline: Box | None, angle: int) -> Box | None:
+    """A baseline, which runs from its first point to its second, as upright_box turns."""
+    if baseline is None:
+        return None
+    x0, y0, x1, y1 = baseline
+    if angle == 90:
+        return (y0, -x0, y1, -x1)
+    if angle == 180:
+        return (-x0, -y0, -x1, -y1)
+    return (-y0, x0, -y1, x1)
+
+
+def upright_run(run: TextRun, angle: int) -> TextRun:
+    """A copy of run, which runs at angle, placed where it runs left to right."""
+    upright = copy(run)
+    upright.x0, upright.y0, upright.x1, upright.y1 = upright_box(
+        (run.x0, run.y0, run.x1, run.y1), angle
+    )
+    upright.advance_bbox = upright_box(run.advance_bbox, angle)
+    upright.ink_bbox = upright_box(run.ink_bbox, angle)
+    upright.baseline = upright_baseline(run.baseline, angle)
+    upright.rotation_angle = 0
+    # The rules read a cluster's text, advance and baseline.
+    upright.glyph_clusters = tuple(
+        [
+            GlyphCluster(
+                0,
+                cluster.text,
+                (),
+                upright_box(cluster.advance_bbox, angle),
+                upright_box(cluster.ink_bbox, angle),
+                upright_baseline(cluster.baseline, angle),
+                cluster.confidence,
+            )
+            for cluster in run.glyph_clusters
+        ]
+    )
+    return upright
+
+
+def reconstruct_turned_line_text(
+    runs: list[TextRun], angle: int, is_all_caps_text: bool | None
+) -> LayoutLineText:
+    """The text of a line whose runs all run at angle. The rules that order a line's runs
+    and find the spaces between them measure along x, so the line is read where it runs
+    left to right and its segments are put back where they are: text turned on its side
+    or upside down reads as the same text upright does."""
+    upright = reconstruct_layout_line_text(
+        [upright_run(run, angle) for run in runs], is_all_caps_text=is_all_caps_text
+    )
+    return LayoutLineText(
+        upright.text,
+        tuple(
+            [
+                LayoutLineTextSegment(
+                    segment.text,
+                    segment.separator_before,
+                    turned_box(segment.advance_bbox, angle),
+                    angle,
+                )
+                for segment in upright.segments
+            ]
+        ),
+    )
+
+
 def reconstruct_layout_line_text(
     runs: list[TextRun], *, is_all_caps_text: bool | None = None
 ) -> LayoutLineText:
     runs = [run for run in runs if run.text or run.glyph_clusters]
     if not runs:
         return EMPTY_LAYOUT_LINE_TEXT
+    angle = runs[0].rotation_angle
+    if angle in TURNED_ANGLES and all(
+        run.rotation_angle == angle and not run.is_vertical for run in runs
+    ):
+        return reconstruct_turned_line_text(runs, angle, is_all_caps_text)
     if len(runs) == 1:
         run = runs[0]
         if run.glyph_clusters:

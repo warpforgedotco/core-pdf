@@ -192,13 +192,13 @@ class OcrSession:
 
     @property
     def page_box(self) -> PageBox:
+        # The page's MediaBox in the space the page was captured in.
         page = self.capture.page
-        return rect_tuple(getattr(page, "media_box", None)) or (
-            0.0,
-            0.0,
-            float(page.width),
-            float(page.height),
-        )
+        box = rect_tuple(getattr(page, "media_box", None))
+        if box is None:
+            return (0.0, 0.0, float(page.width), float(page.height))
+        origin_x, origin_y = self.capture.program.origin
+        return (box[0] - origin_x, box[1] - origin_y, box[2] - origin_x, box[3] - origin_y)
 
     def adapt_pass(self, ocr_pass: OcrPass) -> OcrPass:
         vector_preview = bool(

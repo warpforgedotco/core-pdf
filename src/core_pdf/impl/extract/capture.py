@@ -681,7 +681,9 @@ def capture_page(
     annotations: tuple[Any, ...] | None = None,
     options: CaptureOptions = EXTRACTION_CAPTURE,
 ) -> PageAnalysis:
-    capture_options: dict[str, object] = {"options": options}
+    # In page space: a page is laid out from the corner of its MediaBox, wherever in the
+    # default user space the file puts that.
+    capture_options: dict[str, object] = {"options": options, "in_page_space": True}
     if hidden_layers is not None:
         capture_options["hidden_layers"] = hidden_layers
     if fields is not None:

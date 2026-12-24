@@ -224,7 +224,11 @@ class PageExtraction:
     def frame(self) -> PageFrame:
         capture = self.capture
         return PageFrame(
-            capture.width, capture.height, capture.rotation, int(self.page.page_number)
+            capture.width,
+            capture.height,
+            capture.rotation,
+            int(self.page.page_number),
+            PageFrame.text_rotation(capture.observations, capture.rotation),
         )
 
     def assembled_page(self, context: ExtractionScope) -> Page:
@@ -248,6 +252,16 @@ class PageExtraction:
             drawings=capture.program.drawings,
         )
         resolver = self.page.document.resolver
+        # What the page says in its default user space (an annotation's Rect, a field's, the
+        # CropBox) is given in the space the page was captured and laid out in.
+        origin_x, origin_y = capture.program.origin
+
+        def placed(box: Any) -> Any:
+            if box is None or not (origin_x or origin_y):
+                return box
+            x0, y0, x1, y1 = box
+            return (x0 - origin_x, y0 - origin_y, x1 - origin_x, y1 - origin_y)
+
         raw_annotations = capture.annotations or ()
         resolved_annotation_dicts = tuple(record.dict for record in raw_annotations)
 
@@ -256,7 +270,7 @@ class PageExtraction:
         ) -> tuple[RawAnnotation, Annotation]:
             return record, Annotation(
                 subtype=record.subtype,
-                bbox=record.rect,
+                bbox=placed(record.rect),
                 contents=record.contents,
                 destination=plain_pdf_value(
                     resolve_destination_references(resolver, record.dest or record.action)
@@ -268,7 +282,7 @@ class PageExtraction:
         links = collected_records(
             lambda: self.page.get_links(resolved_annotation_dicts),
             lambda _index, record: Link(
-                bbox=record.bbox, url=record.url, link_type=record.link_type, text=""
+                bbox=placed(record.bbox), url=record.url, link_type=record.link_type, text=""
             ),
         )
         source_fields = capture.fields
@@ -282,7 +296,7 @@ class PageExtraction:
                 name=record.name,
                 field_type=record.type,
                 value_text=record.value_text,
-                bbox=record.rect,
+                bbox=placed(record.rect),
                 field_index=index,
                 required=record.is_required,
                 read_only=record.is_read_only,
@@ -298,7 +312,7 @@ class PageExtraction:
         field_records = collected_records(fetch_fields, field_record)
         cropbox = assembled.cropbox
         with suppress(TypeError, ValueError):
-            cropbox = self.page.crop_box
+            cropbox = placed(self.page.crop_box)
         return replace(
             assembled,
             annotations=annotations,

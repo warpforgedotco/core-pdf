@@ -17,12 +17,27 @@ the same calls.
 
 ## Page coordinates and physical size
 
-Page boxes, extracted geometry, annotations, fields, and raster crop arguments use the
-PDF's default user space. `PdfPage.width` and `height` are those raw units;
+`PdfPage`'s boxes, a page program's records and raster crop arguments use the PDF's
+default user space. `PdfPage.width` and `height` are those raw units;
 `user_unit` (default 1, read from the page) scales them: one raw unit is
 `user_unit / 72` inches. `width_points` and `height_points` give the unrotated physical
 size in points. Structured `Page` records carry the same three values, and JSON output
 includes the scale so exported geometry stays interpretable.
+
+What `extract()` returns is in page space: the same units and directions, with the origin
+at the lower-left corner of the page's MediaBox, so every box of a `Page` (blocks, lines,
+tables, figures, links, annotations, form fields, and its `cropbox`) lies between (0, 0)
+and (`width`, `height`) wherever the MediaBox is. The two spaces are the same for a page
+whose MediaBox starts at (0, 0), which is nearly every page. For one that does not, add
+`page.media_box[0]` and `page.media_box[1]` to an extracted box before passing it as a
+raster crop. Such a page's text used to be lost: it was laid out against a page at the
+origin.
+
+Text is read in the direction it runs, not in the direction `Rotate` turns the page: when
+most of a page's text is set sideways or upside down, its lines are ordered along that
+direction, and a line set at 90, 180 or 270 degrees is read as the same line upright
+would be, with the same word spacing. A page reads the same whether its content is
+turned by a matrix, by `Rotate`, or by both.
 
 ```python
 with PdfDocument("document.pdf") as document:

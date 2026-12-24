@@ -386,6 +386,7 @@ class PdfPage:
         annotations: Iterable[RawAnnotation] | None = None,
         options: CaptureOptions = DEFAULT_CAPTURE,
         cmyk_page: bool = False,
+        in_page_space: bool = False,
     ) -> PageProgram:
         return capture_page_program(
             self,
@@ -394,6 +395,7 @@ class PdfPage:
             annotations=annotations,
             options=options,
             cmyk_page=cmyk_page,
+            in_page_space=in_page_space,
         )
 
     def collect_inherited_values(self) -> InheritedValueMap:
