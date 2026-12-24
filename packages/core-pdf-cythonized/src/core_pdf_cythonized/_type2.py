@@ -956,4 +956,7 @@ def type2_glyph_geometry(
 
     bbox = (c.bmin_x, c.bmin_y, c.bmax_x, c.bmax_y) if c.bhas else None
     seac = (c.seac_base, c.seac_accent, c.seac_dx, c.seac_dy) if c.has_seac else None
-    return contours, bbox, seac, status != -1
+    # The last says what stopped the charstring short: nothing (0), an operator it could
+    # not run (1), or the operator limit (2).
+    fault = 0 if status != -1 else (2 if c.operators > MAX_OPERATORS else 1)
+    return contours, bbox, seac, fault

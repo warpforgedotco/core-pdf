@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from core_pdf.impl.base.diagnostics import report_error
+from core_pdf.impl.base.diagnostics import report_error, reported
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.fonts.program_base import NULL_PROGRAM, GlyphProgram
 from core_pdf.impl.fonts.program_cff import CFFFont
@@ -115,11 +115,12 @@ def font_program_for_pdf_font(font: dict[str, Any]) -> GlyphProgram | None:
         # tables, and whatever a malformed one raises (a short table's struct.error, an
         # offset's IndexError, an infinite operand's OverflowError) means the same thing,
         # that this loader has no program to give.
+        before = reported()
         try:
             with reading_input("font program"):
                 program = loader(inputs)
         except PdfParseError as error:
-            report_error("font-program", error)
+            report_error("font-program", error, before)
             continue
         if program is not None:
             return program

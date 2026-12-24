@@ -365,6 +365,7 @@ class Scan:
     scratch: cython.p_uchar
     mappings: dict
     invalid: cython.Py_ssize_t
+    limited: cython.Py_ssize_t
     valid: cython.Py_ssize_t
     expanded: cython.Py_ssize_t
 
@@ -468,9 +469,11 @@ class Scan:
             base = hex_text(data, tokens.start[operands[2]], target_size, self.scratch)
             if high - low + 1 > MAX_RANGE_SPAN:
                 self.invalid += 1
+                self.limited += 1
                 continue
             if self.expanded + cython.cast(cython.Py_ssize_t, high - low + 1) > MAX_EXPANSION:
                 self.invalid += 1
+                self.limited += 1
                 continue
             self.expanded += cython.cast(cython.Py_ssize_t, high - low + 1)
             if not base:
@@ -548,9 +551,10 @@ class Scan:
 def scan_to_unicode_cmap(data: typing.Optional[bytes]):
     """Parse a ToUnicode CMap the way core's Python parser does, or return None.
 
-    Returns (mappings, codespace_blocks, usecmap_name): the mappings dict in the
-    Python parser's insertion order, each codespacerange block's hex and literal
-    operands for the Python codespace validation, and the first usecmap name.
+    Returns (mappings, codespace_blocks, usecmap_name, unread, limited): the mappings
+    dict in the Python parser's insertion order, each codespacerange block's hex and
+    literal operands for the Python codespace validation, the first usecmap name, and
+    the bfranges left out, as unreadable and as wider than the reader expands.
     None declines: the caller parses the same bytes in Python.
     """
     raw: cython.p_const_uchar = cython.cast(cython.p_const_uchar, PyBytes_AS_STRING(data))
@@ -611,6 +615,7 @@ def scan_to_unicode_cmap(data: typing.Optional[bytes]):
         scan.tokens = cython.address(tokens)
         scan.mappings = {}
         scan.invalid = 0
+        scan.limited = 0
         scan.valid = 0
         scan.expanded = 0
         for index in range(scope_start, scope_end):
@@ -657,7 +662,14 @@ def scan_to_unicode_cmap(data: typing.Optional[bytes]):
                         tokens.end[index] - tokens.start[index],
                     )
                 )
-        return scan.mappings, codespace_blocks, usecmap_name
+        # With the bfranges left out: those that could not be read, and those too wide.
+        return (
+            scan.mappings,
+            codespace_blocks,
+            usecmap_name,
+            scan.invalid - scan.limited,
+            scan.limited,
+        )
     finally:
         PyMem_Free(tokens.start)
         PyMem_Free(tokens.end)

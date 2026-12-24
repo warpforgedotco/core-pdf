@@ -27,6 +27,7 @@ from core_pdf.impl.adobe_fonts._vendor.font_data.glyph_names import (
     MACINTOSH_GLYPH_NAMES,
     NEW_FONT_GLYPH_NAMES,
 )
+from core_pdf.impl.base.diagnostics import LIMIT, DiagnosticKind, report
 
 SFNT_VERSIONS = frozenset((b"\x00\x01\x00\x00", b"OTTO", b"true"))
 DIRECTORY = struct.Struct(">4sHHHH")
@@ -71,7 +72,15 @@ def fixed(value: int) -> float:
 class SfntFont:
     """The table directory of one sfnt font program, and its tables on demand."""
 
-    __slots__ = ("data", "entries", "tables", "glyph_order", "reverse_glyph_map", "placeholder")
+    __slots__ = (
+        "data",
+        "entries",
+        "tables",
+        "glyph_order",
+        "reverse_glyph_map",
+        "placeholder",
+        "notes",
+    )
 
     def __init__(self, data: bytes) -> None:
         self.data = data
@@ -97,6 +106,17 @@ class SfntFont:
         self.glyph_order: list[str] = []
         self.reverse_glyph_map: dict[str, int] | None = None
         self.placeholder = False
+        # What was reported of the font's tables: a font program is kept for the documents
+        # after the one that loaded it, which read its tables no more and are told these.
+        self.notes: list[tuple[DiagnosticKind, str, str]] = []
+
+    def note(self, kind: DiagnosticKind, context: str, message: str) -> None:
+        """Report something of the font's tables that every document with the font is
+        to be told."""
+        note = (kind, context, message)
+        if note not in self.notes:
+            self.notes.append(note)
+        report(kind, context, message)
 
     def __contains__(self, tag: str) -> bool:
         return tag in self.tables or tag in self.entries or tag == "GlyphOrder"
@@ -389,7 +409,16 @@ class CmapSubtable:
     again on the next read, except where fontTools had already dropped the data (format
     4), after which the subtable has no mapping."""
 
-    __slots__ = ("platform_id", "encoding_id", "format", "data", "font", "cached", "nGroups")
+    __slots__ = (
+        "platform_id",
+        "encoding_id",
+        "format",
+        "data",
+        "font",
+        "cached",
+        "nGroups",
+        "overlapping",
+    )
 
     def __init__(self, platform_id: int, encoding_id: int, format_: int) -> None:
         self.platform_id = platform_id
@@ -398,6 +427,8 @@ class CmapSubtable:
         self.data: bytes | None = None
         self.font: SfntFont | None = None
         self.cached: dict[int, str] | None = None
+        # Its segments were found to map more codes than there are: it has no mapping.
+        self.overlapping = False
 
     def is_unicode(self) -> bool:
         return self.platform_id == 0 or (self.platform_id == 3 and self.encoding_id in (0, 1, 10))
@@ -425,6 +456,8 @@ class CmapSubtable:
         cached = self.cached
         if cached is not None:
             return cached
+        if self.overlapping:
+            self.refuse_overlapping()
         if self.data is None or self.format not in CMAP_DECODERS:
             raise AttributeError("cmap")
         codes, glyph_ids = CMAP_DECODERS[self.format](self)
@@ -436,8 +469,18 @@ class CmapSubtable:
         }
         return cached
 
+    def refuse_overlapping(self) -> None:
+        """Refuse the subtable, now and at every later read, and say so each time: the
+        reads are of one font, and what catches the error cannot tell it from damage."""
+        self.overlapping = True
+        if self.font is not None:
+            self.font.note(LIMIT, "font-cmap", OVERLAPPING_CMAP)
+        raise ValueError("cmap segments overlap")
+
 
 FORMAT_4_CODES = 1 << 16
+OVERSIZED_GLYPH = "a composite glyph has too many parts and was not drawn"
+OVERLAPPING_CMAP = "a font's character map maps more codes than there are and was not used"
 LAST_UNICODE_CODE = 0x10FFFF
 
 
@@ -502,7 +545,7 @@ def decode_format_4(subtable: CmapSubtable) -> tuple[Iterable[int], list[int]]:
         # The segments do not overlap, so they hold each 16-bit code once at most; a
         # table of segments that each span them all would be read as 65536 codes apiece.
         if len(codes) + len(segment_codes) > FORMAT_4_CODES:
-            raise ValueError("format 4 cmap segments overlap")
+            subtable.refuse_overlapping()
         codes.extend(segment_codes)
         if range_offset == 0:
             glyph_ids.extend((code + delta) & 0xFFFF for code in segment_codes)
@@ -539,7 +582,7 @@ def decode_format_12_or_13(subtable: CmapSubtable) -> tuple[Iterable[int], list[
         if count <= 0:
             continue
         if len(codes) + count > LAST_UNICODE_CODE + 1:
-            raise ValueError("format 12 cmap groups overlap")
+            subtable.refuse_overlapping()
         codes.extend(range(start, end + 1))
         glyph_ids.extend([gid] * count if constant else range(gid, gid + count))
     return codes, glyph_ids
@@ -900,6 +943,7 @@ class GlyphOutlines:
         # hold the next twice would otherwise be drawn 2^depth times.
         self.parts += 1
         if self.parts > MAX_GLYPH_PARTS:
+            report(LIMIT, "glyph", OVERSIZED_GLYPH)
             raise ValueError("composite glyph has too many components")
         glyph = glyf_glyph(self.glyf, name)
         offset = lsb - glyph.xMin if glyph.has_bounds() else 0
@@ -918,6 +962,7 @@ class GlyphOutlines:
             if glyph.numberOfContours > 0:
                 self.points += len(glyph.coordinates) // 2
                 if self.points > MAX_GLYPH_POINTS:
+                    report(LIMIT, "glyph", OVERSIZED_GLYPH)
                     raise ValueError("composite glyph has too many points")
             emit = recording.append if transform is None else transformed(recording, transform)
             draw_simple(glyph, offset, emit)

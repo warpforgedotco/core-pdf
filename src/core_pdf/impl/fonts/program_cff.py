@@ -16,6 +16,7 @@ from core_pdf.impl.adobe_fonts.cff.font import (
     CffFontMatrix,
 )
 from core_pdf.impl.adobe_fonts.encodings import STANDARD_ENCODING_GLYPH_NAMES
+from core_pdf.impl.base.diagnostics import LIMIT, MALFORMED, report
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.geometry import points_bbox, union_bbox
 from core_pdf.impl.base.types import Rectangle
@@ -30,12 +31,15 @@ lazy from core_pdf.impl.fonts.raster_kernel import Contours, transform_contours
 lazy from core_pdf_cythonized._type2 import type2_glyph_geometry
 
 MALFORMED_CFF_TABLE = (IndexError, OverflowError, TypeError, ValueError)
+# What type2_glyph_geometry gives for a charstring it stopped at its operator limit.
+TYPE2_PAST_LIMIT = 2
 
 
 def with_recovery[T](strict: Callable[..., T], repair: Callable[..., T], /, *args: Any) -> T:
     try:
         return strict(*args)
     except MALFORMED_CFF_TABLE:
+        report(MALFORMED, "font-program", "a CFF font's table is malformed and was repaired")
         return repair(*args)
 
 
@@ -452,9 +456,15 @@ def type2_glyph_geometry_impl(
     flatten: bool = True,
     retain_contours: bool = True,
 ) -> tuple[list[list[tuple[float, float]]], tuple[float, float, float, float] | None]:
-    contours, bbox, seac, _valid = type2_glyph_geometry(
+    contours, bbox, seac, fault = type2_glyph_geometry(
         charstring, local_subrs, global_subrs, flatten, retain_contours
     )
+    if fault:
+        # What the charstring drew before it failed is kept, as other readers keep it.
+        if fault == TYPE2_PAST_LIMIT:
+            report(LIMIT, "glyph", "a glyph's charstring runs too many operators and was cut")
+        else:
+            report(MALFORMED, "glyph", "a glyph's charstring could not be run to its end")
     if seac is None or seac_resolver is None:
         return contours, bbox
 

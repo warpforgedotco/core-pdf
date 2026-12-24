@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any
 
+from core_pdf.impl.base.diagnostics import UNREADABLE, report, report_error
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.types import PdfString
 from core_pdf.impl.base.values import recover_pdf_name
@@ -244,7 +245,8 @@ def parse_encoding(
             try:
                 with reading_input("embedded CMap"):
                     cmap = CMapDecoder(encoding_obj.data, usecmap_resolver=resolve_cmap_resource)
-            except PdfParseError:
+            except PdfParseError as error:
+                report_error("encoding", error)
                 cmap = None
         case dict():
             base_encoding = recover_pdf_name(encoding_obj.get("BaseEncoding"))
@@ -263,6 +265,8 @@ def parse_encoding(
             base_encoding = recover_pdf_name(encoding_obj)
             base_encoding_explicit = base_encoding is not None
             cmap = named_cmap(base_encoding)
+            if cmap is None and base_encoding is not None and subtype == "Type0":
+                report(UNREADABLE, "encoding", "a composite font names a CMap that is not known")
     if base_encoding is None and subtype == "Type3":
         base_encoding = "StandardEncoding"
     builtin: dict[int, str] = {}

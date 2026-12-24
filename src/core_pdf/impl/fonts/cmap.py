@@ -12,6 +12,7 @@ from core_pdf.impl.adobe_fonts.cmap.decoder import CMapResourceResolver
 from core_pdf.impl.adobe_fonts.cmap.ranges import ranges_overlap, validate_codespace_range
 from core_pdf.impl.adobe_fonts.cmap.resources import resolve_cmap_resource
 from core_pdf.impl.adobe_fonts.cmap.tokenizer import CMapBlock, CMapToken, iter_cmap_tokens
+from core_pdf.impl.base.diagnostics import MALFORMED, DiagnosticKind, report
 from core_pdf.impl.spec.s_07_syntax_primitives.scanning import read_literal_string
 from core_pdf.impl.spec.s_09_fonts import cmap_tounicode
 from core_pdf.impl.spec.s_09_fonts.cmap_tounicode import (
@@ -190,8 +191,11 @@ def parse_codespace_ranges(blocks: Iterable[list[bytes]]) -> tuple[tuple[bytes, 
     return tuple(code_space_ranges)
 
 
-def parse_mapping_blocks(program: CMapProgram, mappings: dict[bytes, str]) -> None:
+def parse_mapping_blocks(program: CMapProgram, mappings: dict[bytes, str]) -> tuple[int, int]:
+    """Read the program's mappings into mappings, and return the ranges left out: those
+    that could not be read, and those wider than this reader expands."""
     invalid_range_count = 0
+    limited_bfranges = 0
     valid_range_count = 0
     budget = ExpansionBudget()
     for block in cmap_mapping_blocks(program, include_cid_ranges=True):
@@ -199,15 +203,18 @@ def parse_mapping_blocks(program: CMapProgram, mappings: dict[bytes, str]) -> No
             case b"beginbfchar":
                 parse_bfchar_block(block, mappings)
             case b"beginbfrange":
+                refused = budget.refused
                 block_invalid, block_valid = parse_bfrange_block(block, mappings, budget)
                 invalid_range_count += block_invalid
                 valid_range_count += block_valid
+                limited_bfranges += budget.refused - refused
             case b"begincidrange":
                 parse_cidrange_block(block, mappings, budget)
     # A range that cannot be read is dropped and the other mappings stand: the CMap is
     # refused only when its ranges are all it has and none of them can be read.
     if invalid_range_count and not valid_range_count and not mappings:
         raise ValueError("invalid ToUnicode CMap bfrange")
+    return invalid_range_count - limited_bfranges, budget.refused
 
 
 def parse_bfchar_block(block: CMapMappingBlock, mappings: dict[bytes, str]) -> None:
@@ -284,10 +291,8 @@ def parse_bfrange_block(
         elif t3.startswith((b"<", b"(")):
             try:
                 base_dst = decode_utf16be_text(decode_cmap_token(t3))
-                if source_range.count <= MAX_CMAP_RANGE_SPAN and not budget.take(
-                    source_range.count
-                ):
-                    raise ValueError("ToUnicode CMap range expansion budget exhausted")
+                if not budget.take(source_range.count):
+                    raise ValueError("ToUnicode CMap range is too large to expand")
                 expanded = expand_range(
                     source_range.first, source_range.last, source_range.width, base_dst
                 )
@@ -313,7 +318,7 @@ def parse_cidrange_block(
             destination = int(record.destination)
         except ValueError, UnicodeDecodeError:
             continue
-        if source_range.count > MAX_CMAP_RANGE_SPAN or not budget.take(source_range.count):
+        if not budget.take(source_range.count):
             continue
         for offset in range(source_range.count):
             mappings[source_range.source_at(offset)] = unicode_scalar_or_replacement(
@@ -322,7 +327,9 @@ def parse_cidrange_block(
 
 
 class ToUnicodeCMap(cmap_tounicode.ToUnicodeCMap):
-    __slots__ = ()
+    # notes: what was reported while it was parsed (see fonts.unicode.read_to_unicode_cmap).
+    __slots__ = ("notes",)
+    notes: tuple[tuple[DiagnosticKind, str, str], ...]
 
     max_inheritance_depth = 16
 
@@ -334,6 +341,7 @@ class ToUnicodeCMap(cmap_tounicode.ToUnicodeCMap):
         pass
 
     def reject_parent(self, reason: str) -> cmap_tounicode.ToUnicodeCMap | None:  # noqa: ARG002
+        report(MALFORMED, "tounicode", "a ToUnicode CMap builds on one that could not be used")
         return None
 
     def decode(self, data: bytes, *, preserve_nulls: bool = False) -> str:
@@ -398,13 +406,12 @@ def parse_to_unicode_cmap(data: bytes) -> ParsedToUnicodeCMap:
     scanned = scan_to_unicode_cmap(data if type(data) is bytes else bytes(data))
     if scanned is None:
         return parse_to_unicode_program(CMapProgram.parse(data))
-    mappings, codespace_blocks, usecmap_name = scanned
-    return to_unicode_cmap(mappings, codespace_blocks, usecmap_name)
+    return to_unicode_cmap(*scanned)
 
 
 def parse_to_unicode_program(program: CMapProgram) -> ParsedToUnicodeCMap:
     mappings: dict[bytes, str] = {}
-    parse_mapping_blocks(program, mappings)
+    unread, limited = parse_mapping_blocks(program, mappings)
     return to_unicode_cmap(
         mappings,
         (
@@ -412,11 +419,17 @@ def parse_to_unicode_program(program: CMapProgram) -> ParsedToUnicodeCMap:
             for block in program.blocks(b"begincodespacerange", b"endcodespacerange")
         ),
         cmap_metadata(program)[0],
+        unread,
+        limited,
     )
 
 
 def to_unicode_cmap(
-    mappings: dict[bytes, str], codespace_blocks: Iterable[list[bytes]], usecmap_name: str | None
+    mappings: dict[bytes, str],
+    codespace_blocks: Iterable[list[bytes]],
+    usecmap_name: str | None,
+    unread_ranges: int = 0,
+    limited_ranges: int = 0,
 ) -> ParsedToUnicodeCMap:
     try:
         code_space_ranges = parse_codespace_ranges(codespace_blocks)
@@ -425,11 +438,16 @@ def to_unicode_cmap(
             raise
         code_space_ranges = ()
     return ParsedToUnicodeCMap(
-        code_space_ranges=code_space_ranges, mappings=mappings, usecmap_name=usecmap_name
+        code_space_ranges=code_space_ranges,
+        mappings=mappings,
+        usecmap_name=usecmap_name,
+        unread_ranges=unread_ranges,
+        limited_ranges=limited_ranges,
     )
 
 
 MAX_CMAP_RANGE_SPAN = 65536
+UNUSED_PARENT_CMAP = "a font's CMap builds on one that could not be used"
 
 # One CMap expands at most this many codes from its ranges: twice the largest real use
 # (one full two-byte range, as in Identity-H). A few bytes per range otherwise buy up
@@ -438,13 +456,18 @@ MAX_CMAP_EXPANSION = 1 << 17
 
 
 class ExpansionBudget:
-    __slots__ = ("remaining",)
+    """What the ranges of one CMap may still expand to, and the ranges refused so far: one
+    wider than MAX_CMAP_RANGE_SPAN, or than what is left."""
+
+    __slots__ = ("refused", "remaining")
 
     def __init__(self) -> None:
         self.remaining = MAX_CMAP_EXPANSION
+        self.refused = 0
 
     def take(self, count: int) -> bool:
-        if count > self.remaining:
+        if count > MAX_CMAP_RANGE_SPAN or count > self.remaining:
+            self.refused += 1
             return False
         self.remaining -= count
         return True
@@ -483,7 +506,7 @@ def collect_cmap_tokens(data: bytes, *, group_arrays: bool) -> tuple[CMapToken, 
         for token in iter_cmap_tokens(data, group_arrays=group_arrays):
             tokens.append(token)  # noqa: PERF402
     except ValueError:
-        pass
+        report(MALFORMED, "cmap", "a CMap was read only as far as a token that could not be")
     return tuple(tokens)
 
 
@@ -529,7 +552,7 @@ class CMapProgram(tokenizer.CMapProgram):
         pass
 
     def reject_unterminated_block(self) -> None:
-        pass
+        report(MALFORMED, "cmap", "a CMap's last block of mappings is not ended")
 
 
 def cmap_metadata(data: bytes | tokenizer.CMapProgram) -> tuple[str | None, int | None]:
@@ -587,8 +610,8 @@ class CMapDecoder(decoder.CMapDecoder):
     def validate_mappings(self) -> None:
         pass
 
-    def reject_mapping(self, reason: str, cause: BaseException | None = None) -> None:
-        pass
+    def reject_mapping(self, reason: str, cause: BaseException | None = None) -> None:  # noqa: ARG002
+        report(MALFORMED, "encoding", "mappings of a font's CMap could not be read")
 
     @staticmethod
     def decode_codespace_token(token: bytes) -> bytes:
@@ -605,6 +628,7 @@ class CMapDecoder(decoder.CMapDecoder):
         if name in {"OneByteIdentityH", "OneByteIdentityV"}:
             return CMapDecoder.identity(byte_width=1, wmode=int(name.endswith("V")))
         if name in ancestor_names:
+            report(MALFORMED, "encoding", UNUSED_PARENT_CMAP)
             return None
         if usecmap_resolver is not None:
             resolved = usecmap_resolver(name)
@@ -617,4 +641,5 @@ class CMapDecoder(decoder.CMapDecoder):
                 )
         if name in {"Identity-H", "Identity-V"}:
             return CMapDecoder.identity(byte_width=2, wmode=int(name.endswith("-V")))
+        report(MALFORMED, "encoding", UNUSED_PARENT_CMAP)
         return None

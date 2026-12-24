@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeAlias
 
+from core_pdf.impl.base.diagnostics import MALFORMED, records, report
 from core_pdf.impl.base.raw_records import RawFormField
 from core_pdf.impl.base.types import PdfName, PdfString
 from core_pdf.impl.base.values import parse_text_string
@@ -55,6 +56,8 @@ def field_value_text(resolver: FieldResolver, value: object) -> str:
                 if id(current) not in expanded:
                     expanded.add(id(current))
                     stack.extend(reversed(current))
+                else:
+                    report(MALFORMED, "field", "a field's value holds an array twice: read once")
                 continue
             case PdfName(value=item_text):
                 pass
@@ -197,6 +200,7 @@ def collect_field_records(
     return records
 
 
+@records
 def fields(self: PdfDocument[Any]) -> list[RawFormField]:
     af = self.acroform
     records: list[RawFormField] = []

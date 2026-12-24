@@ -6,13 +6,15 @@ Each case is a page of text with something wrong on it, or in the file around it
 must still be found, and PdfDocument.diagnostics must say what was declined: its kind, what
 was being read, and the page. A page with nothing wrong must record nothing, a fault met many
 times must be one diagnostic that counts them, and two documents read in turn must each keep
-their own. A document opened with its own limits must be read under them.
+their own. A document opened with its own limits must be read under them, and a font read
+around must be recorded for every document that has it.
 
 uv run --all-packages python scripts/check_diagnostics.py
 """
 
 from __future__ import annotations
 
+import struct
 import sys
 import zlib
 
@@ -224,6 +226,134 @@ def check_limits() -> list[str]:
     return failures
 
 
+def truetype_font() -> bytes:
+    """A TrueType font of three square glyphs, the last two for A and B."""
+    glyph = struct.pack(
+        ">5h2H4B8h", 1, 50, 0, 550, 500, 3, 0, 1, 1, 1, 1, 50, 500, 0, -500, 0, 0, 500, 0
+    )
+    segments = [(65, 66, 1 - 65), (0xFFFF, 0xFFFF, 1)]
+    cmap = struct.pack(">4H", 2 * len(segments), 0, 0, 0)
+    cmap += b"".join(struct.pack(">H", end) for _, end, _ in segments) + b"\0\0"
+    cmap += b"".join(struct.pack(">H", start) for start, _, _ in segments)
+    cmap += b"".join(struct.pack(">H", delta & 0xFFFF) for _, _, delta in segments)
+    cmap += b"\0\0" * len(segments)
+    cmap = struct.pack(">2H2HL3H", 0, 1, 3, 1, 12, 4, len(cmap) + 6, 0) + cmap
+    metrics = struct.pack(">Hh", 600, 50) + struct.pack(">2h", 50, 50)
+    tables = {
+        "cmap": cmap,
+        "glyf": glyph * 3,
+        "head": struct.pack(
+            ">2l2L2H2Q4h2H3h",
+            0x10000,
+            0,
+            0,
+            0x5F0F3CF5,
+            0,
+            1000,
+            0,
+            0,
+            0,
+            0,
+            1000,
+            1000,
+            0,
+            8,
+            2,
+            1,
+            0,
+        ),
+        "hhea": struct.pack(">L15hH", 0x10000, *[0] * 15, 1),
+        "hmtx": metrics,
+        "loca": struct.pack(">4L", *(index * len(glyph) for index in range(4))),
+        "maxp": struct.pack(">lH", 0x10000, 3) + bytes(26),
+        "post": struct.pack(">2l2h5L", 0x30000, 0, 0, 0, 0, 0, 0, 0, 0),
+    }
+    font = struct.pack(">4s4H", b"\0\1\0\0", len(tables), 0, 0, 0)
+    offset = len(font) + 16 * len(tables)
+    body = b""
+    for tag, table in tables.items():
+        font += struct.pack(">4s3L", tag.encode(), 0, offset + len(body), len(table))
+        body += table + bytes(-len(table) % 4)
+    return font + body
+
+
+def font_document(program: bytes) -> bytes:
+    """A page showing AB in a TrueType font whose program is given."""
+    font = (
+        b"<</Type/Font/Subtype/TrueType/BaseFont/Test/Encoding/WinAnsiEncoding/FirstChar 65"
+        b"/LastChar 66/Widths[600 600]/FontDescriptor 7 0 R>>"
+    )
+    descriptor = (
+        b"<</Type/FontDescriptor/FontName/Test/Flags 32/FontBBox[0 0 1000 1000]/ItalicAngle 0"
+        b"/Ascent 800/Descent -200/CapHeight 700/StemV 80/FontFile2 8 0 R>>"
+    )
+    return document(
+        [b"BT /F 40 Tf 20 30 Td (AB) Tj ET"],
+        {5: font, 7: descriptor, 8: stream(b"/Length1 %d" % len(program), program)},
+    )
+
+
+def drawn(data: bytes) -> tuple[int, set[tuple[str, str]]]:
+    """The dark pixels of the document's first page, and the kind and context of what
+    reading and drawing it recorded."""
+    with PdfDocument.open(data) as opened:
+        opened.pages[0].extract()
+        image = opened.pages[0].render().rasterize(background=(255, 255, 255, 255))
+        pixels = bytes(image.pixels)
+        dark = sum(pixels[index] < 128 for index in range(0, len(pixels), image.channels))
+        return dark, {(entry.kind, entry.context) for entry in opened.diagnostics}
+
+
+def check_fonts() -> list[str]:
+    """A font that is read around records why: a program that is not one, a ToUnicode CMap
+    with a range that cannot be read or is too wide, a CMap core does not have. A ToUnicode
+    CMap is kept for later documents, which must be told the same."""
+    failures = []
+    sound = drawn(font_document(truetype_font()))
+    if not sound[0] or sound[1]:
+        failures.append(f"a sound TrueType font: {sound[0]} dark pixels, diagnostics {sound[1]}")
+    broken = drawn(font_document(b"\0\1\0\0" + b"not a font" * 20))
+    if broken[1] != {("malformed", "font-program")}:
+        failures.append(f"a font program that is not one: diagnostics {broken[1]}")
+
+    def with_to_unicode(mappings: bytes, codes: bytes = b"<00> <FF>") -> bytes:
+        cmap = (
+            b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def\n"
+            b"1 begincodespacerange %b endcodespacerange\n%b\nendcmap end end" % (codes, mappings)
+        )
+        return document([TEXT], {5: FONT[:-2] + b"/ToUnicode 7 0 R>>", 7: stream(b"", cmap)})
+
+    wide = b"<0000> <FFFF> <0041> " * 3
+    to_unicode = {
+        "a ToUnicode CMap as it should be": (b"1 beginbfchar <01> <0058> endbfchar", set()),
+        "a ToUnicode range that ends before it starts": (
+            b"2 beginbfrange <01> <01> <0058> <09> <02> <0059> endbfrange",
+            {("malformed", "tounicode", 1)},
+        ),
+        "ToUnicode ranges wider than core expands": (
+            b"3 beginbfrange " + wide + b"endbfrange",
+            {("limit", "tounicode", 1)},
+        ),
+    }
+    for name, (mappings, expected) in to_unicode.items():
+        data = with_to_unicode(mappings, b"<0000> <FFFF>" if mappings.count(wide) else b"<00> <FF>")
+        for attempt in ("", ", in a second document"):
+            found = read(data)[1]
+            if found != expected:
+                failures.append(f"{name}{attempt}: diagnostics {found}, expected {expected}")
+    composite = (
+        b"<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/NoSuchCMap-H/DescendantFonts[7 0 R]>>"
+    )
+    descendant = (
+        b"<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/DW 500"
+        b"/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>>>"
+    )
+    found = read(document([TEXT], {5: composite, 7: descendant}))[1]
+    if found != {("unreadable", "encoding", 1)}:
+        failures.append(f"a composite font naming a CMap core does not have: diagnostics {found}")
+    return failures
+
+
 def main() -> int:
     failures = []
     for name, (data, draw, expected) in cases().items():
@@ -235,10 +365,10 @@ def main() -> int:
                 f"{name}: diagnostics {sorted(found, key=str)}, "
                 f"expected {sorted(expected, key=str)}"
             )
-    failures += check_counts() + check_two_documents() + check_limits()
+    failures += check_counts() + check_two_documents() + check_limits() + check_fonts()
     for failure in failures:
         print(failure)
-    print(f"{len(cases()) + 3} diagnostics checks: {len(failures)} failures")
+    print(f"{len(cases()) + 4} diagnostics checks: {len(failures)} failures")
     return 1 if failures else 0
 
 

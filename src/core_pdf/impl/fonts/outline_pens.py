@@ -25,6 +25,7 @@ from math import sqrt
 from typing import Any
 
 from core_pdf.impl.adobe_fonts._vendor.font_data.encoding_names import STANDARD_ENCODING_GLYPH_NAMES
+from core_pdf.impl.base.diagnostics import LIMIT, report
 
 Point = tuple[float, float]
 Transform = tuple[float, float, float, float, float, float]
@@ -301,6 +302,7 @@ UNSUPPORTED_OPERATORS = frozenset(
 
 
 MAX_CHARSTRING_OPERATORS = 1 << 15
+TOO_MANY_OPERATORS = "a glyph's charstring runs too many operators and was not drawn"
 
 
 class Type2Outline:
@@ -370,6 +372,7 @@ class Type2Outline:
         twice would otherwise run 2^depth times."""
         self.operators += 1
         if self.operators > MAX_CHARSTRING_OPERATORS:
+            report(LIMIT, "glyph", TOO_MANY_OPERATORS)
             raise ValueError("charstring runs too many operators")
 
     def execute(self, charstring: bytes) -> None:

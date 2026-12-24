@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from core_pdf.impl.base.diagnostics import LIMIT, report
 from core_pdf.impl.base.runs import (
     EMPTY_LAYOUT_LINE_TEXT,
     LayoutLineText,
@@ -624,6 +625,7 @@ class GlyphLineBuilder:
         # n^2: past MAX_UNIT_EXPONENT_WORK no more of them are looked at.
         self.unit_exponent_work += len(brackets) + len(self.text_runs_by_x0())
         if self.unit_exponent_work > MAX_UNIT_EXPONENT_WORK:
+            report(LIMIT, "layout", "a line has too many short numbers to look for exponents in")
             return False
         following = next(
             (

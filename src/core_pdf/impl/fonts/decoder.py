@@ -9,6 +9,7 @@ from typing import Any
 
 from core_pdf.impl.adobe_fonts.cmap.ranges import code_in_ranges
 from core_pdf.impl.base.caches import BoundedDict
+from core_pdf.impl.base.diagnostics import report_error, reported
 from core_pdf.impl.base.glyphs import UnicodeSource
 from core_pdf.impl.base.runs import FONT_STYLE_BOLD, FONT_STYLE_ITALIC
 from core_pdf.impl.base.types import Rectangle
@@ -195,13 +196,15 @@ class FontDecoder:
         if program is NULL_PROGRAM:
             self.build(program)
             return
+        before = reported()
         try:
             with reading_input("font program"):
                 self.build(program)
-        except PdfParseError:
+        except PdfParseError as error:
             # The program loaded but a table read later (its encoding, its cmap, its
             # glyph names) is malformed: the font is read from its dictionary alone, as
             # one with no program is, rather than losing the text it shows.
+            report_error("font-program", error, before)
             self.build(NULL_PROGRAM)
 
     def build(self, program: GlyphProgram) -> None:

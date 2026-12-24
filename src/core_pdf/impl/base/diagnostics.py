@@ -15,7 +15,7 @@ inside that document's recording().
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
@@ -23,7 +23,7 @@ from functools import wraps
 from typing import Literal
 
 from core_pdf.impl.spec.exceptions import PdfUnsupportedError
-from core_pdf.impl.spec.limits import DEFAULT_LIMITS, Limits, within
+from core_pdf.impl.spec.limits import DEFAULT_LIMITS, Limits, current_limits, within
 from core_pdf.impl.spec.s_07_filters.errors import FilterLimitError, FilterUnsupportedError
 
 type DiagnosticKind = Literal["malformed", "limit", "unreadable"]
@@ -153,6 +153,31 @@ def reported() -> int:
     return 0 if recording is None else recording.diagnostics.recorded
 
 
+def replay(notes: Iterable[tuple[DiagnosticKind, str, str]]) -> None:
+    """Report again what was reported when something now reused was first read: a font
+    program or a CMap kept for the documents after the one that parsed it."""
+    recording = RECORDING.get()
+    if recording is not None:
+        for kind, context, message in notes:
+            recording.diagnostics.add(kind, context, message, recording.page)
+
+
+def captured() -> tuple[Recording, Diagnostics]:
+    """A recording that keeps what is reported inside it from the document being read, and
+    the diagnostics it keeps them in: for parsing what is cached for other documents,
+    which are each told what was reported by replay()."""
+    diagnostics = Diagnostics(current_limits())
+    return diagnostics.recording(), diagnostics
+
+
+def report_unreported(before: int, kind: DiagnosticKind, context: str, message: str) -> None:
+    """report(kind, context, message), unless something was reported since reported()
+    gave before: what failed below has then said why already."""
+    recording = RECORDING.get()
+    if recording is not None and recording.diagnostics.recorded == before:
+        recording.diagnostics.add(kind, context, message, recording.page)
+
+
 def error_kind(error: BaseException) -> DiagnosticKind:
     """The kind of diagnostic an error that was read around makes."""
     if isinstance(error, FilterLimitError):
@@ -162,10 +187,12 @@ def error_kind(error: BaseException) -> DiagnosticKind:
     return MALFORMED
 
 
-def report_error(context: str, error: BaseException) -> None:
-    """Record an error that was read around, as the kind of diagnostic it makes."""
+def report_error(context: str, error: BaseException, before: int | None = None) -> None:
+    """Record an error that was read around, as the kind of diagnostic it makes. before:
+    what reported() gave before the failing call, for an error whose cause may have been
+    reported where it was met; nothing is recorded then."""
     recording = RECORDING.get()
-    if recording is not None:
+    if recording is not None and before in (None, recording.diagnostics.recorded):
         message = str(error) or type(error).__name__
         recording.diagnostics.add(error_kind(error), context, message, recording.page)
 
@@ -198,10 +225,13 @@ __all__ = (
     "DiagnosticKind",
     "Diagnostics",
     "Recording",
+    "captured",
     "error_kind",
     "recording_of",
+    "replay",
     "records",
     "report",
     "report_error",
+    "report_unreported",
     "reported",
 )

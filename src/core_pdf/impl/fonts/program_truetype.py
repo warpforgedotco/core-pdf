@@ -9,6 +9,7 @@ lazy import numpy
 
 from core_pdf.impl.adobe_fonts.cff.charstrings import cubic_point
 from core_pdf.impl.base.caches import BoundedDict
+from core_pdf.impl.base.diagnostics import MALFORMED, replay, report_unreported, reported
 from core_pdf.impl.base.geometry import transform_bbox
 from core_pdf.impl.base.types import Rectangle
 from core_pdf.impl.fonts.helpers import glyph_name_to_unicode
@@ -50,6 +51,8 @@ def glyph_bbox(glyf: Table, glyph_name: str) -> tuple[float, float, float, float
 
 
 GLYPH_HEADER = struct.Struct(">hhhhh")
+UNDRAWN_GLYPH = "a glyph's outline could not be read and was not drawn"
+UNREAD_CMAP = "a font's character map could not be read and was not used"
 
 
 def raw_glyph_locations(font: SfntFont) -> tuple[Any, bytes | None]:
@@ -57,6 +60,8 @@ def raw_glyph_locations(font: SfntFont) -> tuple[Any, bytes | None]:
         locations = font.table("loca").locations
         glyph_data = font.table_data("glyf")
     except Exception:
+        if "glyf" in font or "loca" in font:
+            font.note(MALFORMED, "font-program", "a TrueType font's glyphs could not be read")
         return (), None
     return locations, glyph_data
 
@@ -158,11 +163,14 @@ class SfntOutlineAccess:
             drawn = truetype_contours(glyf, loca, lsb, glyph_count, glyph_id, self.scale)
             if drawn is not None:
                 return drawn
+        before = reported()
         try:
             recording = self.outlines().record(self.font.glyph_name(glyph_id))
             contours = tuple(tuple(contour) for contour in recording_to_contours(recording))
             return contours if self.scale == 1.0 else scale_contours(contours, self.scale)
         except Exception:
+            if self.has_glyph_id(glyph_id):
+                report_unreported(before, MALFORMED, "glyph", UNDRAWN_GLYPH)
             return ()
 
 
@@ -242,6 +250,7 @@ class SimpleFontCmaps:
 
 
 def cmap_subtable_gids(font: SfntFont, platform_id: int, encoding_id: int) -> dict[int, int]:
+    before = reported()
     try:
         subtable = cmap_subtable(font.table("cmap"), platform_id, encoding_id)
         if subtable is None:
@@ -249,6 +258,8 @@ def cmap_subtable_gids(font: SfntFont, platform_id: int, encoding_id: int) -> di
         gid_for = cmap_glyph_ids(font)
         names = subtable.mapping()
     except Exception:
+        if "cmap" in font and reported() == before:
+            font.note(MALFORMED, "font-cmap", UNREAD_CMAP)
         return {}
     mapping: dict[int, int] = {}
     for code, glyph_name in names.items():
@@ -416,12 +427,17 @@ def cached_truetype_program(
         base = programs.get(data)
         if base is None:
             base = programs.put(data, TrueTypeFontProgram(data))
+        else:
+            replay(base.font.notes)
         program = (
             base
             if cid_to_gid is None and not use_cmap
             else base.variant(cid_to_gid, use_cmap=use_cmap)
         )
         programs[key] = program
+    else:
+        # A program kept from an earlier document: this one is told what that one was.
+        replay(program.font.notes)
     return program
 
 
@@ -450,6 +466,7 @@ def cmap_glyph_ids(font: SfntFont) -> Callable[[str], int | None]:
 
 def best_unicode_gid_cmap(font: SfntFont) -> dict[int, int]:
     symbol_fallback = False
+    before = reported()
     try:
         cmap_table = font.table("cmap")
         name_cmap = best_cmap(cmap_table)
@@ -459,6 +476,8 @@ def best_unicode_gid_cmap(font: SfntFont) -> dict[int, int]:
             symbol_fallback = bool(name_cmap)
         gid_for = cmap_glyph_ids(font)
     except Exception:
+        if "cmap" in font and reported() == before:
+            font.note(MALFORMED, "font-cmap", UNREAD_CMAP)
         return {}
     mapping: dict[int, int] = {}
     for codepoint, glyph_name in name_cmap.items():
@@ -708,12 +727,15 @@ class OpenTypeFontProgram(GlyphProgram):
         return 0 <= glyph_id < self.glyph_count
 
     def normalized_glyph_contours(self, glyph_id: int) -> Contours:
+        before = reported()
         try:
             recording: list[tuple[str, tuple[Any, ...]]] = []
             self.draw(glyph_id, None, recording.append)
             contours = tuple(tuple(contour) for contour in recording_to_contours(recording))
             return contours if self.scale == 1.0 else scale_contours(contours, self.scale)
         except Exception:
+            if self.has_glyph_id(glyph_id):
+                report_unreported(before, MALFORMED, "glyph", UNDRAWN_GLYPH)
             return ()
 
     def glyph_bbox_for_gid(self, glyph_id: int) -> Rectangle | None:

@@ -4,6 +4,7 @@ import re
 
 from core_pdf.impl.adobe_fonts.type1 import program
 from core_pdf.impl.adobe_fonts.type1.program import binary_entries, eexec_ciphertext
+from core_pdf.impl.base.diagnostics import MALFORMED, report_unreported, reported
 from core_pdf.impl.base.types import Rectangle
 from core_pdf.impl.fonts.outline_pens import BoundsSink, Recording, Type1Outline, draw_decomposed
 from core_pdf.impl.fonts.program_base import GlyphNaming, GlyphProgram
@@ -139,6 +140,7 @@ class Type1FontProgram(GlyphProgram):
             glyph_name = ".notdef"
         if glyph_name not in self.charstring_data:
             return ()
+        before = reported()
         try:
             compiled = type1_glyph_contours(
                 self.charstring_data[glyph_name], self.subr_data, self.font_matrix
@@ -148,6 +150,9 @@ class Type1FontProgram(GlyphProgram):
             contours = recording_to_contours(self.record(glyph_name))
             return transform_contours(contours, self.font_matrix)
         except Exception:
+            report_unreported(
+                before, MALFORMED, "glyph", "a glyph's outline could not be read and was not drawn"
+            )
             return ()
 
 

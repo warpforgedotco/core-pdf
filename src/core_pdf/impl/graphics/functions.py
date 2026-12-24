@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from core_pdf.impl.base.diagnostics import LIMIT, report
 from core_pdf.impl.base.values import lenient_float, lenient_int
 from core_pdf.impl.spec.exceptions import PdfParseError, PdfUnsupportedError
 from core_pdf.impl.spec.s_07_filters.errors import FilterError
@@ -60,7 +61,11 @@ def compile_pdf_function(
     this is a part of, and stops them at MAX_FUNCTION_PARTS."""
     if counted is None:
         counted = pdf_function.FunctionParts()
-    counted.add()
+    try:
+        counted.add()
+    except ValueError:
+        report(LIMIT, "function", "a function has too many parts and was not used")
+        raise
     if callable(function):
 
         def evaluate_callable(*inputs: float) -> tuple[float, ...]:

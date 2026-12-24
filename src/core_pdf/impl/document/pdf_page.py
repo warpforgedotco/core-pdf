@@ -311,6 +311,11 @@ class PdfPage:
                 if id(stream) not in expanded:
                     expanded.add(id(stream))
                     queue.extendleft(reversed(stream))
+                else:
+                    self.document.recovery.malformed(
+                        "an array of content streams is held twice and was read once",
+                        "content-stream",
+                    )
                 continue
             if isinstance(stream, PdfStream):
                 streams.append(self.document.resolver.resolve_stream(stream))
