@@ -327,6 +327,7 @@ jobs:
           $run/check_page_boxes.py
           $run/check_page_space.py
           $run/check_optional_content.py
+          $run/check_content_streams.py
           $run/check_color_routes.py
           $run/check_image_samples.py
           $run/check_blend_modes.py
