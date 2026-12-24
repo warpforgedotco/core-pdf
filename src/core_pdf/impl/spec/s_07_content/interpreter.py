@@ -40,6 +40,7 @@ from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict, PdfValueResolver
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import parse_float
 from core_pdf.impl.spec.s_07_syntax_primitives.content_operators import CONTENT_OPERATOR_HANDLERS
+from core_pdf.impl.spec.s_07_syntax_primitives.numbers import all_reals
 from core_pdf.impl.spec.s_08_graphics.color import (
     initial_color_components,
     normalize_color_components,
@@ -455,8 +456,8 @@ class ContentInterpreter:
                 group_color_space, group_color_value = entry
         xobj_matrix = xobj_dict.get("Matrix")
         nested_ctm = self.matrix_operand(xobj_matrix, "form").multiply(self.graphics.ctm)
-        if not all(map(isfinite, nested_ctm)):
-            # As op_cm: nothing can be placed by an infinite matrix, and the form is not run.
+        if not all_reals(nested_ctm):
+            # As op_cm: nothing can be placed by such a matrix, and the form is not run.
             return self.reject(PdfParseError("matrix is too large to concatenate"), "matrix", None)
         raw_form_bbox = xobj_dict.get("BBox")
         form_bbox = self.resolve_form_bbox(raw_form_bbox)
@@ -1441,9 +1442,10 @@ class ContentInterpreter:
         if (values := self.as_floats(operands, 6)) is None:
             return
         ctm = Matrix(*values).multiply(self.graphics.ctm)
-        # Matrices of large numbers concatenated often enough overflow, and nothing
-        # can be placed by an infinite matrix: the one that would is left out.
-        if not all(map(isfinite, ctm)):
+        # Matrices of large numbers concatenated often enough overflow, and a coordinate
+        # times an element past the largest real may be no number: the matrix that would
+        # take the current one there is left out.
+        if not all_reals(ctm):
             self.reject(PdfParseError("matrix is too large to concatenate"), "matrix", None)
             return
         self.graphics.ctm = ctm

@@ -56,7 +56,7 @@ from cython.cimports.cpython.list import PyList_Append, PyList_AsTuple, PyList_G
 from cython.cimports.cpython.long import PyLong_AsDouble, PyLong_FromLongLong, PyLong_FromString
 from cython.cimports.cpython.number import PyNumber_Float
 from cython.cimports.cpython.object import PyTypeObject
-from cython.cimports.libc.math import isfinite
+from cython.cimports.libc.math import fabs, isfinite
 
 OPERAND_LIMIT = cython.declare(cython.Py_ssize_t, OPERAND_CAPACITY)
 # Whether the scanners made from now on make operands natively: strings without calling
@@ -65,6 +65,9 @@ OPERAND_LIMIT = cython.declare(cython.Py_ssize_t, OPERAND_CAPACITY)
 # compare against; nothing else sets it.
 NATIVE_OPERANDS = True
 NUMBER_LIMIT = cython.declare(cython.Py_ssize_t, 16)
+# numbers.MAX_REAL, the largest real a PDF file is to hold: no element of the current
+# matrix may pass it, so that a number of the file times the matrix is a number too.
+MATRIX_LIMIT = cython.declare(cython.double, 3.4028234663852886e38)
 # The names a scanner keeps made, by their bytes: past this many it starts again, so that the
 # names of a long stream, or of dictionaries it declined, are not all held while it lives.
 NAME_LIMIT = cython.declare(cython.Py_ssize_t, 4096)
@@ -466,7 +469,7 @@ class ContentScanner:
     def concatenated(self, ctm: object) -> object:
         # Matrix(*operands).multiply(ctm), for a float_matrix ctm: the same
         # identity shortcuts, and multiply_affine's products in its order. None
-        # when a product is not finite.
+        # when a product is past MATRIX_LIMIT, or no number.
         v: cython.p_double = self.pending_value
         r = cython.declare(cython.double[6])
         i: cython.Py_ssize_t
@@ -496,8 +499,15 @@ class ContentScanner:
         d: cython.double = v[2] * r[1] + v[3] * r[3]
         e: cython.double = v[4] * r[0] + v[5] * r[2] + r[4]
         f: cython.double = v[4] * r[1] + v[5] * r[3] + r[5]
-        # a - a is zero for a finite a alone.
-        if (a - a) + (b - b) + (c - c) + (d - d) + (e - e) + (f - f) != 0.0:
+        # No comparison holds for what is not a number.
+        if not (
+            fabs(a) <= MATRIX_LIMIT
+            and fabs(b) <= MATRIX_LIMIT
+            and fabs(c) <= MATRIX_LIMIT
+            and fabs(d) <= MATRIX_LIMIT
+            and fabs(e) <= MATRIX_LIMIT
+            and fabs(f) <= MATRIX_LIMIT
+        ):
             return None
         return self.new_matrix(a, b, c, d, e, f)
 

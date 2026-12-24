@@ -411,11 +411,25 @@ def check_numbers() -> list[str]:
     failures = []
     far_text = b"BT /F 12 Tf 0 0 Td (Far) Tj ET"
     scale = HUGE + b" 0 0 " + HUGE + b" 0 0 cm "
+    turn = HUGE + b" " + HUGE + b" -" + HUGE + b" " + HUGE + b" 0 0 cm "
+    stroke = b"1 J 0 0 m " + HUGE + b" " + HUGE + b" l -" + HUGE + b" 5 l S"
     letter = (612.0, 792.0)
     expected: dict[str, tuple[bytes, set[tuple[str, str]], tuple[float, float], str]] = {
         "matrices concatenated past what a number holds": (
             document([TEXT + b"q " + scale * 12 + far_text + b" Q"]),
             {("malformed", "matrix"), ("limit", "text")},
+            (200.0, 100.0),
+            "drawn",
+        ),
+        "a path carried off by a matrix of the largest real": (
+            document([TEXT + b"q " + scale + stroke + b" Q"]),
+            set(),
+            (200.0, 100.0),
+            "drawn",
+        ),
+        "a matrix past the largest real, and a path it would make no number of": (
+            document([TEXT + b"q " + scale * 2 + turn * 8 + stroke + b" Q"]),
+            {("malformed", "matrix")},
             (200.0, 100.0),
             "drawn",
         ),

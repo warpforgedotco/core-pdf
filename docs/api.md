@@ -152,8 +152,10 @@ bad number keeps the rest of its text:
 
 - A real past the largest a file may hold (the largest single-precision value, about
   3.4 × 10^38) is read as that value, as MuPDF reads it.
-- A `cm` whose product with the current matrix is not finite is left out (`malformed`,
-  `matrix`), and so is a line cap or join style there is not (`line-cap`, `line-join`).
+- A `cm`, or a form's `Matrix`, whose product with the current matrix has an element past
+  that largest real is left out (`malformed`, `matrix`), so a coordinate times the
+  current matrix is always a number; and so is a line cap or join style there is not
+  (`line-cap`, `line-join`).
 - Text whose size, spacing or matrix puts it farther than 10^9 units from the origin is
   kept, moved to that distance (`limit`, `text`). Text that is merely off the page is not
   on the page, as before.

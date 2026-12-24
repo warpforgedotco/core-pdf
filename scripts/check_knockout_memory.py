@@ -16,13 +16,13 @@ This writes pages that move between depths: soft-masked fills on the page, knock
 with translucent overlapping fills, a fill and stroke and translucent stroked text, a
 knockout group nested in a non-isolated group nested in a knockout group, soft masks
 inside them, a group whose bounding box crosses the page's edge, one whose bounding box is
-empty, one whose bounding box reaches far past the page, and one whose bounding box is not
-finite on the page, which core fails to render either way. Each renders, in each overprint
+empty, one whose bounding box reaches far past the page, and one whose bounding box and
+matrix are numbers past the largest real, read as that real. Each renders, in each overprint
 mode, with the sharing on and off, and the two must agree byte for byte. With it on, the
 peak of traced memory, the lower of two runs of each after an untraced one, must be lower by
-a page buffer at least on every page that renders (each reaches more depths than it nests at
-once, or pops a knockout group before the next), and no higher, but for a few small objects,
-on the one that fails. The page has no group colour space, so "simulate" composites it in
+a page buffer at least on every page that reaches more depths than it nests at once, or
+pops a knockout group before the next, and no higher, but for a few small objects, on the
+last, which has one group. The page has no group colour space, so "simulate" composites it in
 DeviceCMYK, through the CMYK passes and their spot plates.
 
 uv run --all-packages python scripts/check_knockout_memory.py
@@ -139,10 +139,10 @@ PAGES = {
         form(b"0 0 %s %s" % (HUGE, HUGE), MEMBERS, knockout=True),
         form(b"-%s -%s %s %s" % (HUGE, HUGE, HUGE, HUGE), MEMBERS, knockout=False),
     ),
-    # A knockout group whose BBox times its Matrix overflows a double, infinite on the page:
-    # core raises OverflowError on it (DeviceGrid.page_box_to_pixels), with or without the
-    # sharing, and the two must fail alike.
-    "infinite": (
+    # A knockout group whose BBox and Matrix are numbers past the largest real, which are
+    # read as that real: their product is still a number, the group's box is cut at the
+    # page's, and it is drawn as the groups of "huge" are.
+    "past the reals": (
         b"/M gs 0 1 1 rg 20 20 200 200 re f /N gs q 1 0 0 1 100 100 cm /K Do Q",
         form(
             b"0 0 %s %s" % (HUGE, HUGE),
@@ -218,18 +218,15 @@ def main() -> int:
             checked += 1
             if shared != kept:
                 failures.append(f"{name} ({mode}): pixels differ with idle planes shared")
-            if name == "infinite":
-                # It fails before reaching a second depth: nothing to save.
+            if name == "past the reals":
+                # One group, so one depth: nothing to save, and sharing must cost nothing.
                 if shared_peak > kept_peak + PEAK_SLACK:
                     failures.append(
                         f"{name} ({mode}): peak {shared_peak} sharing idle planes, {kept_peak} not"
                     )
-                if not isinstance(shared, str):
-                    failures.append(f"{name} ({mode}): rendered; update this case")
-                continue
             # Every other page reaches more depths than it nests at once, or pops a
             # knockout group before the next: sharing must save a page buffer at least.
-            if shared_peak + page > kept_peak:
+            elif shared_peak + page > kept_peak:
                 failures.append(
                     f"{name} ({mode}): peak {shared_peak} sharing idle planes, {kept_peak} not, "
                     f"less than a page buffer ({page}) saved"

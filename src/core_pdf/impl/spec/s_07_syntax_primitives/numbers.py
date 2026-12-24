@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 
 from core_pdf.impl.spec.exceptions import PdfParseError
 
@@ -58,6 +59,14 @@ def clamped_real(value: float) -> float:
     if value != value:
         raise ValueError("not a number")
     return MAX_REAL if value > 0 else -MAX_REAL
+
+
+def all_reals(values: Iterable[float]) -> bool:
+    """Whether each of values is a real a PDF file may hold. The current matrix is kept to
+    such elements, so that a number of the file times the matrix, and that product times
+    a font's or a form's matrix, is still a number: matrices concatenated often enough
+    would otherwise reach elements no coordinate can be multiplied by."""
+    return all(-MAX_REAL <= value <= MAX_REAL for value in values)
 
 
 def parse_real_token(token: bytes | memoryview) -> float:

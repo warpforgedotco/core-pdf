@@ -428,6 +428,12 @@ def stroke_once(
     path_box = path.bbox()
     if path_box is None:
         return
+    for edge in path_box:
+        if not math.isfinite(edge):
+            # A point that is infinite, which no page's content gives a path: the error
+            # the stroke kernel raises on one, where the path's box would be cut to the
+            # page and its pieces worked out from differences that are no number.
+            math.floor(edge)
     pad = stroke_reach(scale, float(line_width), line_join, miter_limit, matrix)
     clipped = self.clip.clipped_pixel_box(
         (path_box[0] - pad, path_box[1] - pad, path_box[2] + pad, path_box[3] + pad)
