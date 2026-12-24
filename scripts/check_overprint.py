@@ -968,7 +968,8 @@ def hidden_layer_failures() -> list[str]:
         wanted = page_pixels(pdf.pages[0].render())
     with PdfDocument(layered) as pdf:
         page = pdf.pages[0]
-        program = page.get_page_program(hidden_layers=frozenset({"L"}))
+        # The layer is the group itself, object 10, whatever the resource naming it.
+        program = page.get_page_program(hidden_layers=frozenset({(10, 0)}))
         got = page_pixels(compose_page(page, RenderOptions(), page_program=program))
     if got != wanted:
         return ["a supplied program's hidden layer shows when compose_page simulates it"]

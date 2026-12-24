@@ -28,6 +28,7 @@ from core_pdf.impl.extract.capture import (
 )
 from core_pdf.impl.extract.contracts import GlyphEvidence, ObservationBatch
 from core_pdf.impl.graphics.filter_registry import declared_filter_names
+from core_pdf.impl.spec.s_08_graphics.optional_content import LayerKey
 from core_pdf_ocr.impl.extract.contracts import (
     VECTOR_PAINT_KINDS,
     PageAnalysis,
@@ -433,7 +434,7 @@ def capture_page(
     page: Any,
     *,
     structure: Any = STRUCTURE_UNSET,
-    hidden_layers: frozenset[str] | None = None,
+    hidden_layers: frozenset[LayerKey] | None = None,
     fields: tuple[Any, ...] | None = None,
     annotations: tuple[Any, ...] | None = None,
     options: CaptureOptions = DEFAULT_CAPTURE,

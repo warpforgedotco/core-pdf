@@ -98,8 +98,14 @@ def _source(value: PdfInput, password: str = "") -> PdfDocument:
     return document
 
 
+# pdfplumber reads every layer, whatever the document turns off.
 DRAWINGS_CAPTURE = CaptureOptions(
-    ink_bounds=False, text_runs=False, render_details=False, glyphs=False, soft_mask_alpha=False
+    ink_bounds=False,
+    text_runs=False,
+    render_details=False,
+    glyphs=False,
+    soft_mask_alpha=False,
+    optional_content=False,
 )
 
 

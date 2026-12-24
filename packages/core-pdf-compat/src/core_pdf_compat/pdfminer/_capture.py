@@ -218,8 +218,13 @@ class PdfminerTextState(TextState):
         super().__init__(
             document,
             page_clip=page_clip,
+            # pdfminer reads every layer, whatever the document turns off.
             options=CaptureOptions(
-                ink_bounds=False, text_runs=False, render_details=False, soft_mask_alpha=False
+                ink_bounds=False,
+                text_runs=False,
+                render_details=False,
+                soft_mask_alpha=False,
+                optional_content=False,
             ),
         )
         self.cursor = 0.0

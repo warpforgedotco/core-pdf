@@ -500,7 +500,7 @@ def current_capture_actual_text_span(self: TextState) -> MarkedContentEntry | No
     key = id(entry)
     captured = self.capture_marked_entries.get(key)
     if captured is None:
-        captured = MarkedContentEntry(entry.layer, entry.actual_text, entry.mcid)
+        captured = MarkedContentEntry(entry.actual_text, entry.mcid)
         self.capture_marked_entries[key] = captured
     return captured
 

@@ -17,6 +17,7 @@ from core_pdf.impl.document.page_tree import PageLookup
 from core_pdf.impl.document.pdf_page import goto_action_destination
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_syntax.types import PdfArray, PdfDict
+from core_pdf.impl.spec.s_08_graphics.optional_content import LayerKey, layer_key
 from core_pdf.impl.spec.standards import PdfVersion, SemanticContext
 lazy from core_pdf.impl.recovery.trees import iter_name_tree_items
 
@@ -265,11 +266,21 @@ def named_destinations(
     return normalized
 
 
-def oc_hidden_layers(self: PdfDocument[Any]) -> frozenset[str]:
+def oc_hidden_layers(self: PdfDocument[Any]) -> frozenset[LayerKey]:
     return self.caches.get("hidden_layers", self.build_oc_hidden_layers)
 
 
-def build_oc_hidden_layers(self: PdfDocument[Any]) -> frozenset[str]:
+@cites(
+    "ISO 32000-2",
+    "8.11.4.3",
+    introduced="1.5",
+    rule="the default configuration turns groups on or off by BaseState, then ON, then OFF",
+)
+def build_oc_hidden_layers(self: PdfDocument[Any]) -> frozenset[LayerKey]:
+    """The optional content groups the document's default configuration leaves off, each
+    by the reference OCProperties lists it with (optional_content.layer_key): the groups
+    of OFF, or with a BaseState of OFF every group but those of ON. A document whose
+    OCProperties has no configuration D turns nothing off."""
     malformed = self.recovery.malformed
     try:
         self.catalog()
@@ -284,55 +295,44 @@ def build_oc_hidden_layers(self: PdfDocument[Any]) -> frozenset[str]:
     if not isinstance(ocgs, list):
         malformed("invalid OCProperties OCGs array")
         return frozenset()
-
-    on_layers: set[tuple[int, int] | int] = set()
     default_config = self.resolver.resolve(oc.get("D"))
     if default_config is not None and not isinstance(default_config, dict):
         malformed("invalid OCProperties D dictionary")
         default_config = None
-    if default_config is not None:
-        base_state_value = default_config.get("BaseState")
-        base_state = (
-            self.resolver.resolve_name(base_state_value) if base_state_value is not None else None
-        )
-        if (base_state_value is not None and base_state is None) or base_state not in (
-            None,
-            "ON",
-            "OFF",
-            "Unchanged",
-        ):
-            malformed("invalid OCProperties BaseState value")
-            base_state = None
-        if base_state != "OFF":
-            for ocg in ocgs:
-                key = self.ocg_key(ocg, self.resolver.resolve(ocg))
-                if key is not None:
-                    on_layers.add(key)
+    if default_config is None:
+        return frozenset()
 
-        for override_name, update in (("ON", on_layers.add), ("OFF", on_layers.discard)):
-            refs = self.resolver.resolve(default_config.get(override_name))
-            if not isinstance(refs, list):
-                continue
-            for ref in refs:
-                ocg_resolved = self.resolver.as_dict(ref)
-                if ocg_resolved is None:
-                    malformed(f"invalid OCProperties {override_name} entry")
-                    continue
-                key = self.ocg_key(ref, ocg_resolved)
-                if key is not None:
-                    update(key)
-
-    hidden_layers: set[str] = set()
+    groups: set[LayerKey] = set()
     for ocg_ref in ocgs:
-        ocg_resolved = self.resolver.as_dict(ocg_ref)
-        if ocg_resolved is None:
+        if self.resolver.as_dict(ocg_ref) is None:
             malformed("invalid OCProperties OCG entry")
             continue
-        name = self.resolver.resolve_str(ocg_resolved.get("Name"))
-        if not name:
-            malformed("invalid OCProperties OCG name")
+        key = layer_key(ocg_ref)
+        if key is not None:
+            groups.add(key)
+
+    base_state_value = default_config.get("BaseState")
+    base_state = (
+        self.resolver.resolve_name(base_state_value) if base_state_value is not None else None
+    )
+    if (base_state_value is not None and base_state is None) or base_state not in (
+        None,
+        "ON",
+        "OFF",
+        "Unchanged",
+    ):
+        malformed("invalid OCProperties BaseState value")
+        base_state = None
+    hidden_layers: set[LayerKey] = set(groups) if base_state == "OFF" else set()
+    for override_name, update in (("ON", hidden_layers.discard), ("OFF", hidden_layers.add)):
+        refs = self.resolver.resolve(default_config.get(override_name))
+        if not isinstance(refs, list):
             continue
-        key = self.ocg_key(ocg_ref, ocg_resolved)
-        if key is None or key not in on_layers:
-            hidden_layers.add(name)
+        for ref in refs:
+            if self.resolver.as_dict(ref) is None:
+                malformed(f"invalid OCProperties {override_name} entry")
+                continue
+            key = layer_key(ref)
+            if key in groups:
+                update(key)
     return frozenset(hidden_layers)

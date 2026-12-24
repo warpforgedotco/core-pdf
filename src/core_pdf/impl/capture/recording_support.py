@@ -45,7 +45,6 @@ NO_MARKS: CaptureMarks = (0, 0, 0, 0, 0, 0)
 
 @dataclass(slots=True)
 class MarkedContentEntry:
-    layer: str | None = None
     actual_text: str | None = None
     mcid: int | None = None
     run: TextRun | None = None

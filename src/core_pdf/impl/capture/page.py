@@ -36,6 +36,7 @@ lazy from core_pdf.impl.spec.s_11_transparency.blending_space import (
 if TYPE_CHECKING:
     from core_pdf.impl.document.pdf_document import PdfDocument
     from core_pdf.impl.document.pdf_page import PdfPage
+    from core_pdf.impl.spec.s_08_graphics.optional_content import LayerKey
 
 SKIPPED_SUBTYPES = frozenset({"Popup", "Link"})
 
@@ -128,6 +129,9 @@ def capture_annotation_appearances(
         try:
             if not should_render(document, annot):
                 continue
+            # An annotation whose optional content is off is not drawn (8.11.3.3).
+            if state.optional_content_hidden(annot.get("OC")):
+                continue
             stream = select_appearance_stream(document.resolver, annot.get("AP"), annot.get("AS"))
             if stream is None:
                 continue
@@ -193,7 +197,7 @@ def capture_annotation_appearances(
 def capture_page_program(
     page: PdfPage,
     *,
-    hidden_layers: frozenset[str] | None = None,
+    hidden_layers: frozenset[LayerKey] | None = None,
     fields: Iterable[RawFormField] | None = None,
     annotations: Iterable[RawAnnotation] | None = None,
     options: CaptureOptions = DEFAULT_CAPTURE,

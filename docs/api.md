@@ -68,6 +68,14 @@ three default to on. A program captured with `render_details=False` describes th
 correctly but cannot be drawn, and rendering it raises `ValueError` rather than
 producing a page without glyphs.
 
+Optional content (layers) that the document's default configuration turns off is left
+out of the program, and so of extraction and rendering: marked content tagged `OC`, and
+form XObjects, images and annotations with an `OC` entry, each by the group or membership
+dictionary it refers to. `PdfDocument.oc_hidden_layers()` gives the groups that are off, as
+`(object number, generation)` pairs, and `get_page_program(hidden_layers=...)` captures
+with another set. `CaptureOptions(optional_content=False)` reads every layer instead, as
+the pypdf, pdfminer and pdfplumber facades do.
+
 ## Extraction adapters
 
 `DocumentAdapter` describes one method, `apply(document: Document) -> Document`.

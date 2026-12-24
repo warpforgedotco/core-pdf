@@ -211,26 +211,27 @@ def clip_path(self: TextState, state: object, source: PdfPath, fill_rule: str) -
         if not path.has_segments():
             clip_bbox = empty_clip_bbox(clip_bbox)
         self.clip_bbox = intersect_bbox(self.clip_bbox, clip_bbox)
-    if self.is_graphics_visible():
-        self.emit_clip_scope_push()
-        self.drawings.append(
-            CapturedDrawing(
-                seqno=self.sequence,
-                fill=None,
-                fill_opacity=None,
-                blend_mode=self.graphics.blend_mode,
-                soft_mask_alpha=self.group_alpha,
-                alpha_is_shape=self.graphics.alpha_is_shape,
-                line_width=0.0,
-                line_cap=self.graphics.line_cap,
-                line_join=self.graphics.line_join,
-                dash_pattern=self.transformed_dash_pattern(),
-                fill_rule=fill_rule,
-                kind="clip",
-                path=path,
-            )
+    # Optional content that is off still clips: hiding it leaves the graphics state as
+    # it would be were the content shown (ISO 32000-2 8.11.3.1).
+    self.emit_clip_scope_push()
+    self.drawings.append(
+        CapturedDrawing(
+            seqno=self.sequence,
+            fill=None,
+            fill_opacity=None,
+            blend_mode=self.graphics.blend_mode,
+            soft_mask_alpha=self.group_alpha,
+            alpha_is_shape=self.graphics.alpha_is_shape,
+            line_width=0.0,
+            line_cap=self.graphics.line_cap,
+            line_join=self.graphics.line_join,
+            dash_pattern=self.transformed_dash_pattern(),
+            fill_rule=fill_rule,
+            kind="clip",
+            path=path,
         )
-        self.sequence += 1
+    )
+    self.sequence += 1
 
 
 def empty_clip_bbox(bbox: Rectangle) -> Rectangle:
