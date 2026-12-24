@@ -6,6 +6,12 @@ no pages: a page tree with no pages is a document with none. Extracting it, its 
 its structured form must give empty results, the command must succeed, and a selection that
 names a page must still be refused.
 
+fields: a field's flags (Ff) and options (Opt) are inherited from its parent field, and
+either may be given by reference (ISO 32000-2 12.7.4.1, 12.7.5.2.3). An option is a text
+string or an array of its export value and the text displayed (12.7.5.4), and the text
+displayed is what a field lists. A widget whose /P names no page of the document is on the
+page whose /Annots holds it.
+
 uv run --all-packages python scripts/check_document_reads.py
 """
 
@@ -22,6 +28,7 @@ from core_pdf import PdfDocument
 from core_pdf.cli import main as command
 
 FONT = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"
+WIDGET = b"/Type/Annot/Subtype/Widget/Rect[10 10 100 30]"
 
 
 def stream(dictionary: bytes, data: bytes) -> bytes:
@@ -103,8 +110,94 @@ def check_no_pages() -> list[str]:
     return failures
 
 
+# fields
+
+
+def form(field: bytes, bodies: dict[int, bytes] | None = None, *, annots: bytes = b"7") -> bytes:
+    """A form whose one field is object 6. The page's /Annots holds the object `annots`."""
+    return document(
+        {6: field} | (bodies or {}),
+        catalog=b"/AcroForm<</Fields[6 0 R]>>",
+        page=b"/Annots[%b 0 R]" % annots,
+    )
+
+
+def field_cases() -> dict[str, tuple[bytes, list[tuple[str, bool, bool, tuple[str, ...]]]]]:
+    """Files, and the name, read-only and required flags and options of each field record."""
+    merged = b"<<" + WIDGET + b"/P 3 0 R/T(f)"
+    kid = {7: b"<<" + WIDGET + b"/P 3 0 R/Parent 6 0 R>>"}
+    options = ("Apple", "Banana")
+    return {
+        "Ff on the field": (form(merged + b"/FT/Tx/Ff 3>>", annots=b"6"), [("f", True, True, ())]),
+        "Ff by reference": (
+            form(merged + b"/FT/Tx/Ff 8 0 R>>", {8: b"3"}, annots=b"6"),
+            [("f", True, True, ())],
+        ),
+        "Ff inherited by a widget": (
+            form(b"<</FT/Tx/T(f)/Ff 1/Kids[7 0 R]>>", kid),
+            [("f", True, False, ()), ("f", True, False, ())],
+        ),
+        "Ff of a widget over its parent's": (
+            form(
+                b"<</FT/Tx/T(f)/Ff 1/Kids[7 0 R]>>",
+                {7: kid[7].replace(b"/Parent", b"/Ff 2/Parent")},
+            ),
+            [("f", True, False, ()), ("f", False, True, ())],
+        ),
+        "Opt as text strings": (
+            form(merged + b"/FT/Ch/Opt[(Apple)(Banana)]>>", annots=b"6"),
+            [("f", False, False, options)],
+        ),
+        "Opt as export and display pairs": (
+            form(merged + b"/FT/Ch/Opt[[(a)(Apple)][(b)(Banana)]]>>", annots=b"6"),
+            [("f", False, False, options)],
+        ),
+        "Opt by reference": (
+            form(
+                merged + b"/FT/Ch/Opt 8 0 R>>",
+                {8: b"[(Apple) 9 0 R]", 9: b"[(b) 10 0 R]"} | {10: b"(Banana)"},
+                annots=b"6",
+            ),
+            [("f", False, False, options)],
+        ),
+        "Opt inherited by a widget": (
+            form(b"<</FT/Ch/T(f)/Opt[(Apple)(Banana)]/Kids[7 0 R]>>", kid),
+            [("f", False, False, options), ("f", False, False, options)],
+        ),
+    }
+
+
+def check_fields() -> list[str]:
+    failures = []
+    for name, (data, expected) in field_cases().items():
+        with PdfDocument.open(data) as opened:
+            found = [
+                (record.name, record.is_read_only, record.is_required, record.options)
+                for record in opened.fields()
+            ]
+            shown = opened.extract().pages[0].form_fields
+        if found != expected:
+            failures.append(f"fields, {name}: {found}, expected {expected}")
+        last = expected[-1]
+        if [(item.read_only, item.required, item.options) for item in shown[-1:]] != [last[1:]]:
+            failures.append(f"fields, {name}: the page's fields are {shown}")
+    # /P names a page object the page tree does not hold.
+    stale = form(
+        b"<<" + WIDGET + b"/P 8 0 R/FT/Tx/T(f)>>",
+        {8: b"<</Type/Page/MediaBox[0 0 9 9]>>"},
+        annots=b"6",
+    )
+    with PdfDocument.open(stale) as opened:
+        grouped = {
+            index: [item.name for item in items] for index, items in opened.fields_by_page().items()
+        }
+    if grouped != {0: ["f"]}:
+        failures.append(f"fields, a /P that names no page: fields_by_page gave {grouped}")
+    return failures
+
+
 def main() -> int:
-    checks = (check_no_pages,)
+    checks = (check_no_pages, check_fields)
     failures = []
     for check in checks:
         try:

@@ -31,7 +31,11 @@ class FieldResolver(PdfValueResolver, Protocol):
     def as_dict(self, value: object) -> PdfDict | None: ...
 
 
-FieldTraversalNode: TypeAlias = tuple[Literal["node"], object, str, str, object, object, int]
+# What a field hands down its Kids: its V, Q, Ff and Opt, or those it was handed.
+InheritedFieldValues: TypeAlias = tuple[object, object, object, object]
+NO_FIELD_VALUES: InheritedFieldValues = (None, None, None, None)
+
+FieldTraversalNode: TypeAlias = tuple[Literal["node"], object, str, str, InheritedFieldValues, int]
 
 
 FieldTraversalRecord: TypeAlias = tuple[Literal["record"], RawFormField]
@@ -72,23 +76,54 @@ def field_value_text(resolver: FieldResolver, value: object) -> str:
     return "\n".join(parts)
 
 
+def field_options(resolver: FieldResolver, value: object) -> object:
+    """An Opt array with its references followed: each option a text string, or an array of
+    an export value and the text displayed (ISO 32000-2 12.7.5.4). None if it is no array."""
+    options = resolver.resolve(value)
+    if not isinstance(options, list):
+        return None
+    followed: list[object] = []
+    for option in options:
+        option = resolver.resolve(option)
+        if isinstance(option, list):
+            option = [resolver.resolve(part) for part in option]
+        followed.append(option)
+    return followed
+
+
+def inherited_field_values(
+    resolver: FieldResolver, node: PdfDict, parent: InheritedFieldValues
+) -> InheritedFieldValues:
+    """A field's V and Q as stored, and its Ff and Opt with their references followed, each
+    the parent's where the field has none. Ff and V are inheritable as FT is (ISO 32000-2
+    12.7.4.1), Q is (12.7.4.3), and so is the Opt of check boxes and radio buttons
+    (12.7.5.2.3); a choice field's Opt comes down to its widgets the same way."""
+    value = inherited_dictionary_value(node, "V", parent[0], resolver.resolve)
+    quadding = inherited_dictionary_value(node, "Q", parent[1], resolver.resolve)
+    flags = resolver.resolve(node.get("Ff"))
+    options = field_options(resolver, node.get("Opt"))
+    return (
+        value,
+        quadding,
+        parent[2] if flags is None else flags,
+        parent[3] if options is None else options,
+    )
+
+
 def field_record(
     resolver: FieldResolver,
     node: PdfDict,
     parent_name: str,
     parent_type: str,
-    parent_value: object,
+    parent_values: InheritedFieldValues,
     malformed: MalformedFn,
     *,
     terminal_widget: bool = False,
-    parent_quadding: object = None,
 ) -> RawFormField:
     title = resolver.resolve_str(node.get("T"))
     name = qualified_field_name(parent_name, title)
     field_type = resolver.resolve_name_or_text(node.get("FT"), name_like=True) or parent_type
-    value = inherited_dictionary_value(node, "V", parent_value, resolver.resolve)
-    # Q is inheritable (ISO 32000-2 12.7.4.3): it comes down the Kids as FT and V do.
-    quadding = inherited_dictionary_value(node, "Q", parent_quadding, resolver.resolve)
+    value, quadding, flags, options = inherited_field_values(resolver, node, parent_values)
     value_text = field_value_text(resolver, value)
     try:
         kids = field_children(None if terminal_widget else resolver.resolve(node.get("Kids")))
@@ -106,14 +141,22 @@ def field_record(
         kids=kids,
         widget=node if is_widget else None,
         quadding=quadding,
+        flag_bits=flags,
+        option_array=options,
     )
 
 
-def inherited_field_seed(resolver: FieldResolver, node: object) -> tuple[str, str, object, object]:
+def handed_down(record: RawFormField) -> InheritedFieldValues:
+    return record.value, record.quadding, record.flag_bits, record.option_array
+
+
+def inherited_field_seed(
+    resolver: FieldResolver, node: object
+) -> tuple[str, str, InheritedFieldValues]:
     """What a field inherits from the ancestors its Parent entries name (ISO 32000-2
-    12.7.4.1, 12.7.4.3): the qualified name they give, and their FT, V and Q, for a field
-    the traversal starts at, as AcroForm's Fields can name a field that is not a root.
-    Empty for a root field."""
+    12.7.4.1, 12.7.4.3): the qualified name they give, and their FT, V, Q, Ff and Opt, for
+    a field the traversal starts at, as AcroForm's Fields can name a field that is not a
+    root. Empty for a root field."""
     ancestors: list[PdfDict] = []
     seen: set[int] = set()
     current = resolver.as_dict(node)
@@ -124,13 +167,12 @@ def inherited_field_seed(resolver: FieldResolver, node: object) -> tuple[str, st
             break
         ancestors.append(parent)
         current = parent
-    name, field_type, value, quadding = "", "", None, None
+    name, field_type, values = "", "", NO_FIELD_VALUES
     for ancestor in reversed(ancestors):
         name = qualified_field_name(name, resolver.resolve_str(ancestor.get("T")))
         field_type = resolver.resolve_name_or_text(ancestor.get("FT"), name_like=True) or field_type
-        value = inherited_dictionary_value(ancestor, "V", value, resolver.resolve)
-        quadding = inherited_dictionary_value(ancestor, "Q", quadding, resolver.resolve)
-    return name, field_type, value, quadding
+        values = inherited_field_values(resolver, ancestor, values)
+    return name, field_type, values
 
 
 def collect_field_records(
@@ -138,14 +180,14 @@ def collect_field_records(
 ) -> list[RawFormField]:
     seen: set[int] = set()
     records: list[RawFormField] = []
-    name, field_type, value, quadding = inherited_field_seed(resolver, node)
-    stack: list[FieldTraversalEntry] = [("node", node, name, field_type, value, quadding, 0)]
+    name, field_type, values = inherited_field_seed(resolver, node)
+    stack: list[FieldTraversalEntry] = [("node", node, name, field_type, values, 0)]
     while stack:
         entry = stack.pop()
         if entry[0] == "record":
             records.append(entry[1])
             continue
-        _, current_node, parent_name, parent_type, parent_value, parent_quadding, depth = entry
+        _, current_node, parent_name, parent_type, parent_values, depth = entry
         if depth > 50:
             malformed("invalid AcroForm depth")
             continue
@@ -155,13 +197,7 @@ def collect_field_records(
             continue
         seen.add(id(current_node))
         record = field_record(
-            resolver,
-            current_node,
-            parent_name,
-            parent_type,
-            parent_value,
-            malformed,
-            parent_quadding=parent_quadding,
+            resolver, current_node, parent_name, parent_type, parent_values, malformed
         )
         records.append(record)
         for kid in reversed(record.kids):
@@ -178,24 +214,15 @@ def collect_field_records(
                             resolved_kid,
                             record.name,
                             record.type,
-                            record.value,
+                            handed_down(record),
                             malformed,
                             terminal_widget=True,
-                            parent_quadding=record.quadding,
                         ),
                     )
                 )
             else:
                 stack.append(
-                    (
-                        "node",
-                        resolved_kid,
-                        record.name,
-                        record.type,
-                        record.value,
-                        record.quadding,
-                        depth + 1,
-                    )
+                    ("node", resolved_kid, record.name, record.type, handed_down(record), depth + 1)
                 )
     return records
 
@@ -251,7 +278,11 @@ def group_fields_by_page(
         pg_ref = widget.get("P") if isinstance(widget, dict) else None
         if pg_ref is not None:
             pg_obj = self.resolver.resolve(pg_ref)
-            return page_indexes_by_dict.get(id(pg_obj)) if isinstance(pg_obj, dict) else None
+            page_index = page_indexes_by_dict.get(id(pg_obj)) if isinstance(pg_obj, dict) else None
+            if page_index is not None:
+                return page_index
+        # P is optional, and one left over from another file names no page of this one: the
+        # widget is on the page whose Annots holds it.
         if annot_page_index is None:
             annot_page_index = {
                 id(annot): page.page_number - 1
