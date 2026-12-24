@@ -22,7 +22,6 @@ from core_pdf.impl.spec.exceptions import (
     PdfPasswordError,
     PdfUnsupportedError,
 )
-from core_pdf.impl.spec.s_07_filters.decode_spec import normalize_stream_decode_spec
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import (
     coerce_to_bytes,
@@ -463,14 +462,26 @@ def stream_crypt_filter_name(attrs: PdfDict, default_filter: str) -> str:
         for key, value in attrs.items()
     ):
         return default_filter
-    spec = normalize_stream_decode_spec(attrs)
-    crypt_indexes = [index for index, step in enumerate(spec.steps) if step.name == "Crypt"]
+    # Only the Crypt filter and its own parameters are looked for. What else the two
+    # entries hold, and whether they agree in length, is for whatever decodes the stream:
+    # a stream is decrypted whether or not its filters can then be applied.
+    raw_filters = attrs.get("Filter")
+    if is_pdf_null(raw_filters):
+        raw_filters = attrs.get("FFilter")
+    filters = raw_filters if isinstance(raw_filters, (list, tuple)) else [raw_filters]
+    crypt_indexes = [index for index, item in enumerate(filters) if decoded_name(item) == "Crypt"]
     if not crypt_indexes:
         return default_filter
     if len(crypt_indexes) != 1 or crypt_indexes[0] != 0:
         raise PdfParseError("Crypt must be the first and only Crypt stream filter")
 
-    params = spec.steps[crypt_indexes[0]].params
+    params = attrs.get("DecodeParms")
+    if is_pdf_null(params):
+        params = attrs.get("FDecodeParms")
+    if isinstance(params, (list, tuple)):
+        params = params[0] if params else None
+    elif len(filters) > 1 and not is_pdf_null(params):
+        raise PdfParseError("invalid stream decode parameters")
     if is_pdf_null(params):
         return "Identity"
     if not isinstance(params, dict):

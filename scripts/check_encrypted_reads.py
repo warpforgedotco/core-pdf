@@ -14,6 +14,7 @@ dictionary, sealed with core's own handler and then changed. The cases:
   password as any file does. One that declares ISO/TS 32004 is refused without its MAC.
 - RC4 keys of every length the format allows, 40 to 128 bits in steps of 8. qpdf, when
   installed, is a second reader of those files.
+- A stream of a V 4 file whose /DecodeParms array is not as long as its /Filter array.
 
 uv run --all-packages python scripts/check_encrypted_reads.py
 """
@@ -24,6 +25,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import zlib
 from collections.abc import Callable
 from typing import Any
 
@@ -76,21 +78,23 @@ def document(
     *,
     stream: Seal = sealed,
     subject: Seal = sealed,
+    content: bytes = FIRST,
+    filters: bytes = b"",
     catalog: bytes = b"",
 ) -> bytes:
     def hexadecimal(data: bytes) -> bytes:
         return b"<" + data.hex().encode() + b">"
 
-    def stream_object(number: int, data: bytes, seal: Seal) -> bytes:
+    def stream_object(number: int, data: bytes, seal: Seal, entries: bytes = b"") -> bytes:
         data = seal(handler, number, data)
-        return b"<</Length %d>>\nstream\n%b\nendstream" % (len(data), data)
+        return b"<<%b/Length %d>>\nstream\n%b\nendstream" % (entries, len(data), data)
 
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R%b>>" % catalog,
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
         3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents[4 0 R 8 0 R]"
         b"/Resources<</Font<</F 6 0 R>>>>>>",
-        CONTENT: stream_object(CONTENT, FIRST, stream),
+        CONTENT: stream_object(CONTENT, content, stream, filters),
         INFO: b"<</Title %b/Subject %b>>"
         % (
             hexadecimal(sealed(handler, INFO, b"Title")),
@@ -293,8 +297,24 @@ def check_rc4_key_lengths() -> list[str]:
     return failures
 
 
+def check_decode_parameters() -> list[str]:
+    failures = []
+    handler = create_security_handler(NewEncryption("", "owner", "AES-128"), DOCUMENT_ID)
+    for parameters in (b"[null null]", b"[]", b"[null]"):
+        filters = b"/Filter[/FlateDecode]/DecodeParms" + parameters
+        found = read(document(handler, content=zlib.compress(FIRST), filters=filters))[0]
+        if found != "FirstLast":
+            failures.append(f"AES-128, /DecodeParms {parameters.decode()}: {found!r}")
+    return failures
+
+
 def main() -> int:
-    checks = (check_damaged_aes, check_reserved_permission_bits, check_rc4_key_lengths)
+    checks = (
+        check_damaged_aes,
+        check_reserved_permission_bits,
+        check_rc4_key_lengths,
+        check_decode_parameters,
+    )
     failures = [failure for check in checks for failure in check()]
     print(f"{len(checks)} kinds of encrypted file: {len(failures)} failures")
     for failure in failures:
