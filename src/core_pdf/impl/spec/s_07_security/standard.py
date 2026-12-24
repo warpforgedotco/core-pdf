@@ -177,8 +177,19 @@ def encrypt_aes_cbc(key: bytes, data: bytes) -> bytes:
 
 
 def create_standard_security_handler(
-    document_id: Sequence[object], params: PdfDict, password: str | bytes = ""
+    document_id: Sequence[object],
+    params: PdfDict,
+    password: str | bytes = "",
+    *,
+    conforming_permissions: bool = True,
 ) -> StandardSecurityHandler:
+    """The handler of the encryption dictionary params, authenticated with password.
+
+    conforming_permissions holds the dictionary to the rule that revision 2 clears no
+    permission revision 3 added. The permissions enter the key as they are written
+    whichever revision wrote them, so a reader that only decrypts need not refuse a file
+    over it, and passes False.
+    """
     filter_name = decoded_name(params.get("Filter"))
     if filter_name is None:
         raise PdfUnsupportedError("Invalid encryption dictionary")
@@ -196,7 +207,13 @@ def create_standard_security_handler(
         raise PdfUnsupportedError(f"Unsupported standard encryption algorithm V={version}")
 
     try:
-        config = parse_config(document_id, params, version, supported_revisions)
+        config = parse_config(
+            document_id,
+            params,
+            version,
+            supported_revisions,
+            conforming_permissions=conforming_permissions,
+        )
     except (TypeError, ValueError) as exc:
         raise PdfUnsupportedError("Invalid encryption dictionary") from exc
     authenticated = authenticate(config, password)
@@ -213,6 +230,8 @@ def parse_config(
     params: PdfDict,
     version: int,
     supported_revisions: tuple[int, ...],
+    *,
+    conforming_permissions: bool = True,
 ) -> StandardSecurityConfig:
     revision = required_int(params, "R")
     if revision not in supported_revisions:
@@ -230,7 +249,7 @@ def parse_config(
     pdf_mac_supported_version = version in (5, 6)
     pdf_mac_required = pdf_mac_supported_version and not (permissions & PDF_MAC_PERMISSION_MASK)
 
-    if version == 1 and revision == 2:
+    if conforming_permissions and version == 1 and revision == 2:
         revision_3_required = any(
             permissions & (1 << (bit_position - 1)) == 0
             for bit_position in REVISION_3_PERMISSION_BITS

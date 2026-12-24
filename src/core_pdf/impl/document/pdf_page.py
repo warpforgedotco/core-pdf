@@ -154,8 +154,13 @@ class PdfPage:
         return self._annotation_dicts(strict=False)
 
     def _annotation_dicts(self, *, strict: bool) -> list[PdfDict]:
-        malformed = self.document.recovery.malformed
-        raw_annots = self.document.resolver.resolve(self.inherited_values.get("Annots"))
+        recovery = self.document.recovery
+        malformed = recovery.malformed
+        try:
+            raw_annots = self.document.resolver.resolve(self.inherited_values.get("Annots"))
+        except PdfParseError as error:
+            # An array that cannot be read costs the page its annotations, not its drawing.
+            raw_annots = recovery.reject(error, "annotations", None)
         if raw_annots is None:
             return []
         if not isinstance(raw_annots, list):
@@ -167,7 +172,10 @@ class PdfPage:
             annots = raw_annots
         resolved_annots: list[PdfDict] = []
         for annot_ref in annots:
-            annot = resolve_annotation_dict(self.document.resolver, annot_ref)
+            try:
+                annot = resolve_annotation_dict(self.document.resolver, annot_ref)
+            except PdfParseError as error:
+                annot = recovery.reject(error, "annotation", None)
             if annot is not None:
                 resolved_annots.append(annot)
             elif strict:

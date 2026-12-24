@@ -100,6 +100,7 @@ def normalize_values(
 
 
 AES256_REVISION = 5
+CRYPT_FILTER_VERSION = 4
 AES256_ENTRY_LENGTH = 48
 # The key length each crypt filter method has, in bytes, as the standard security handler
 # writes a crypt filter's Length (ISO 32000-2 Table 25).
@@ -157,6 +158,12 @@ def create_recovered_security_handler(
                 normalized_value = crypt_filter_length_in_bytes(
                     normalize_values(value, ("Length",), ("Type", "CFM", "AuthEvent"))
                 )
+                if recover_pdf_name(normalized_value.get("Type") or "CryptFilter") != "CryptFilter":
+                    # Type is optional and names nothing a reader uses: a wrong one is
+                    # read as an absent one.
+                    normalized_value = {
+                        key: item for key, item in normalized_value.items() if key != "Type"
+                    }
             normalized_key = (
                 PdfName.of(name)
                 if name is not None and not isinstance(key, PdfName) and name != key
@@ -172,6 +179,10 @@ def create_recovered_security_handler(
             if normalized is params:
                 normalized = dict(params)
             normalized["CF"] = normalized_filters
+    if parse_int(normalized.get("V")) == CRYPT_FILTER_VERSION and "Length" in normalized:
+        # With V 4 the crypt filters give the key length, and the dictionary's own Length,
+        # defined for V 2 and 3 only, is not read: whatever it says, the key has 128 bits.
+        normalized = {key: item for key, item in normalized.items() if key != "Length"}
     revision = parse_int(normalized.get("R"))
     if revision is not None and revision >= AES256_REVISION:
         # From revision 5, /O and /U hold a 32-byte hash and two 8-byte salts, and readers
@@ -183,7 +194,9 @@ def create_recovered_security_handler(
                 if normalized is params:
                     normalized = dict(params)
                 normalized[name] = PdfString(bytes(data[:AES256_ENTRY_LENGTH]), is_literal=False)
-    return create_standard_security_handler(document_id, normalized, password)
+    return create_standard_security_handler(
+        document_id, normalized, password, conforming_permissions=False
+    )
 
 
 def negotiate_security(self: PdfDocument[Any], password: str | bytes) -> None:

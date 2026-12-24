@@ -8,7 +8,7 @@ import contextlib
 import mmap
 import threading
 
-from core_pdf.impl.spec.exceptions import PdfParseError
+from core_pdf.impl.spec.exceptions import PdfParseError, as_parse_error
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf.impl.spec.s_07_syntax.resolution import (
     GRAPH_TYPES,
@@ -201,16 +201,27 @@ class ObjectResolver:
 
     def resolve_reference(self, ref: PdfReference) -> object:
         entry = self.xref_entry(ref)
-        if entry is None or not entry.in_use:
-            resolved = self.missing_object(ref)
-        elif entry.object_stream is not None:
-            resolved = self.load_compressed_object(ref, entry)
-        else:
-            lexer = self.get_lexer()
-            try:
-                resolved = self.load_indirect_object(lexer, entry.offset, expected_reference=ref)
-            finally:
-                self.release_lexer(lexer)
+        try:
+            if entry is None or not entry.in_use:
+                resolved = self.missing_object(ref)
+            elif entry.object_stream is not None:
+                resolved = self.load_compressed_object(ref, entry)
+            else:
+                lexer = self.get_lexer()
+                try:
+                    resolved = self.load_indirect_object(
+                        lexer, entry.offset, expected_reference=ref
+                    )
+                finally:
+                    self.release_lexer(lexer)
+        except Exception as error:
+            # Whatever the bytes of an object make its parser raise (the recursion limit
+            # on nesting too deep, an index past the end of a table) says the object is
+            # malformed, and is reported as that.
+            failure = as_parse_error(error)
+            if failure is None or failure is error:
+                raise
+            raise failure from error
         return self.resolve_stream(resolved) if type(resolved) is PdfStream else resolved
 
     def get_object_stream(self, stream_number: int) -> PdfObjectStream | None:
