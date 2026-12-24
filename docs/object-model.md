@@ -186,8 +186,10 @@ Limits worth knowing:
   incremental update must reuse it. Use AES, or a `NewEncryption` full rewrite, for such edits.
 - A full rewrite decrypts and re-encrypts. Under AES each string and stream gets a new IV, so
   ciphertext changes although content does not. `save_incremental` keeps it byte for byte.
-- CBC and RC4 do not detect tampering with content. A wrong /Perms and a damaged AES padding
-  or GCM tag are refused; a flipped RC4 byte is not detectable by anyone.
+- CBC and RC4 do not detect tampering with content. A wrong /Perms and a damaged GCM tag are
+  refused. Damaged AES-CBC padding is not a sign of tampering: reading gives what decrypts
+  and records it in `PdfDocument.diagnostics`, while the handler's own `decrypt` refuses it.
+  A flipped RC4 byte is not detectable by anyone.
 - Public-key (`Adobe.PubSec`) encryption is not supported, for reading or writing.
 
 ## Milestones
