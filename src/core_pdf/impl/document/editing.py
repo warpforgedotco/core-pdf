@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections.abc import Callable, Container
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
 
@@ -31,7 +32,7 @@ from core_pdf.impl.spec.s_07_security.standard import StandardSecurityHandler
 from core_pdf.impl.spec.s_07_syntax.serialize import ObjectLayout, serialize_xref_stream
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax_primitives.tokens import LexicalRules
-lazy from core_pdf_cythonized._serialize import collect_references
+lazy from core_pdf_cythonized._serialize import collect_references, holds_nested_stream
 
 if TYPE_CHECKING:
     from core_pdf.impl.document.pdf_document import PdfDocument
@@ -136,6 +137,80 @@ def references_in(value: Any) -> list[PdfReference]:
     return collect_references(value, PdfReference, PdfStream)
 
 
+def streams_as_references(value: Any, place: Callable[[PdfStream], PdfReference]) -> Any:
+    """`value` with each stream inside it replaced by the reference `place` gives that stream."""
+
+    def placed(item: Any) -> Any:
+        if isinstance(item, PdfStream):
+            return place(item)
+        if isinstance(item, dict):
+            return {key: placed(entry) for key, entry in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [placed(entry) for entry in item]
+        return item
+
+    if isinstance(value, PdfStream):
+        return value.replace(dictionary=placed(value.dictionary))
+    return placed(value)
+
+
+class IndirectStreams:
+    """Gives each stream found inside another object's value a reference to write in its place.
+
+    7.3.8: a stream is always an indirect object. The resolver puts the streams that a
+    stream's /Filter and /DecodeParms refer to into its dictionary, a JBIG2 image's
+    /JBIG2Globals among them, so that the stream decodes without a resolver. Such a stream
+    goes back to the reference the file has for it, while it is still what that reference
+    reads as. Any other stream takes the next free number. `added` holds what a call placed
+    for the first time: a reference, and the stream to write there, or None for the file's own.
+    """
+
+    def __init__(self, editor: EditableDocument, next_number: int) -> None:
+        self.editor = editor
+        self.next_number = next_number
+        self.added: list[tuple[PdfReference, PdfStream | None]] = []
+        # By id, with the stream so that the id stays its own.
+        self.placed: dict[int, tuple[PdfStream, PdfReference]] = {}
+        self.source: dict[int, tuple[int, PdfStream]] | None = None
+
+    def __call__(self, stream: PdfStream) -> PdfReference:
+        known = self.placed.get(id(stream))
+        if known is not None:
+            return known[1]
+        reference = self.source_reference(stream)
+        if reference is None:
+            reference = PdfReference(self.next_number, 0)
+            self.next_number += 1
+            self.added.append((reference, stream))
+        else:
+            self.added.append((reference, None))
+        self.placed[id(stream)] = (stream, reference)
+        return reference
+
+    def source_reference(self, stream: PdfStream) -> PdfReference | None:
+        """The reference the resolver read this stream from, if the stream is unchanged."""
+        resolver = self.editor.document.resolver
+        if self.source is None:
+            # Every stream the resolver put into a dictionary, it read through a reference
+            # and so holds. A copy made for editing keeps the data object of its original.
+            held = tuple(getattr(resolver, "objects", {}).items())
+            self.source = {
+                id(value.raw_data): (key, value)
+                for key, value in held
+                if isinstance(value, PdfStream)
+            }
+        key, original = self.source.get(id(stream.raw_data), (0, None))
+        if original is None or original.raw_data is not stream.raw_data:
+            return None
+        if original is not stream:
+            resolved = resolver.deep_resolve(original)
+            if not isinstance(resolved, PdfStream) or serialize_object(
+                resolved.dictionary
+            ) != serialize_object(stream.dictionary):
+                return None
+        return PdfReference(key >> 16, key & 0xFFFF)
+
+
 class EditableDocument:
     def __init__(self, document: PdfDocument) -> None:
         self.security = document.security_handler
@@ -223,6 +298,7 @@ class EditableDocument:
         trailer = {key: self.trailer[key] for key in TRAILER_KEYS if key in self.trailer}
         security = None
         exempt: set[int] = set()
+        next_number = self.next_object_number
         if isinstance(encryption, NewEncryption):
             document_id = first_identifier(trailer)
             if document_id is None:
@@ -230,7 +306,8 @@ class EditableDocument:
                 identifier = PdfString(document_id, is_literal=False)
                 trailer["ID"] = [identifier, identifier]
             security = create_security_handler(encryption, document_id)
-            reference = PdfReference(self.next_object_number, 0)
+            reference = PdfReference(next_number, 0)
+            next_number += 1
             objects[reference] = encryption_dictionary(security.config)
             exempt.add(reference.object_number)
             trailer["Encrypt"] = reference
@@ -244,6 +321,9 @@ class EditableDocument:
             raise ValueError("encryption must be 'keep', 'decrypt' or a NewEncryption")
         keeps_bytes = encryption == "keep" or self.security is None and encryption == "decrypt"
         verbatim = self.verbatim_objects(objects) if keeps_bytes else {}
+        trailer = self.with_indirect_streams(
+            objects, trailer, verbatim.keys() | exempt, next_number, add_source=True
+        )
         minimum = ENCRYPTED_HEADER_VERSION if security is not None else b"1.0"
         if xref_stream:
             minimum = max(minimum, XREF_STREAM_HEADER_VERSION)
@@ -328,12 +408,16 @@ class EditableDocument:
                 xref_stream=continues_stream,
                 removed=tuple(sorted(self.source_reachable - reachable.keys())),
             )
-        for number in sorted(changed):
-            existing = reachable.get(number)
-            generation = 0 if existing is None else existing.generation_number
-            offsets[number] = (len(output), generation)
-            reference = PdfReference(number, generation)
-            value = changed[number]
+        objects = {
+            reachable.get(number, PdfReference(number, 0)): changed[number] for number in changed
+        }
+        # A stream the file already holds stays where it is; only new ones are appended.
+        trailer = self.with_indirect_streams(
+            objects, trailer, (), self.next_object_number, add_source=False
+        )
+        for reference, value in sorted(objects.items(), key=_object_number):
+            number = reference.object_number
+            offsets[number] = (len(output), reference.generation_number)
             sealed = (
                 value
                 if security is None
@@ -374,6 +458,50 @@ class EditableDocument:
             xref_stream=use_stream,
             removed=tuple(sorted(self.source_reachable - reachable.keys())),
         )
+
+    def with_indirect_streams(
+        self,
+        objects: dict[PdfReference, Any],
+        trailer: dict[Any, Any],
+        skip: Container[int],
+        next_number: int,
+        *,
+        add_source: bool,
+    ) -> dict[Any, Any]:
+        """Move every stream held inside another value out to an object of its own (7.3.8).
+
+        `objects` is changed in place, other than the objects numbered in `skip`, and gains
+        the streams moved out, numbered from `next_number`. The trailer is returned, changed
+        or not. A stream the source has under a reference of its own goes back to that
+        reference; `add_source` adds it to `objects`, with what it refers to, as a full
+        rewrite needs.
+        """
+        streams = IndirectStreams(self, next_number)
+        if holds_nested_stream(trailer, PdfStream):
+            trailer = streams_as_references(trailer, streams)
+        pending = [reference for reference in objects if reference.object_number not in skip]
+        from_source: set[PdfReference] = set()
+        while True:
+            for target, stream in streams.added:
+                if target in objects or (stream is None and not add_source):
+                    continue
+                if stream is None:
+                    from_source.add(target)
+                objects[target] = self.get_object(target) if stream is None else stream
+                pending.append(target)
+            streams.added.clear()
+            if not pending:
+                break
+            reference = pending.pop()
+            if holds_nested_stream(objects[reference], PdfStream):
+                objects[reference] = streams_as_references(objects[reference], streams)
+            if reference in from_source:
+                for target in references_in(objects[reference]):
+                    if target not in objects:
+                        from_source.add(target)
+                        objects[target] = self.get_object(target)
+                        pending.append(target)
+        return trailer
 
     def verbatim_objects(self, objects: dict[PdfReference, Any]) -> dict[int, bytes]:
         """Find the file's own bytes for each object nobody changed, adding to `objects` what

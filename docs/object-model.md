@@ -46,6 +46,13 @@ objects and old revisions are dropped. `save_incremental` appends changed object
 original bytes, so signatures survive, but earlier data stays in the file. Use `save` when
 removing data.
 
+A stream is always an object of its own (ISO 32000-2 7.3.8). The resolver puts the stream that
+a /DecodeParms entry names, such as a JBIG2 image's /JBIG2Globals, into the dictionary that
+names it, and a caller may put a stream inside any value. A save writes each of them as an
+object and a reference: the file's own reference while the stream is still what the file has
+there, otherwise a new number. `scripts/check_saved_files.py` checks this and the other rules
+here on what a save writes.
+
 ### Cross-reference sections
 
 Writers use a classic xref table unless told otherwise. `save(xref_stream=True)` writes an xref

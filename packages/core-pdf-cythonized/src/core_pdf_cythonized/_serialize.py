@@ -375,3 +375,29 @@ def collect_references(value, reference_type, stream_type) -> list:
         elif isinstance(item, (list, tuple)):
             pending.extend(item)
     return found
+
+
+def holds_nested_stream(value, stream_type) -> bool:
+    """Whether a stream lies inside value: in a dict, list or tuple at any depth, or in the
+    dictionary of a stream, value's own included. Value itself being a stream does not count.
+
+    A stream is always an indirect object (7.3.8), so a save moves the ones this finds out to
+    objects of their own; core_pdf.impl.document.editing asks it of each object it writes.
+    """
+    pending: list = [value.dictionary] if isinstance(value, stream_type) else [value]
+    item: object
+    cls: type
+    while pending:
+        item = pending.pop()
+        cls = type(item)
+        if cls is list or cls is tuple:
+            pending.extend(item)
+        elif cls is dict:
+            pending.extend(cython.cast(dict, item).values())
+        elif isinstance(item, stream_type):
+            return True
+        elif isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return False
