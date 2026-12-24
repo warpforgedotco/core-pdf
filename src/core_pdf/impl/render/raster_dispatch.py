@@ -251,7 +251,7 @@ def paint_scope_begin(self: RasterTarget, item: ScopeBeginItem) -> None:
 
 def paint_clip(self: RasterTarget, item: ClipItem) -> None:
     path = item.path
-    if isinstance(path, CapturedPath) and path.has_segments():
+    if isinstance(path, CapturedPath):
         self.clip.push(path, item.fill_rule or "nonzero")
 
 

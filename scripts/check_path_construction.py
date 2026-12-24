@@ -21,6 +21,12 @@ the segment paints. A subpath that is all such segments must paint the pixels a 
 one point does, to within DOT_SLACK of their alpha: core has more than one route to a dot,
 and they antialias its edge a little differently.
 
+A clip path encloses what a fill of it would paint (8.5.4), so one of lone points, or one
+that goes out and back along a line, leaves nothing to paint in, until a Q restores the
+clip before it. W with no current path at all changes nothing, as in Ghostscript and
+poppler (MuPDF clips everything there too). Text shown under an empty clip is not
+extracted.
+
 uv run --all-packages python scripts/check_path_construction.py
 """
 
@@ -44,6 +50,7 @@ RESOURCES = (
     b"/ExtGState<</Half<</CA 0.5/ca 0.5>>/Multiply<</BM/Multiply/CA 0.7/ca 0.7>>>>"
     b"/Pattern<</Axial<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB"
     b"/Coords[0 0 100 100]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>>>>>>>"
+    b"/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>"
 )
 
 
@@ -256,12 +263,56 @@ def check_short() -> tuple[int, list[str]]:
     return count, failures
 
 
+EVERYTHING = b" 0 g 0 0 100 100 re f"
+# Each clip, and how many of the page's 10000 pixels a fill of the page paints under it.
+CLIPS: dict[str, tuple[bytes, int]] = {
+    "a lone point": (b"5 5 m W n" + EVERYTHING, 0),
+    "a lone point, closed": (b"5 5 m h W n" + EVERYTHING, 0),
+    "a lone point, even-odd": (b"5 5 m W* n" + EVERYTHING, 0),
+    "two lone points": (b"5 5 m 90 90 m W n" + EVERYTHING, 0),
+    "a lone point, then a stroke": (b"5 5 m W n 4 w 10 10 m 90 90 l S", 0),
+    "a lone point, then a rectangle": (b"5 5 m W n 20 20 30 30 re W n" + EVERYTHING, 0),
+    "a line out and back": (b"5 5 m 95 95 l W n" + EVERYTHING, 0),
+    "a line out and back, closed": (b"5 5 m 95 95 l h W n" + EVERYTHING, 0),
+    "a line off the pixels' centres": (b"5.3 5 m 94.1 95 l W n" + EVERYTHING, 0),
+    "a rectangle of no width": (b"5 5 0 30 re W n" + EVERYTHING, 0),
+    "a lone point between q and Q": (b"q 5 5 m W n Q" + EVERYTHING, 10000),
+    "W with no path": (b"W n" + EVERYTHING, 10000),
+    "a rectangle": (b"10 10 20 20 re W n" + EVERYTHING, 400),
+    "a lone point and a rectangle": (b"5 5 m 10 10 20 20 re W n" + EVERYTHING, 400),
+    "a line out and back and a rectangle": (b"5 5 m 30 30 l 10 10 20 20 re W n" + EVERYTHING, 400),
+}
+SHOWN = b" BT /F1 12 Tf 20 50 Td (Hello) Tj ET"
+# Each clip, and the text extracted of what is shown after it.
+CLIPPED_TEXT = {
+    "no clip": (b"", "Hello"),
+    "a lone point": (b"5 5 m W n", ""),
+    "two lone points": (b"5 5 m 90 90 m W n", ""),
+    "a lone point between q and Q": (b"q 5 5 m W n Q", "Hello"),
+    "W with no path": (b"W n", "Hello"),
+}
+
+
+def check_clips() -> list[str]:
+    failures = []
+    for name, (content, wanted) in CLIPS.items():
+        _, painted = rendered(content)
+        if painted != wanted:
+            failures.append(f"clip of {name}: {painted} pixels painted, {wanted} wanted")
+    for name, (clip, wanted) in CLIPPED_TEXT.items():
+        with PdfDocument.open(document(clip + SHOWN)) as opened:
+            text = "".join(run.text for run in opened.pages[0].chars)
+        if text != wanted:
+            failures.append(f"text after a clip of {name}: {text!r} extracted, {wanted!r} wanted")
+    return failures
+
+
 def main() -> int:
     strokes, short = check_short()
-    failures = check_continued() + check_spans() + short
+    failures = check_continued() + check_spans() + short + check_clips()
     for failure in failures:
         print(failure)
-    cases = len(CONTINUED) + 3 + strokes
+    cases = len(CONTINUED) + 3 + strokes + len(CLIPS) + len(CLIPPED_TEXT)
     print(f"path construction: {cases} cases, {len(failures)} failures")
     return 1 if failures else 0
 

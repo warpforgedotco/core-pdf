@@ -239,8 +239,15 @@ class ClipState:
                 low = lows[index]
                 high = max(y0, y1)
                 if low <= page_y < high:
-                    offset = (page_y - y0) / (y1 - y0)
-                    crossings.append((x0 + offset * (x1 - x0), 1 if y1 > y0 else -1))
+                    # From the lower end whichever way the edge runs, so that an edge and
+                    # the same edge run back cross at one x, to the last bit, and a path
+                    # that goes out and back along a line encloses no pixel.
+                    if y1 > y0:
+                        offset = (page_y - y0) / (y1 - y0)
+                        crossings.append((x0 + offset * (x1 - x0), 1))
+                    else:
+                        offset = (page_y - y1) / (y0 - y1)
+                        crossings.append((x1 + offset * (x0 - x1), -1))
             candidates = live
             spans: list[PixelSpan] = []
             for start_x, end_x in fill_path_crossing_spans(crossings, fill_rule):
@@ -251,6 +258,10 @@ class ClipState:
         return rows
 
     def push(self, path: CapturedPath, fill_rule: str) -> None:
+        if not path.has_segments():
+            # A path of lone points encloses nothing: nothing is left to paint in.
+            self.regions.append(ClipRegion(EMPTY_CLIP_BOX, None, True, None))
+            return
         parent = self.current_region()
         rect = path.axis_aligned_rect()
         path_box = rect if rect is not None else path.bbox()
