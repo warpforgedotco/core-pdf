@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, Any, cast
 
 from core_pdf.impl.base.caches import DocumentCaches
+from core_pdf.impl.base.diagnostics import LIMIT, MALFORMED, records, report
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.raw_records import RawNamedDestination
 from core_pdf.impl.base.types import PdfName, PdfReference
@@ -146,17 +147,30 @@ class PageLookup[LookupPageT: PdfPage]:
         return self.document.named_destinations(page_lookup=self)
 
 
+# The largest integer a PDF file is to hold (ISO 32000-2 Annex C); a start past it is read
+# as none.
+MAX_PAGE_LABEL_START = (1 << 31) - 1
+
+
 def format_page_label(spec: PdfDict, page_offset: int, resolve: Callable[[object], object]) -> str:
     style = recover_pdf_name(resolve(spec.get("S")))
     prefix = parse_text_string(resolve(spec.get("P"))) or ""
     start = resolve(spec.get("St"))
     normalized: dict[str, object] = {
         "P": prefix,
-        "St": start if type(start) is int and start > 0 else 1,
+        "St": start if type(start) is int and 0 < start <= MAX_PAGE_LABEL_START else 1,
     }
+    if start is not None and normalized["St"] != start:
+        report(MALFORMED, "page-labels", "a page label's start is not a number it can start at")
     if style is not None and style in PageLabelStyle:
         normalized["S"] = PdfName.of(style)
-    return document_labels.format_page_label(normalized, page_offset, lambda value: value)
+    try:
+        return document_labels.format_page_label(normalized, page_offset, lambda value: value)
+    except ValueError:
+        # The number is past what its style writes (MAX_NUMERAL_LENGTH): in digits, then.
+        report(LIMIT, "page-labels", "a page label's number is too large for its style")
+        normalized["S"] = PdfName.of(PageLabelStyle.DECIMAL.value)
+        return document_labels.format_page_label(normalized, page_offset, lambda value: value)
 
 
 def build_page_tree(self: PdfDocument[PageT]) -> tuple[PageT, ...]:
@@ -189,6 +203,7 @@ def page_label(self: PdfDocument[Any], page_index: int) -> str | None:
     return labels[page_index]
 
 
+@records
 def build_page_labels(self: PdfDocument[Any], *, page_count: int | None = None) -> list[str] | None:
     try:
         labels_root = self.resolve(self.catalog().get("PageLabels"))
@@ -197,7 +212,8 @@ def build_page_labels(self: PdfDocument[Any], *, page_count: int | None = None) 
     if labels_root is None:
         return None
     if not isinstance(labels_root, dict):
-        raise ValueError("invalid PageLabels number tree")
+        self.malformed("invalid PageLabels number tree")
+        return None
 
     specs = [
         (page_index, spec)
@@ -389,6 +405,9 @@ def recovered_page_nodes(self: PdfDocument[Any]) -> list[PageNode]:
     discovered = list(self.discover_page_nodes())
     if discovered:
         self.page_tree_was_recovered = True
+        self.recovery.malformed(
+            "the page tree could not be read: its pages were found by scanning", "page-tree"
+        )
     return discovered
 
 
@@ -403,6 +422,13 @@ def page_tree_root(self: PdfDocument[Any]) -> PdfDict:
 
 
 def iter_recovered_page_nodes(self: PdfDocument[Any]) -> Iterator[PageNode]:
+    def skipped_child(_node: object) -> bool:
+        self.recovery.malformed(
+            "a child of the page tree is not a node, or is a node listed twice, and was left out",
+            "page-tree",
+        )
+        return True
+
     try:
         page_nodes = list(
             iter_page_nodes(
@@ -410,7 +436,7 @@ def iter_recovered_page_nodes(self: PdfDocument[Any]) -> Iterator[PageNode]:
                 self.resolver.resolve,
                 inherited_keys=PAGE_INHERITED_KEYS,
                 node_type=lambda node: resolve_page_tree_node_type(self.resolver, node),
-                on_invalid_child=lambda _node: True,
+                on_invalid_child=skipped_child,
                 max_depth=MAX_PAGE_TREE_DEPTH,
                 lazy_inherited=True,
             )

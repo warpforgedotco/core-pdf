@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from core_pdf.impl.base.exceptions import PdfUnsupportedError
+from core_pdf.impl.base.exceptions import PdfDecryptionError, PdfUnsupportedError
 from core_pdf.impl.base.types import PdfName, PdfReference, PdfString
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.document.navigation import legacy_name_context
@@ -28,7 +28,7 @@ from core_pdf.impl.spec.s_07_security.standard import (
     StandardSecurityHandler,
     create_standard_security_handler,
 )
-from core_pdf.impl.spec.s_07_syntax.types import PdfDict
+from core_pdf.impl.spec.s_07_syntax.types import Decipher, PdfDict
 from core_pdf.impl.spec.s_07_syntax.xref import key_for
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import parse_int
 
@@ -100,7 +100,46 @@ def normalize_values(
 
 
 AES256_REVISION = 5
+CRYPT_FILTER_VERSION = 4
 AES256_ENTRY_LENGTH = 48
+# The key length each crypt filter method has, in bytes, as the standard security handler
+# writes a crypt filter's Length (ISO 32000-2 Table 25).
+CRYPT_FILTER_KEY_BYTES = {"V2": 16, "AESV2": 16, "AESV3": 32, "AESV4": 32}
+
+
+def crypt_filter_length_in_bytes(crypt_filter: PdfDict) -> PdfDict:
+    """crypt_filter with a Length that gives its method's key length in bits (128 for
+    AESV2, where the handler writes 16) given in bytes: writers produce both, the method
+    fixes the length either way, and the strict parser takes bytes only."""
+    expected = CRYPT_FILTER_KEY_BYTES.get(recover_pdf_name(crypt_filter.get("CFM")) or "")
+    if expected is None or crypt_filter.get("Length") != expected * 8:
+        return crypt_filter
+    normalized = dict(crypt_filter)
+    normalized["Length"] = expected
+    return normalized
+
+
+def reader_decipher(decipher: Decipher | None) -> Decipher | None:
+    """decipher as the reader's object parser uses it. A string the cipher cannot decrypt
+    (shorter than an AES initialization vector and block, as the empty strings some writers
+    leave unencrypted are, not a whole number of blocks, or wrongly padded) is taken as it
+    is written, so that the object holding it is read. A stream is not excused, and the
+    security handler itself, which a caller may ask to decrypt, stays exact."""
+    if decipher is None:
+        return None
+
+    def tolerant(
+        object_number: int, generation_number: int, data: bytes, attrs: PdfDict | None
+    ) -> bytes | memoryview:
+        try:
+            return decipher(object_number, generation_number, data, attrs)
+        except PdfDecryptionError:
+            # A string is deciphered with no dictionary, a stream with its own.
+            if attrs is None:
+                return data
+            raise
+
+    return tolerant
 
 
 def create_recovered_security_handler(
@@ -116,9 +155,15 @@ def create_recovered_security_handler(
             name = recover_pdf_name(key)
             normalized_value = value
             if name == "StdCF" and isinstance(value, dict):
-                normalized_value = normalize_values(
-                    value, ("Length",), ("Type", "CFM", "AuthEvent")
+                normalized_value = crypt_filter_length_in_bytes(
+                    normalize_values(value, ("Length",), ("Type", "CFM", "AuthEvent"))
                 )
+                if recover_pdf_name(normalized_value.get("Type") or "CryptFilter") != "CryptFilter":
+                    # Type is optional and names nothing a reader uses: a wrong one is
+                    # read as an absent one.
+                    normalized_value = {
+                        key: item for key, item in normalized_value.items() if key != "Type"
+                    }
             normalized_key = (
                 PdfName.of(name)
                 if name is not None and not isinstance(key, PdfName) and name != key
@@ -134,6 +179,10 @@ def create_recovered_security_handler(
             if normalized is params:
                 normalized = dict(params)
             normalized["CF"] = normalized_filters
+    if parse_int(normalized.get("V")) == CRYPT_FILTER_VERSION and "Length" in normalized:
+        # With V 4 the crypt filters give the key length, and the dictionary's own Length,
+        # defined for V 2 and 3 only, is not read: whatever it says, the key has 128 bits.
+        normalized = {key: item for key, item in normalized.items() if key != "Length"}
     revision = parse_int(normalized.get("R"))
     if revision is not None and revision >= AES256_REVISION:
         # From revision 5, /O and /U hold a 32-byte hash and two 8-byte salts, and readers
@@ -145,7 +194,9 @@ def create_recovered_security_handler(
                 if normalized is params:
                     normalized = dict(params)
                 normalized[name] = PdfString(bytes(data[:AES256_ENTRY_LENGTH]), is_literal=False)
-    return create_standard_security_handler(document_id, normalized, password)
+    return create_standard_security_handler(
+        document_id, normalized, password, conforming_permissions=False
+    )
 
 
 def negotiate_security(self: PdfDocument[Any], password: str | bytes) -> None:
@@ -153,6 +204,8 @@ def negotiate_security(self: PdfDocument[Any], password: str | bytes) -> None:
     header = self._standards
     context = header.context if legacy_name_context(header.context) else None
     self.resolver = ObjectResolver(self.raw_data, self.xref, semantic_context=context)
+    self.resolver.diagnostics = self._diagnostics
+    self.resolver.limits = self.limits
     self.rescan_xref()
     if legacy_name_context(context):
         selected = bootstrap_security_context(header, self.raw_data, self.xref, self.trailer_dict)
@@ -163,7 +216,7 @@ def negotiate_security(self: PdfDocument[Any], password: str | bytes) -> None:
 
     for attempt in range(2):
         self.init_security(password)
-        self.resolver.decipher = self.decipher
+        self.resolver.decipher = reader_decipher(self.decipher)
         self._standards = discover_document_standards(header, self.resolver, self.trailer_dict)
         self._standards = preserve_historical_version(
             self._standards,
@@ -194,6 +247,8 @@ def negotiate_security(self: PdfDocument[Any], password: str | bytes) -> None:
         self.resolver.close()
         self.decipher = None
         self.resolver = ObjectResolver(self.raw_data, self.xref, semantic_context=selected)
+        self.resolver.diagnostics = self._diagnostics
+        self.resolver.limits = self.limits
         self.rescan_xref()
 
 

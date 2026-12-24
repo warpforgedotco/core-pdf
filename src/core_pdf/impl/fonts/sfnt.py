@@ -27,6 +27,7 @@ from core_pdf.impl.adobe_fonts._vendor.font_data.glyph_names import (
     MACINTOSH_GLYPH_NAMES,
     NEW_FONT_GLYPH_NAMES,
 )
+from core_pdf.impl.base.diagnostics import LIMIT, MALFORMED, DiagnosticKind, report
 
 SFNT_VERSIONS = frozenset((b"\x00\x01\x00\x00", b"OTTO", b"true"))
 DIRECTORY = struct.Struct(">4sHHHH")
@@ -71,7 +72,15 @@ def fixed(value: int) -> float:
 class SfntFont:
     """The table directory of one sfnt font program, and its tables on demand."""
 
-    __slots__ = ("data", "entries", "tables", "glyph_order", "reverse_glyph_map", "placeholder")
+    __slots__ = (
+        "data",
+        "entries",
+        "tables",
+        "glyph_order",
+        "reverse_glyph_map",
+        "placeholder",
+        "notes",
+    )
 
     def __init__(self, data: bytes) -> None:
         self.data = data
@@ -97,6 +106,17 @@ class SfntFont:
         self.glyph_order: list[str] = []
         self.reverse_glyph_map: dict[str, int] | None = None
         self.placeholder = False
+        # What was reported of the font's tables: a font program is kept for the documents
+        # after the one that loaded it, which read its tables no more and are told these.
+        self.notes: list[tuple[DiagnosticKind, str, str]] = []
+
+    def note(self, kind: DiagnosticKind, context: str, message: str) -> None:
+        """Report something of the font's tables that every document with the font is
+        to be told."""
+        note = (kind, context, message)
+        if note not in self.notes:
+            self.notes.append(note)
+        report(kind, context, message)
 
     def __contains__(self, tag: str) -> bool:
         return tag in self.tables or tag in self.entries or tag == "GlyphOrder"
@@ -272,17 +292,27 @@ def metrics_reader(header_tag: str) -> Callable[[Table, bytes, SfntFont], None]:
         metric_count = min(metric_count, glyph_count)
         bearing_count = glyph_count - metric_count
         size = 4 * metric_count + 2 * bearing_count
+        # A table shorter than its header says is common in subset fonts, which leave out
+        # the bearings after the last full metric. As FreeType reads one: the metrics
+        # that are there, the last advance for a glyph after them, and no bearing for a
+        # glyph whose bearing is missing.
         if len(data) < size:
-            raise ValueError(f"not enough metrics table data: expected {size} bytes")
-        metrics = struct.unpack(">" + "Hh" * metric_count, data[: 4 * metric_count])
-        bearings = big_endian("h", data[4 * metric_count : size])
+            font.note(MALFORMED, "font-program", SHORT_METRICS)
+        read_count = min(metric_count, len(data) // 4)
+        metrics = struct.unpack(">" + "Hh" * read_count, data[: 4 * read_count])
+        bearings = big_endian("h", data[4 * metric_count : min(size, len(data) & ~1)])
         table.metrics = by_name = {}
         order = font.glyph_order
-        for index in range(metric_count):
+        for index in range(read_count):
             by_name[order[index]] = metrics[index * 2 : index * 2 + 2]
-        last_advance = metrics[-2]
+        last_advance = metrics[-2] if read_count == metric_count and metrics else 0
+        for index in range(read_count, metric_count):
+            by_name[order[index]] = (0, 0)
         for index in range(bearing_count):
-            by_name[order[index + metric_count]] = (last_advance, bearings[index])
+            by_name[order[index + metric_count]] = (
+                last_advance,
+                bearings[index] if index < len(bearings) else 0,
+            )
 
     return read_metrics
 
@@ -389,7 +419,16 @@ class CmapSubtable:
     again on the next read, except where fontTools had already dropped the data (format
     4), after which the subtable has no mapping."""
 
-    __slots__ = ("platform_id", "encoding_id", "format", "data", "font", "cached", "nGroups")
+    __slots__ = (
+        "platform_id",
+        "encoding_id",
+        "format",
+        "data",
+        "font",
+        "cached",
+        "nGroups",
+        "overlapping",
+    )
 
     def __init__(self, platform_id: int, encoding_id: int, format_: int) -> None:
         self.platform_id = platform_id
@@ -398,6 +437,8 @@ class CmapSubtable:
         self.data: bytes | None = None
         self.font: SfntFont | None = None
         self.cached: dict[int, str] | None = None
+        # Its segments were found to map more codes than there are: it has no mapping.
+        self.overlapping = False
 
     def is_unicode(self) -> bool:
         return self.platform_id == 0 or (self.platform_id == 3 and self.encoding_id in (0, 1, 10))
@@ -425,6 +466,8 @@ class CmapSubtable:
         cached = self.cached
         if cached is not None:
             return cached
+        if self.overlapping:
+            self.refuse_overlapping()
         if self.data is None or self.format not in CMAP_DECODERS:
             raise AttributeError("cmap")
         codes, glyph_ids = CMAP_DECODERS[self.format](self)
@@ -435,6 +478,21 @@ class CmapSubtable:
             code: name for code, gid, name in zip(codes, glyph_ids, names, strict=True) if gid
         }
         return cached
+
+    def refuse_overlapping(self) -> None:
+        """Refuse the subtable, now and at every later read, and say so each time: the
+        reads are of one font, and what catches the error cannot tell it from damage."""
+        self.overlapping = True
+        if self.font is not None:
+            self.font.note(LIMIT, "font-cmap", OVERLAPPING_CMAP)
+        raise ValueError("cmap segments overlap")
+
+
+FORMAT_4_CODES = 1 << 16
+SHORT_METRICS = "a font's metrics table is short: the glyphs past its end have no bearing"
+OVERSIZED_GLYPH = "a composite glyph has too many parts and was not drawn"
+OVERLAPPING_CMAP = "a font's character map maps more codes than there are and was not used"
+LAST_UNICODE_CODE = 0x10FFFF
 
 
 def decode_format_0(subtable: CmapSubtable) -> tuple[Iterable[int], list[int]]:
@@ -495,6 +553,10 @@ def decode_format_4(subtable: CmapSubtable) -> tuple[Iterable[int], list[int]]:
         range_offset = range_offsets[segment]
         partial = range_offset // 2 - start + segment - len(range_offsets)
         segment_codes = range(start, ends[segment] + 1)
+        # The segments do not overlap, so they hold each 16-bit code once at most; a
+        # table of segments that each span them all would be read as 65536 codes apiece.
+        if len(codes) + len(segment_codes) > FORMAT_4_CODES:
+            subtable.refuse_overlapping()
         codes.extend(segment_codes)
         if range_offset == 0:
             glyph_ids.extend((code + delta) & 0xFFFF for code in segment_codes)
@@ -523,7 +585,15 @@ def decode_format_12_or_13(subtable: CmapSubtable) -> tuple[Iterable[int], list[
     constant = subtable.format == 13
     for group in range(subtable.nGroups):
         start, end, gid = groups[group * 3 : group * 3 + 3]
+        # A group is 12 bytes whatever it spans, and its end is any 32-bit number: only
+        # the codes Unicode has are read, and the groups, which do not overlap, hold each
+        # of those once at most.
+        end = min(int(end), LAST_UNICODE_CODE)
         count = 1 + end - start
+        if count <= 0:
+            continue
+        if len(codes) + count > LAST_UNICODE_CODE + 1:
+            subtable.refuse_overlapping()
         codes.extend(range(start, end + 1))
         glyph_ids.extend([gid] * count if constant else range(gid, gid + count))
     return codes, glyph_ids
@@ -842,13 +912,16 @@ TABLE_READERS: dict[str, Callable[[Table, bytes, SfntFont], None]] = {
 
 # Drawing: the outline of a glyph as pen operations, components drawn in place.
 
+MAX_GLYPH_PARTS = 1 << 12
+MAX_GLYPH_POINTS = 1 << 18
+
 
 class GlyphOutlines:
     """Draws glyf outlines the way fontTools' glyph set and decomposing recording pen do:
     a top-level glyph moved by its left side bearing minus xMin, its components looked
     up by name and transformed, a component without metrics skipped."""
 
-    __slots__ = ("font", "glyf", "metrics", "vertical", "depth")
+    __slots__ = ("font", "glyf", "metrics", "vertical", "depth", "parts", "points")
 
     def __init__(self, font: SfntFont) -> None:
         self.font = font
@@ -857,6 +930,9 @@ class GlyphOutlines:
         vertical = font.optional_table("vmtx")
         self.vertical = getattr(vertical, "metrics", None) if vertical is not None else None
         self.depth = 0
+        # The glyphs drawn for the one being recorded, and their points.
+        self.parts = 0
+        self.points = 0
 
     def check_metrics(self, name: str) -> int | float:
         lsb: int | float = self.metrics[name][1]
@@ -867,12 +943,19 @@ class GlyphOutlines:
     def record(self, name: str) -> Recording:
         recording: Recording = []
         lsb = self.check_metrics(name)
+        self.parts = self.points = 0
         self.draw(name, lsb, recording, None)
         return recording
 
     def draw(
         self, name: str, lsb: int | float, recording: Recording, transform: tuple[float, ...] | None
     ) -> None:
+        # As the kernel bounds them (core_pdf_cythonized._truetype): composites that each
+        # hold the next twice would otherwise be drawn 2^depth times.
+        self.parts += 1
+        if self.parts > MAX_GLYPH_PARTS:
+            report(LIMIT, "glyph", OVERSIZED_GLYPH)
+            raise ValueError("composite glyph has too many components")
         glyph = glyf_glyph(self.glyf, name)
         offset = lsb - glyph.xMin if glyph.has_bounds() else 0
         depth = self.depth
@@ -887,6 +970,11 @@ class GlyphOutlines:
                         combined = compose(transform, combined)
                     self.add_component(component.name, combined, recording)
                 return
+            if glyph.numberOfContours > 0:
+                self.points += len(glyph.coordinates) // 2
+                if self.points > MAX_GLYPH_POINTS:
+                    report(LIMIT, "glyph", OVERSIZED_GLYPH)
+                    raise ValueError("composite glyph has too many points")
             emit = recording.append if transform is None else transformed(recording, transform)
             draw_simple(glyph, offset, emit)
         finally:

@@ -35,6 +35,9 @@ def decrypt_type1(data: cython.const[cython.uchar][::1], key: cython.int):
 T1_OK = cython.declare(cython.int, 0)
 T1_STOP = cython.declare(cython.int, 1)
 T1_DECLINE = cython.declare(cython.int, -1)
+# The operators one glyph may run, its subroutines' included: T1_MAX_DEPTH does not bound
+# them where each subroutine calls the next twice (_type2.MAX_OPERATORS).
+T1_MAX_OPERATORS = cython.declare(cython.int, 1 << 15)
 QUADRATIC_EPSILON = cython.declare(cython.double, 1e-10)
 SIGN_BIT = cython.declare(cython.longlong, 1 << 31)
 WORD_RANGE = cython.declare(cython.longlong, 1 << 32)
@@ -43,6 +46,7 @@ WORD_RANGE = cython.declare(cython.longlong, 1 << 32)
 T1State = cython.struct(
     stack=cython.double[256],
     sp=cython.int,
+    operators=cython.int,
     x=cython.double,
     y=cython.double,
     saw_move=cython.bint,
@@ -625,6 +629,9 @@ def execute(
             pos += 1
         else:
             op = b0
+        s.operators += 1
+        if s.operators > T1_MAX_OPERATORS:
+            return T1_DECLINE
         if op == 1 or op == 3 or op == 1200 or op == 1201 or op == 1202 or op == 1207:
             s.sp = 0
         elif op == 4:
@@ -752,6 +759,7 @@ def type1_glyph_bounds(
     for i in range(6):
         state.m[i] = matrix[i]
     state.sp = 0
+    state.operators = 0
     state.x = 0.0
     state.y = 0.0
     state.saw_move = False
@@ -824,6 +832,7 @@ def type1_glyph_contours(
     e: cython.double = matrix[4]
     f: cython.double = matrix[5]
     state.sp = 0
+    state.operators = 0
     state.x = 0.0
     state.y = 0.0
     state.saw_move = False

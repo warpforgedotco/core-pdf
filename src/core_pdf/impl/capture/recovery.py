@@ -3,8 +3,10 @@
 from collections.abc import Callable, Iterator
 from typing import Literal
 
+from core_pdf.impl.base.diagnostics import report_error
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.types import PdfName
+from core_pdf.impl.spec.exceptions import reading_input
 from core_pdf.impl.spec.s_07_content.inline_images import (
     InlineImage,
     InlineImageDataLengthError,
@@ -162,11 +164,14 @@ class ContentFallback:
         operands = self.operands
         lexer.pos = cursor
         try:
-            try:
-                token = parse_content_token(lexer)
-            except InlineImageDataLengthError as error:
-                start = lexer.skip_ignored_at(cursor)
-                token = ContentToken(start, recover_inline_image_data(lexer, error))
+            # The conversion point for an operand the Python lexer reads: operands nested
+            # past the interpreter's stack, say, are a PdfParseError like any other.
+            with reading_input():
+                try:
+                    token = parse_content_token(lexer)
+                except InlineImageDataLengthError as error:
+                    start = lexer.skip_ignored_at(cursor)
+                    token = ContentToken(start, recover_inline_image_data(lexer, error))
         except PdfParseError as error:
             start = lexer.skip_ignored_at(cursor)
             prefix = bytes(lexer.raw_data[start : start + 2])
@@ -184,7 +189,11 @@ class ContentFallback:
             )
             resumed = self.recovery.resume(lexer, error, kind, start, self.is_operator)
             if resumed is None:
+                # Left at the token that cannot be read, wherever its parser stopped, so
+                # that whoever catches this knows how far the stream was read.
+                lexer.pos = start
                 raise
+            report_error("content-stream", error)
             lexer.pos = resumed
             if kind == "inline-image":
                 operands.clear()

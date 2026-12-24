@@ -77,7 +77,7 @@ Features a version introduced, which core reads whatever version a document decl
 | PDF 1.3 | a patch with edge flag 1, 2 or 3 repeats an edge of the previous patch | ISO 32000-2 8.7.4.5.7 (Type 6 (Coons patch mesh) shadings) | `core_pdf.impl.spec.s_08_graphics.shading_mesh.patch_arrays` |
 | PDF 1.3 | an Indexed shading's colours are converted to the base space before interpolation | ISO 32000-2 8.7.4.4 (Colour space: special considerations) | `core_pdf.impl.graphics.shading.indexed_values` |
 | PDF 1.3 | an embedded file's Subtype and Params | ISO 32000-2 7.11.4 (Embedded file streams) | `core_pdf.impl.spec.s_07_document.file_specification.embedded_file_parameters` |
-| PDF 1.3 | axial and radial shadings are computed in shading space, clipped by BBox there | ISO 32000-2 8.7.4.5.3 (Type 2 (axial) shadings) | `core_pdf.impl.render.raster_shading.paint_shading` |
+| PDF 1.3 | axial and radial shadings are computed in shading space, clipped by BBox there | ISO 32000-2 8.7.4.5.3 (Type 2 (axial) shadings) | `core_pdf.impl.render.raster_shading.paint_shading_area` |
 | PDF 1.3 | each vertex of a triangle mesh fills a whole number of bytes | ISO 32000-2 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) | `core_pdf.impl.spec.s_08_graphics.shading_mesh.vertex_fields` |
 | PDF 1.3 | mesh shadings interpolate each triangle's vertex colours, or t, by Gouraud shading | ISO 32000-2 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) | `core_pdf.impl.render.raster_shading.mesh_shading_values` |
 | PDF 1.3 | sh paints in the current user space | ISO 32000-2 8.7.4.2 (Shading operator) | `core_pdf.impl.capture.image_painting.paint_shading` |
@@ -261,6 +261,7 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - 14.9.5 (Expansion of abbreviations and acronyms) `core_pdf.impl.spec.s_14_structure.expansions`: the expansion text of abbreviations and acronyms
 - 14.13 (Associated files) `core_pdf.impl.spec.s_14_structure.associated_files`: associated files, the AF arrays linking files to PDF objects
 - Annex A ((informative) Operator Summary) `core_pdf.impl.spec.s_07_syntax_primitives.content_operators`: the content stream operators and their operands
+- Annex C ((informative) Advice on maximising portability) `core_pdf.impl.spec.limits`: the limits this reader keeps to, which a caller may change
 - D.2 (Latin character set and encodings) `core_pdf.impl.adobe_fonts._vendor.font_data.encoding_names`: the glyph names of the standard, Mac Roman and WinAnsi encodings
 - D.2 (Latin character set and encodings) `core_pdf.impl.adobe_fonts.encodings`: the glyph names of the standard, Mac Roman and WinAnsi encodings
 - D.2 (Latin character set and encodings) `core_pdf.impl.spec.s_09_fonts.data.base_encodings`: the standard, Mac Roman and WinAnsi encodings as text
@@ -316,7 +317,7 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - 8.7.4.4 (Colour space: special considerations) `core_pdf.impl.graphics.shading.indexed_values`: an Indexed shading's colours are converted to the base space before interpolation
 - 8.7.4.5.2 (Type 1 (function-based) shadings) `core_pdf.impl.render.raster_shading.function_shading_values`: a function-based shading paints its Function over Domain, mapped by Matrix
 - 8.7.4.5.2 (Type 1 (function-based) shadings) `core_pdf.impl.spec.s_08_graphics.shading.parse_function_shading`: a function-based shading's Domain defaults to [0 1 0 1] and its Matrix to the identity
-- 8.7.4.5.3 (Type 2 (axial) shadings) `core_pdf.impl.render.raster_shading.paint_shading`: axial and radial shadings are computed in shading space, clipped by BBox there
+- 8.7.4.5.3 (Type 2 (axial) shadings) `core_pdf.impl.render.raster_shading.paint_shading_area`: axial and radial shadings are computed in shading space, clipped by BBox there
 - 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) `core_pdf.impl.render.raster_shading.mesh_shading_values`: mesh shadings interpolate each triangle's vertex colours, or t, by Gouraud shading
 - 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) `core_pdf.impl.spec.s_08_graphics.shading_mesh.free_form_triangles`: a free-form mesh's edge flags join each vertex to the previous triangle
 - 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) `core_pdf.impl.spec.s_08_graphics.shading_mesh.vertex_fields`: each vertex of a triangle mesh fills a whole number of bytes
@@ -417,10 +418,12 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 **ISO 10918-1**: JPEG (DCT) image compression (ISO/IEC 10918-1:1994)
 
 - `core_pdf.impl.graphics.stream_decoding.decode_jpeg_image`: DCTDecode: JPEG images, decoded with imagecodecs
+- B.2.2 `core_pdf.impl.graphics.stream_decoding.jpeg_frame_samples`: a frame header gives the lines, samples per line and components
 
 **ISO 15444-1**: JPEG 2000 image coding (ISO/IEC 15444-1:2019)
 
 - `core_pdf.impl.graphics.stream_decoding.decode_jpx_image`: JPXDecode: JPEG 2000 images, decoded with imagecodecs
+- A.5.1 `core_pdf.impl.graphics.stream_decoding.jpx_image_samples`: the SIZ marker segment gives the image area and components
 
 **RFC 1950**: ZLIB compressed data format (RFC 1950)
 

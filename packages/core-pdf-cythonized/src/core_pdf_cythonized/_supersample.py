@@ -144,7 +144,10 @@ def add_sample_row(
         first = crossings[index].x
         if started and winding != 0 and first > previous:
             add_span(previous, first, crop_x0, scale, ix0, ix1, deltas, bounds)
-        delta = 0
+        # The crossing at index is counted whatever its x: a NaN equals nothing, itself
+        # included, and would otherwise never be passed.
+        delta = crossings[index].direction
+        index += 1
         while index < count and crossings[index].x == first:
             delta += crossings[index].direction
             index += 1
@@ -253,8 +256,14 @@ def supersampled_coverage_plane(
             segment[3] = y1
             segment[4] = y1 if y1 < y0 else y0
             segment[5] = y0 if y0 > y1 else y1
-            # An edge with a NaN y crosses no sample row.
-            if segment[4] == segment[4] and segment[5] == segment[5]:
+            # An edge with a coordinate that is not finite crosses no sample row: x - x is
+            # 0 for a finite x and NaN for any other.
+            if (
+                segment[0] - segment[0] == 0.0
+                and segment[1] - segment[1] == 0.0
+                and segment[2] - segment[2] == 0.0
+                and segment[3] - segment[3] == 0.0
+            ):
                 pending[pending_count].high = segment[5]
                 pending[pending_count].index = kept_index
                 pending_count += 1

@@ -15,6 +15,13 @@ layout: the tree extract_pages yields, one record per object, depth first: the c
     and bbox of every LTTextBox, LTTextLine, LTFigure, LTImage, LTRect, LTLine and LTCurve,
     and for every LTChar its text, fontname, size and bbox. LTAnno records carry their text.
     Numbers match when they are within TOLERANCE of each other.
+turned: the first TURNED_PAGES pages as extract_text_to_fp writes them to a binary stream
+    with a rotation of 90 added to the page's own, default LAParams and a codec of latin-1,
+    which pdfminer's text output does not use. The bytes are compared as each page's text
+    boxes in any order: a turned page's lines are a character each, so its boxes tie, and
+    pdfminer orders those by id() (see below).
+vertical: the text boxes of the first VERTICAL_PAGES pages laid out with detect_vertical,
+    each by its class (LTTextBoxHorizontal or LTTextBoxVertical), box and text, in any order.
 
 When one side raises, the other must raise an exception of the same class name and message,
 at the same page. The first difference in a file is printed.
@@ -32,6 +39,7 @@ Pass file names to check only those.
 
 import collections
 import glob
+import io
 import logging
 import math
 import os
@@ -54,6 +62,8 @@ from core_pdf_compat.pdfminer import layout as facade_layout
 PATTERN = "tests/upstream/**/*.pdf"
 DOWNLOADS = "tests/upstream/pypdf/tests/pdf_cache/"
 MAX_PAGES = 5
+TURNED_PAGES = 1
+VERTICAL_PAGES = 2
 TOLERANCE = 1e-3
 SECONDS_PER_FILE = 120
 # (check, file name) -> why the facade does not follow pdfminer there.
@@ -123,6 +133,76 @@ def text_pages(module: Any, path: str) -> list[str]:
     except Exception as error:  # noqa: BLE001
         return [f"<raised {raised(error)}>"]
     return text.split("\f")
+
+
+def turned_pages(module: Any, layout: Any, path: str) -> list[list[bytes] | str]:
+    """Each page's text boxes as extract_text_to_fp writes them turned, in sorted order."""
+    output = io.BytesIO()
+    try:
+        with Path(path).open("rb") as file:
+            module.extract_text_to_fp(
+                file,
+                output,
+                codec="latin-1",
+                laparams=layout.LAParams(),
+                maxpages=TURNED_PAGES,
+                rotation=90,
+            )
+    except Timeout:
+        raise
+    except Exception as error:  # noqa: BLE001
+        return [f"<raised {raised(error)}>"]
+    return [sorted(page.split(b"\n\n")) for page in output.getvalue().split(b"\f")]
+
+
+def first_turned_difference(expected: list[bytes] | str, actual: list[bytes] | str) -> str | None:
+    if expected == actual:
+        return None
+    if isinstance(expected, str) or isinstance(actual, str):
+        return f"pdfminer {short(expected)}, facade {short(actual)}"
+    missing = next((box for box in expected if box not in actual), None)
+    added = next((box for box in actual if box not in expected), None)
+    return (
+        f"{len(expected)} text boxes in pdfminer, {len(actual)} in the facade; "
+        f"only pdfminer {short(missing)}, only the facade {short(added)}"
+    )
+
+
+def vertical_pages(module: Any, layout: Any, path: str) -> list[list[Any] | str]:
+    """Each page's text boxes laid out with detect_vertical: class, box and text, sorted."""
+    pages: list[list[Any] | str] = []
+    try:
+        for page in module.extract_pages(
+            path, maxpages=VERTICAL_PAGES, laparams=layout.LAParams(detect_vertical=True)
+        ):
+            boxes = [
+                (
+                    type(item).__name__,
+                    tuple(round(value, 3) for value in item.bbox),
+                    item.get_text(),
+                )
+                for item in page
+                if isinstance(item, layout.LTTextBox)
+            ]
+            pages.append(sorted(boxes))
+    except Timeout:
+        raise
+    except Exception as error:  # noqa: BLE001
+        pages.append(raised(error))
+    return pages
+
+
+def first_box_difference(expected: list[Any] | str, actual: list[Any] | str) -> str | None:
+    if expected == actual:
+        return None
+    if isinstance(expected, str) or isinstance(actual, str):
+        return f"pdfminer {short(expected)}, facade {short(actual)}"
+    missing = next((box for box in expected if box not in actual), None)
+    added = next((box for box in actual if box not in expected), None)
+    return (
+        f"{len(expected)} text boxes in pdfminer, {len(actual)} in the facade; "
+        f"only pdfminer {short(missing)}, only the facade {short(added)}"
+    )
 
 
 def raised(error: Exception) -> str:
@@ -257,10 +337,12 @@ def main(names: list[str]) -> int:
         paths = [path for path in paths if Path(path).name in names]
     for path in paths:
         try:
-            expected_text, expected_layout = timed(
+            expected_text, expected_layout, expected_turned, expected_vertical = timed(
                 lambda path=path: (
                     text_pages(real_high_level, path),
                     layout_pages(real_high_level, real_layout, path),
+                    turned_pages(real_high_level, real_layout, path),
+                    vertical_pages(real_high_level, real_layout, path),
                 )
             )
         except Timeout:
@@ -268,24 +350,28 @@ def main(names: list[str]) -> int:
             problems.append(f"not compared {path}: pdfminer takes over {SECONDS_PER_FILE}s")
             continue
         try:
-            actual_text, actual_layout = timed(
+            actual_text, actual_layout, actual_turned, actual_vertical = timed(
                 lambda path=path: (
                     text_pages(facade_high_level, path),
                     layout_pages(facade_high_level, facade_layout, path),
+                    turned_pages(facade_high_level, facade_layout, path),
+                    vertical_pages(facade_high_level, facade_layout, path),
                 )
             )
         except Timeout:
             counts["files: TIMED OUT"] += 1
             problems.append(f"{path}: the facade takes over {SECONDS_PER_FILE}s")
             continue
-        results = {
+        results: dict[str, tuple[list[Any], list[Any], Callable[[Any, Any], str | None]]] = {
             "text": (expected_text, actual_text, first_text_difference),
             "layout": (expected_layout, actual_layout, first_layout_difference),
+            "turned": (expected_turned, actual_turned, first_turned_difference),
+            "vertical": (expected_vertical, actual_vertical, first_box_difference),
         }
         for check, (expected, actual, differ) in results.items():
             same, different, first = compare_pages(expected, actual, differ)
             listed = DEPARTURES.get((check, Path(path).name))
-            if Path(path).name in TIES:
+            if check in {"text", "layout"} and Path(path).name in TIES:
                 # Counted the same whether pdfminer's id()-ordered ties happened to match this
                 # run or not, so the summary does not change from run to run.
                 reordered = same_boxes_in_any_order if check == "layout" else same_characters

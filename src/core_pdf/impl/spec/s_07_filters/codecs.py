@@ -8,8 +8,9 @@ import binascii
 import struct
 import zlib
 
+from core_pdf.impl.spec.limits import current_limits
 from core_pdf.impl.spec.s_07_filters.decode_spec import FilterParams
-from core_pdf.impl.spec.s_07_filters.errors import FilterParseError
+from core_pdf.impl.spec.s_07_filters.errors import FilterLimitError, FilterParseError
 from core_pdf.impl.spec.s_07_syntax_primitives.tokens import WHITESPACE
 
 ASCII85_DIGITS = bytes(range(33, 118))
@@ -45,9 +46,31 @@ def apply_ascii_hex(data: bytes, parms: object) -> bytes:
     return binascii.unhexlify(filtered)
 
 
+# The most deflate gives for a byte of data: 258 bytes for a code of two bits.
+FLATE_MAX_EXPANSION = 1032
+# The most LZW gives for a byte of data, rounded up: the longest string a table of 4096
+# entries holds, 3839 bytes, for a code of nine bits.
+LZW_MAX_EXPANSION = 4096
+
+
+def bounded_inflate(data: bytes | memoryview, wbits: int = zlib.MAX_WBITS) -> bytes:
+    """zlib.decompress(data, wbits), refusing data that decodes to more than the document's
+    max_decoded_bytes rather than allocating it."""
+    limit = current_limits().max_decoded_bytes
+    if len(data) * FLATE_MAX_EXPANSION <= limit:
+        return zlib.decompress(data, wbits)
+    decoder = zlib.decompressobj(wbits)
+    decoded = decoder.decompress(data, limit)
+    if decoder.eof:
+        return decoded
+    if decoder.unconsumed_tail or len(decoded) >= limit:
+        raise FilterLimitError("FlateDecode stream decodes to too much data")
+    raise zlib.error("incomplete or truncated stream")
+
+
 def apply_flate(data: bytes, parms: object) -> bytes:
     try:
-        return zlib.decompress(data)
+        return bounded_inflate(data)
     except zlib.error as exc:
         raise FilterParseError("invalid FlateDecode stream") from exc
 
@@ -265,6 +288,9 @@ __all__ = (
     "LzwOutputLimitError",
     "apply_ascii_hex",
     "apply_flate",
+    "bounded_inflate",
+    "FLATE_MAX_EXPANSION",
+    "LZW_MAX_EXPANSION",
     "apply_run_length",
     "BitReader",
     "apply_lzw",

@@ -7,6 +7,7 @@ from typing import Any, overload
 
 import core_pdf.impl.spec.s_07_syntax.lexer
 import core_pdf.impl.spec.s_07_syntax.resolver
+from core_pdf.impl.base.diagnostics import MALFORMED, Diagnostics
 from core_pdf.impl.base.exceptions import PdfDecryptionError, PdfParseError, PdfUnsupportedError
 from core_pdf.impl.base.types import MISSING, PdfReference, PdfString
 from core_pdf.impl.base.values import (
@@ -17,8 +18,11 @@ from core_pdf.impl.base.values import (
 )
 from core_pdf.impl.graphics.stream_decoding import decode_stream_data
 from core_pdf.impl.recovery.lexer import PdfLexer
+from core_pdf.impl.recovery.policy import RecoveryMode
 from core_pdf.impl.recovery.xref import iter_indirect_object_headers
+from core_pdf.impl.spec.limits import DEFAULT_LIMITS, within
 from core_pdf.impl.spec.s_07_filters import pipeline
+from core_pdf.impl.spec.s_07_filters.decode_spec import StreamDecoder
 from core_pdf.impl.spec.s_07_syntax import resources
 from core_pdf.impl.spec.s_07_syntax.resolution import resolve_reference_chain
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
@@ -33,18 +37,28 @@ LEXER_POOL_LIMIT = 8
 
 class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
     __slots__ = (
+        "diagnostics",
+        "limits",
         "irregular_dictionaries",
         "lexer_pool",
         "parsed_objects",
         "parsed_rules",
         "strict_reads",
+        "unterminated_objects",
     )
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.lexer_pool: list[PdfLexer] | None = []
+        # Where an object that had to be looked for is recorded: its document's diagnostics.
+        self.diagnostics: Diagnostics | None = None
+        # The limits its streams are decoded under: its document's.
+        self.limits = DEFAULT_LIMITS
         # The indirect objects whose dictionaries repeat a key or needed recovery, as their
         # lexers note them.
         self.irregular_dictionaries: set[tuple[int, int]] = set()
+        # The indirect objects read though something other than endobj followed their
+        # values, as their lexers note them.
+        self.unterminated_objects: set[tuple[int, int]] = set()
         self.parsed_objects: dict[int, object] = {}
         self.parsed_rules: LexicalRules | None = None
         # Once record_strict_reads is called, by offset, each plain indirect object the scanner
@@ -97,6 +111,9 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
         if lexer.current_obj_num is not None:
             self.irregular_dictionaries.add((lexer.current_obj_num, lexer.current_gen_num or 0))
 
+    def note_unterminated_object(self, object_number: int, generation_number: int) -> None:
+        self.unterminated_objects.add((object_number, generation_number))
+
     def load_indirect_object(
         self,
         lexer: core_pdf.impl.spec.s_07_syntax.lexer.PdfLexer,
@@ -119,8 +136,16 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
             return lexer.parse_indirect_object()
         except PdfDecryptionError, PdfUnsupportedError:
             raise
-        except Exception:
-            return self.recover_indirect_object(lexer, offset, expected_reference)
+        except Exception as error:
+            recovered = self.recover_indirect_object(lexer, offset, expected_reference)
+            if self.diagnostics is not None:
+                self.diagnostics.record(
+                    MALFORMED,
+                    "object",
+                    f"object {expected_reference.object_number} could not be read at its "
+                    f"offset and was looked for near it: {error}",
+                )
+            return recovered
 
     def load_compressed_object(self, ref: PdfReference, entry: PdfXRefEntry) -> object:
         stream_number = entry.object_stream
@@ -132,10 +157,25 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
     def resolve_stream(self, stream: PdfStream) -> PdfStream:
         stream = super().resolve_stream(stream)
         return (
-            stream.replace(decoder=decode_stream_data)
+            stream.replace(decoder=self.stream_decoder())
             if stream.decoder is pipeline.decode_stream_data
             else stream
         )
+
+    def stream_decoder(self) -> StreamDecoder:
+        """What decodes this resolver's streams: under its document's limits when they are
+        not the defaults, wherever the stream's data is asked for."""
+        return decode_stream_data if self.limits is DEFAULT_LIMITS else self.decode_stream
+
+    def decode_stream(
+        self,
+        data: bytes | memoryview,
+        dictionary: object | None,
+        *,
+        parent_dictionary: object | None = None,
+    ) -> bytes:
+        with within(self.limits):
+            return decode_stream_data(data, dictionary, parent_dictionary=parent_dictionary)
 
     def get_lexer(self) -> PdfLexer:
         with self.lock:
@@ -146,9 +186,12 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
                 self.data,
                 reference_resolver=self.resolve,
                 decipher=self.decipher,
+                stream_decoder=self.stream_decoder(),
                 semantic_context=self.semantic_context,
+                mode=RecoveryMode.RESOLVING,
             )
             lexer.on_irregular_dictionary = self.note_irregular_dictionary
+            lexer.on_unterminated_object = self.note_unterminated_object
             lexer.strict_reads = self.strict_reads
             return lexer
         lexer.reference_resolver = self.resolve

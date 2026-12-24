@@ -17,12 +17,27 @@ the same calls.
 
 ## Page coordinates and physical size
 
-Page boxes, extracted geometry, annotations, fields, and raster crop arguments use the
-PDF's default user space. `PdfPage.width` and `height` are those raw units;
+`PdfPage`'s boxes, a page program's records and raster crop arguments use the PDF's
+default user space. `PdfPage.width` and `height` are those raw units;
 `user_unit` (default 1, read from the page) scales them: one raw unit is
 `user_unit / 72` inches. `width_points` and `height_points` give the unrotated physical
 size in points. Structured `Page` records carry the same three values, and JSON output
 includes the scale so exported geometry stays interpretable.
+
+What `extract()` returns is in page space: the same units and directions, with the origin
+at the lower-left corner of the page's MediaBox, so every box of a `Page` (blocks, lines,
+tables, figures, links, annotations, form fields, and its `cropbox`) lies between (0, 0)
+and (`width`, `height`) wherever the MediaBox is. The two spaces are the same for a page
+whose MediaBox starts at (0, 0), which is nearly every page. For one that does not, add
+`page.media_box[0]` and `page.media_box[1]` to an extracted box before passing it as a
+raster crop. Such a page's text used to be lost: it was laid out against a page at the
+origin.
+
+Text is read in the direction it runs, not in the direction `Rotate` turns the page: when
+most of a page's text is set sideways or upside down, its lines are ordered along that
+direction, and a line set at 90, 180 or 270 degrees is read as the same line upright
+would be, with the same word spacing. A page reads the same whether its content is
+turned by a matrix, by `Rotate`, or by both.
 
 ```python
 with PdfDocument("document.pdf") as document:
@@ -108,6 +123,87 @@ the AcroForm dictionary (12.7.4.3), and `None` for other fields. An `Annotation`
 the annotation it replies to (`in_reply_to`, `/IRT`) and how (`reply_type`, `R` or `Group`
 from `/RT`), a markup annotation's `popup`, and a pop-up's `popup_parent` (12.5.6.2,
 12.5.6.14): indexes in `Page.annotations`, which JSON gives as annotation ids.
+
+## Diagnostics
+
+A file with a malformed object, a stream that cannot be decoded, or content past one of
+core's limits is still read: the object is declined and the rest kept. `PdfDocument.diagnostics`
+lists what was declined, so that a page that is empty can be told from a page that could
+not be read. It is a tuple of `Diagnostic`, in the order each was first met, and it grows as
+pages are read, since a page's damage is met when the page is captured, extracted or drawn.
+
+Each `Diagnostic` has a `kind`, a `context` naming what was being read (`content-stream`,
+`image`, `xref`, `object`, an operator's operands, ...), a `message`, the `page` it was met
+on (from 1, `None` outside a page), and a `count` of how many times it was met. A font's
+contexts are `font-program` (its program or one of the program's tables), `font-cmap` (the
+program's character map), `glyph` (one glyph's outline), `tounicode`, `encoding` and `cmap`
+(a CMap that is either). `page-box` is a page's MediaBox or CropBox, `text` is text
+placed where no layout can use it, and `shading` is a shading with a colour that could not
+be found, which is painted up to that colour. The kinds:
+
+- `malformed`: the file breaks a rule of its format and was read as other readers read it,
+  which may lose nothing (a colour set with `sc` in a space that calls for `scn`) or may
+  lose the object (an outline item with no valid destination, a rebuilt cross-reference
+  table).
+- `unreadable`: a stream, image or font program could not be decoded, because it is damaged
+  or uses something core does not implement, and was left out.
+- `limit`: something is past a limit of this reader and was left out or simplified: content
+  nested or repeated past the page's work limit, an image or stream that decodes to more
+  than core takes, a dash pattern too fine to draw, a glyph of more parts or operators than
+  a glyph has, ToUnicode ranges wider than core expands, a page's box or a run of text that
+  reaches farther than 10^9 units from the origin.
+
+A file that keeps to the format and to the limits has no diagnostics. At most 1,024
+distinct diagnostics are kept for a document; a last `limit` entry counts the rest. A font
+program or a ToUnicode CMap parsed for one document is kept for the next with the same
+bytes, which is told what the first was. Not every place that reads around damage reports
+yet: a Type 1 glyph whose charstring stops short draws what it had and says nothing.
+
+### Numbers too large to be numbers
+
+A PDF real has no exponent, but nothing stops a file writing one of 400 digits, and
+arithmetic on large numbers makes larger ones. Core never reads or keeps an infinite number
+or one that is not a number, so what it extracts is always valid JSON and a page with one
+bad number keeps the rest of its text:
+
+- A real past the largest a file may hold (the largest single-precision value, about
+  3.4 × 10^38) is read as that value, as MuPDF reads it.
+- A `cm`, or a form's `Matrix`, whose product with the current matrix has an element past
+  that largest real is left out (`malformed`, `matrix`), so a coordinate times the
+  current matrix is always a number; and so is a line cap or join style there is not
+  (`line-cap`, `line-join`).
+- Text whose size, spacing or matrix puts it farther than 10^9 units from the origin is
+  kept, moved to that distance (`limit`, `text`). Text that is merely off the page is not
+  on the page, as before.
+- A page's MediaBox or CropBox with an edge past 10^9 units is cut there (`limit`,
+  `page-box`). A page with no MediaBox, or one of no width or height, is read as US Letter
+  (`malformed`, `page-box`), as MuPDF, pdf.js and pdfminer.six read it; `PdfPage.media_box`
+  is never `None`. A `UserUnit` past 10^6 is read as 1.
+
+## Limits
+
+The sizes that matter to a reader are numbers a file states, and a small file can state
+large ones. `PdfDocument.open(source, limits=Limits(...))` sets the limits a document is
+read under; without it the defaults apply, which take any file core can hold in memory.
+
+- `max_decoded_bytes` (default 2 GiB): what one filter may decode a stream to. Past it a
+  page's own content raises `FilterLimitError`, and an image, form or font program is left
+  out and recorded.
+- `max_image_samples` (default 2^31): the samples an image may decode to, read from a JPEG,
+  JPEG 2000, CCITT or JBIG2 image's header before it is decoded. Past it the image is left
+  out and recorded.
+- `max_content_work` (default 2^28): what the forms, Type 3 glyphs and pattern cells a page
+  invokes may cost together, in bytes run plus 1,024 for each entry. Past it the streams not
+  yet entered are not run, and that is recorded.
+
+- `max_raster_pixels` (default 2^30): the pixels a page may be drawn to when `rasterize` is
+  given no `max_pixels`. A page's size is four numbers of its MediaBox, and the raster is
+  allocated before anything is drawn. Past it `rasterize` raises `PdfRasterTooLargeError`.
+
+A service reading files it does not trust lowers them; a caller with very large scans or
+maps raises them. A document's streams are decoded under its limits wherever their data is
+asked for, and its pages are captured, drawn and extracted under them. The limits on a
+glyph's outline and on a font's character map follow from the font formats and are fixed.
 
 ## Associated and embedded files
 
@@ -201,6 +297,25 @@ drawing, `save()`, and `_repr_png_()` do not require Pillow.
 
 PDFMiner's stale-reference and malformed-xref recovery remains facade policy, including
 its distinct page selection and lazy iterator/resource lifetime.
+
+### Where a facade does not write what its library writes
+
+A facade's call takes its library's parameters in its library's order, and gives the
+library's result or raises its error. The exceptions are these, which change nothing or
+write another form rather than a wrong one under the library's name:
+
+- `pdfminer.extract_text_to_fp`: the `text` output is pdfminer's, `rotation` included, and
+  is written as UTF-8 to a binary stream whatever the `codec`, as pdfminer writes it. The
+  `html` and `xml` outputs are short forms of the facade's own (a page's text boxes with
+  their bounding boxes), not pdfminer's markup, so `scale`, `layoutmode` and `strip_control`
+  change nothing; `hocr` is accepted too; `tag` raises `PDFValueError`.
+- `pdfplumber.open`: `strict_metadata` changes nothing, as core-pdf decodes every metadata
+  value. A keyword pdfplumber does not have raises `TypeError`, as there.
+- `unstructured.partition_pdf`: the parameters of unstructured's models, images, forms and
+  chunking are taken and change nothing, `chunking_strategy` among them: the elements are
+  not chunked. Every strategy reads the text as `fast` does;
+  on a document unstructured would hand to its `hi_res` or OCR models, which the facade has
+  none of, a strategy other than `fast` returns no elements.
 
 ### Unstructured NLP requirements
 

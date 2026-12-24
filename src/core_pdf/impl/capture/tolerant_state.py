@@ -8,6 +8,7 @@ from copy import replace
 from typing import TYPE_CHECKING
 
 from core_pdf.impl.base.caches import BoundedDict, IdentityCache
+from core_pdf.impl.base.diagnostics import report_error
 from core_pdf.impl.base.geometry import clamp01
 from core_pdf.impl.base.types import MISSING, MissingObject
 from core_pdf.impl.base.values import recover_pdf_name
@@ -91,6 +92,7 @@ class CaptureCaches:
         "capture_soft_masks",
         "capture_mask_resources",
         "capture_active_mask_groups",
+        "capture_active_cells",
         "capture_image_sources",
         "capture_font_decoders",
         "capture_font_companions",
@@ -106,6 +108,9 @@ class CaptureCaches:
     capture_soft_masks: IdentityCache[CapturedSoftMask | None]
     capture_mask_resources: IdentityCache[PdfDict]
     capture_active_mask_groups: set[int]
+    # The streams of the tiling patterns whose cells are being captured, each by a state
+    # of its own, which the content it runs cannot be found in.
+    capture_active_cells: set[int]
     capture_image_sources: IdentityCache[CachedImageSource]
     capture_font_decoders: dict[object, list[tuple[object, object, FontService]]]
     capture_font_companions: FontCompanionsCache
@@ -132,6 +137,7 @@ class CaptureCaches:
         self.capture_soft_masks = IdentityCache(SOFT_MASK_CACHE_LIMIT)
         self.capture_mask_resources = IdentityCache()
         self.capture_active_mask_groups = set()
+        self.capture_active_cells = set()
         self.capture_image_sources = IdentityCache()
         self.capture_font_decoders = {}
         self.capture_font_companions = IdentityCache()
@@ -301,12 +307,19 @@ class RecoveringTextState(ContentInterpreter):
             self.normalized_colors.put(cache_key, normalized)
         return normalized
 
-    def reject[T](self, error: Exception, context: str, fallback: T) -> T:  # noqa: ARG002
+    def reject[T](self, error: Exception, context: str, fallback: T) -> T:
+        report_error(context, error)
         return fallback
 
     def matrix_fallback(self, value: object, context: str) -> Matrix | None:
+        """The matrix to use for a Matrix entry that is not six numbers: the first six of
+        a longer form matrix if they are numbers, and otherwise the entry's default, the
+        identity, so that the form or pattern is drawn rather than dropped."""
         if context == "form" and isinstance(value, (list, tuple)) and len(value) > 6:
-            return Matrix.from_operand(value[:6])
-        if context == "pattern":
+            try:
+                return Matrix.from_operand(value[:6])
+            except ValueError:
+                return IDENTITY_MATRIX
+        if context in ("form", "pattern"):
             return IDENTITY_MATRIX
         return None

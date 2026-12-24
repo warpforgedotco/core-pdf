@@ -356,11 +356,15 @@ class PdfLexer:
         self.pos = keyword[1]
         return identifier
 
-    def read_indirect_terminator(self) -> None:
+    def read_indirect_terminator(
+        self, value: object = None, identifier: tuple[int, int] | None = None
+    ) -> None:
+        """Read the endobj after the value of indirect object identifier, both of which the
+        caller has read."""
         self.pos = self.skip_ignored_at(self.pos)
         keyword = self.scan_word(skip_ignored=False)
         if keyword is None or keyword[0] != b"endobj":
-            if self.handle_missing_endobj(keyword):
+            if self.handle_missing_endobj(keyword, value, identifier):
                 return
             raise PdfParseError("expected keyword 'endobj'")
         self.pos = keyword[1]
@@ -368,7 +372,12 @@ class PdfLexer:
     def handle_empty_indirect_object(self) -> object:
         raise PdfParseError("missing indirect object value")
 
-    def handle_missing_endobj(self, keyword: tuple[bytes, int] | None) -> bool:
+    def handle_missing_endobj(
+        self,
+        keyword: tuple[bytes, int] | None,
+        value: object = None,
+        identifier: tuple[int, int] | None = None,
+    ) -> bool:
         return False
 
     def parse_indirect_object(self, *, expected_reference: PdfReference | None = None) -> Any:
@@ -403,7 +412,7 @@ class PdfLexer:
                 obj = self.parse_object()
         finally:
             self.current_obj_num, self.current_gen_num = previous_obj, previous_gen
-        self.read_indirect_terminator()
+        self.read_indirect_terminator(obj, (obj_num, gen_num))
         return obj
 
     def parse_numeric_array(self) -> list[int | float] | None:

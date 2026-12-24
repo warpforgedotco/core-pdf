@@ -31,6 +31,7 @@ from core_pdf.impl.capture.glyphs import (
     should_capture_suspicious_multi_glyph_bitmap,
 )
 from core_pdf.impl.capture.recording_support import (
+    FAR_TEXT,
     MarkedContentEntry,
     TextLayout,
     detect_rotation_from_linear,
@@ -51,6 +52,14 @@ if TYPE_CHECKING:
 
 
 def update_pending_run(self: TextState, new_run: TextRun) -> None:
+    if not (
+        -FAR_TEXT <= new_run.x0 <= FAR_TEXT
+        and -FAR_TEXT <= new_run.y0 <= FAR_TEXT
+        and -FAR_TEXT <= new_run.x1 <= FAR_TEXT
+        and -FAR_TEXT <= new_run.y1 <= FAR_TEXT
+    ):
+        # As the text kernel tells the state of such a run: captured_program moves it.
+        self.far_text = True
     if not self.is_clipped_away(new_run.x0, new_run.y0, new_run.x1, new_run.y1):
         if not new_run.font_style:
             # The run's font descriptor style, from the decoder of the font showing it.

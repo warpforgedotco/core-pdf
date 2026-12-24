@@ -11,6 +11,7 @@ from typing import Any
 lazy import numpy
 
 from core_pdf.impl.base.arrays import readonly
+from core_pdf.impl.base.diagnostics import report_error
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.graphics.color import convert_cmyk, convert_image_data
 from core_pdf.impl.graphics.color_spec import ColorSpace, parse_color_space, raw_color_space_paints
@@ -187,7 +188,8 @@ def decode_mask(source: ImageSource) -> DecodedRaster | None:
         return None
     try:
         decoded = decode_stream_data(source.raw, source.dictionary)
-    except FilterError:
+    except FilterError as error:
+        report_error("image", error)
         return None
     row_bytes = (width + 7) // 8
     if len(decoded) < row_bytes * height:
@@ -324,6 +326,7 @@ def canonical_image_array(
         or sample_array is not samples.array
         or rendering != DEFAULT_COLOR_RENDERING
         or image_has_color_key_mask(high_depth_dictionary)
+        or matte is not None
     ):
         if samples.source == "jpx" and not explicit_jpx_decode:
             high_depth_dictionary.pop("Decode", None)
@@ -411,7 +414,8 @@ def decode_image_samples(
     if bits_per_component == 16:
         try:
             return chain.decoded()
-        except Exception:
+        except Exception as error:
+            report_error("image", error)
             return None
     expected_gray = width * height
     expected_rgb = expected_gray * 3
@@ -425,10 +429,15 @@ def decode_image_samples(
         return raw
     try:
         decoded = chain.decoded()
-    except Exception:
+    except Exception as error:
+        report_error("image", error)
         return None
     if len(decoded) in {expected_gray, expected_rgb, expected_source}:
         return decoded
+    if bits_per_component == 8 and 0 < expected_source < len(decoded):
+        # Data past the last sample is not part of the image, as for the smaller depths
+        # below: a trailing end-of-line counted in Length is no reason not to draw it.
+        return decoded[:expected_source]
     if bits_per_component in {1, 2, 4}:
         row_bytes = (width * bits_per_component + 7) // 8
         if len(decoded) >= row_bytes * height:
@@ -474,7 +483,7 @@ def decode_pdf_image(
         array, channels = canonical
         return DecodedRaster(array, width, height, channels)
     bits_per_component = header.bits
-    if bits_per_component == 16 or header.has_color_key_mask:
+    if bits_per_component == 16 or header.has_color_key_mask or matte is not None:
         try:
             converted_words = convert_integer_image(
                 samples,
@@ -525,15 +534,15 @@ def prepare_image(source: ImageSource) -> PreparedImage | None:
         dictionary = dict(dictionary)
         dictionary.pop("Mask", None)
     header = ImageHeader(dictionary)
-    if soft_mask_source is not None:
-        filters = header.filter if isinstance(header.filter, (list, tuple)) else (header.filter,)
-        if soft_mask_source.dictionary.get("Matte") is not None and (
-            header.bits == 16 or "JPXDecode" in filters
-        ):
-            try:
-                matte, alpha = decode_matte(source, soft_mask_source, header)
-            except TypeError, ValueError:
-                return None
+    if soft_mask_source is not None and soft_mask_source.dictionary.get("Matte") is not None:
+        # The image's samples were blended with the Matte, at whatever depth they are
+        # stored, and are drawn with it undone (ISO 32000-2 11.6.5.3). A Matte that
+        # cannot be undone, as with a mask of another size, is left in the samples.
+        try:
+            matte, alpha = decode_matte(source, soft_mask_source, header)
+        except (TypeError, ValueError) as error:
+            report_error("image", error)
+            matte = alpha = None
     decoded = (
         decode_mask(source)
         if is_stencil
@@ -547,6 +556,17 @@ def prepare_image(source: ImageSource) -> PreparedImage | None:
             header=header,
         )
     )
+    if decoded is None and matte is not None:
+        # A Matte of another number of components than the image's colours, most often.
+        decoded = decode_pdf_image(
+            source.raw,
+            dictionary,
+            semantic_context=source.semantic_context,
+            rendering=rendering,
+            header=header,
+        )
+        if decoded is not None:
+            report_error("image", ValueError("an image's Matte could not be undone"))
     if decoded is None:
         return None
     array: numpy.ndarray[Any, Any]

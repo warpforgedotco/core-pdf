@@ -49,19 +49,25 @@ def walk_outlines(
     level: int,
     *,
     page_lookup: PageLookup[PageT] | None = None,
+    seen: set[int] | None = None,
 ) -> list[RawOutlineItem]:
+    """The outline items from item on, with their descendants. seen holds the items read
+    so far in the whole outline: each has one place in it (12.3.3), so one that First
+    and Next both reach, or that leads back to itself, is read once."""
     if page_lookup is None:
         page_lookup = self.page_lookup
+    if seen is None:
+        seen = set()
     recovery = self.recovery
     malformed = recovery.malformed
     if level > 200:
-        raise ValueError("invalid outline depth")
+        malformed("invalid outline depth")
+        return []
     if not isinstance(item, dict):
         malformed("invalid outline item")
         return []
     result: list[RawOutlineItem] = []
     current: object | None = item
-    seen: set[int] = set()
     while current is not None:
         current = self.resolver.as_dict(current)
         if current is None:
@@ -76,19 +82,22 @@ def walk_outlines(
         dest = current.get("Dest")
         if dest is None:
             dest = goto_action_destination(self.resolver, self.resolver.resolve(current.get("A")))
+        # A destination that cannot be resolved (a name no tree defines, a page that is
+        # not in the page tree) leaves the bookmark, with its title and its children, and
+        # no page to go to.
         try:
-            result.append(
-                RawOutlineItem(
-                    title=title or "",
-                    level=level,
-                    dest=dest,
-                    page_index=self.resolve_destination(dest, page_lookup=page_lookup),
-                    count=self.extract_outline_count(current),
-                )
+            page_index = self.resolve_destination(dest, page_lookup=page_lookup)
+        except ValueError as error:
+            page_index = recovery.reject(error, "outline-destination", None)
+        result.append(
+            RawOutlineItem(
+                title=title or "",
+                level=level,
+                dest=dest,
+                page_index=page_index,
+                count=self.extract_outline_count(current),
             )
-        except ValueError:
-            if not recovery.enabled:
-                raise
+        )
         first = current.get("First")
         if first is not None:
             first = self.resolver.as_dict(first)
@@ -96,7 +105,12 @@ def walk_outlines(
                 malformed("invalid outline child")
                 current = current.get("Next")
                 continue
-            result.extend(self.walk_outlines(first, level + 1, page_lookup=page_lookup))
+            if id(first) in seen:
+                malformed("outline item listed twice")
+            else:
+                result.extend(
+                    self.walk_outlines(first, level + 1, page_lookup=page_lookup, seen=seen)
+                )
         current = current.get("Next")
     return result
 
@@ -200,14 +214,15 @@ def named_destinations(
 ) -> dict[str, RawNamedDestination]:
     lookup = self.page_lookup if page_lookup is None else page_lookup
     targets: dict[str, object] = {}
-    dests = self.resolver.dict_at(self.catalog(), "Dests")
+    dests = self.catalog_dict("Dests")
     if dests is not None:
         for name, val in dests.items():
             resolved_name = self.resolver.resolve_name(name)
             if resolved_name is None:
-                raise ValueError("invalid named destination key")
+                self.malformed("invalid named destination key")
+                continue
             targets[resolved_name] = self.resolver.resolve(val)
-    names = self.resolver.dict_at(self.catalog(), "Names")
+    names = self.catalog_dict("Names")
     if names is not None:
         dests_tree = self.resolver.dict_at(names, "Dests")
         if dests_tree is not None:
@@ -260,7 +275,7 @@ def build_oc_hidden_layers(self: PdfDocument[Any]) -> frozenset[str]:
         self.catalog()
     except ValueError:
         return frozenset()
-    oc = self.catalog_dict("OCProperties", recoverable=True)
+    oc = self.catalog_dict("OCProperties")
     if oc is None:
         return frozenset()
     ocgs = self.resolver.resolve(oc.get("OCGs"))
@@ -295,7 +310,7 @@ def build_oc_hidden_layers(self: PdfDocument[Any]) -> frozenset[str]:
                     on_layers.add(key)
 
         for override_name, update in (("ON", on_layers.add), ("OFF", on_layers.discard)):
-            refs = default_config.get(override_name)
+            refs = self.resolver.resolve(default_config.get(override_name))
             if not isinstance(refs, list):
                 continue
             for ref in refs:

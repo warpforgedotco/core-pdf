@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 
 from core_pdf.impl.spec.exceptions import PdfParseError
 
@@ -43,6 +44,29 @@ def parse_integer_token(token: bytes | memoryview) -> int:
         return int(raw)
     except ValueError as error:
         raise PdfParseError("PDF integer exceeds implementation limits") from error
+
+
+# The largest real a PDF file is to hold (ISO 32000-1 Annex C, table C.1): the largest
+# single-precision value. A tolerant reader reads a larger one as this, as MuPDF does.
+MAX_REAL = 3.4028234663852886e38
+
+
+def clamped_real(value: float) -> float:
+    """value, or the real of its sign nearest it that a PDF file may hold. Raises
+    ValueError for what is not a number."""
+    if -MAX_REAL <= value <= MAX_REAL:
+        return value
+    if value != value:
+        raise ValueError("not a number")
+    return MAX_REAL if value > 0 else -MAX_REAL
+
+
+def all_reals(values: Iterable[float]) -> bool:
+    """Whether each of values is a real a PDF file may hold. The current matrix is kept to
+    such elements, so that a number of the file times the matrix, and that product times
+    a font's or a form's matrix, is still a number: matrices concatenated often enough
+    would otherwise reach elements no coordinate can be multiplied by."""
+    return all(-MAX_REAL <= value <= MAX_REAL for value in values)
 
 
 def parse_real_token(token: bytes | memoryview) -> float:

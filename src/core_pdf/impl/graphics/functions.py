@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from core_pdf.impl.base.diagnostics import LIMIT, report
 from core_pdf.impl.base.values import lenient_float, lenient_int
 from core_pdf.impl.spec.exceptions import PdfParseError, PdfUnsupportedError
 from core_pdf.impl.spec.s_07_filters.errors import FilterError
@@ -31,8 +32,9 @@ def compile_unordered_stitching(
     domain: tuple[float, float],
     bounds: tuple[float, ...],
     encode: tuple[float, ...],
+    counted: pdf_function.FunctionParts,
 ) -> PdfFunctionEvaluator:
-    parts = tuple(compile_pdf_function(entry) for entry in functions)
+    parts = tuple(compile_pdf_function(entry, counted) for entry in functions)
     domain_min, domain_max = domain
 
     def evaluate(*inputs: float) -> tuple[float, ...]:
@@ -52,7 +54,18 @@ def compile_unordered_stitching(
     return evaluate
 
 
-def compile_pdf_function(function: Any) -> PdfFunctionEvaluator:
+def compile_pdf_function(
+    function: Any, counted: pdf_function.FunctionParts | None = None
+) -> PdfFunctionEvaluator:
+    """The function's evaluator. counted holds the functions compiled so far for the one
+    this is a part of, and stops them at MAX_FUNCTION_PARTS."""
+    if counted is None:
+        counted = pdf_function.FunctionParts()
+    try:
+        counted.add()
+    except ValueError:
+        report(LIMIT, "function", "a function has too many parts and was not used")
+        raise
     if callable(function):
 
         def evaluate_callable(*inputs: float) -> tuple[float, ...]:
@@ -69,7 +82,7 @@ def compile_pdf_function(function: Any) -> PdfFunctionEvaluator:
             isinstance(part, (dict, PdfStream)) or callable(part) for part in function
         ):
             return pdf_function.compile_function_array(
-                tuple(compile_pdf_function(part) for part in function)
+                tuple(compile_pdf_function(part, counted) for part in function)
             )
         try:
             constants = tuple(float(value) for value in function)
@@ -164,7 +177,7 @@ def compile_pdf_function(function: Any) -> PdfFunctionEvaluator:
                 )
             ):
                 return compile_unordered_stitching(
-                    functions, (domain[0], domain[1]), bounds, encode
+                    functions, (domain[0], domain[1]), bounds, encode, counted
                 )
     prepared = (
         function.replace(dictionary=dictionary, spec=function.spec)
@@ -185,4 +198,6 @@ def compile_pdf_function(function: Any) -> PdfFunctionEvaluator:
             label = "sampled" if kind == 0 else "calculator"
             raise ValueError(f"invalid {label} PDF function") from error
         prepared = prepared.replace(raw_data=decoded, spec=None, decoder=None)
-    return pdf_function.compile_pdf_function(prepared, compile_nested=compile_pdf_function)
+    return pdf_function.compile_pdf_function(
+        prepared, compile_nested=lambda part: compile_pdf_function(part, counted)
+    )

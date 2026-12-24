@@ -67,11 +67,11 @@ def recover_font_widths(font: dict[Any, Any], subtype: str | None) -> FontMetric
             if desc_missing_width is not None:
                 default_width = parse_float(desc_missing_width, default_width)
                 default_width_explicit = True
+        # A Widths that is not an array gives no widths, as an absent one does: the font
+        # keeps its default width, or its standard metrics, rather than failing the text.
         font_widths = font.get("Widths")
         if isinstance(font_widths, (list, tuple)):
             widths = recover_simple_widths(font, font_widths, default_width)
-        elif font_widths is not None:
-            raise ValueError("invalid font widths array")
     return FontMetrics(
         widths=widths,
         default_width=default_width,
@@ -181,10 +181,9 @@ def require_cid_int(value: Any, message: str) -> int:
 
 
 def parse_cid_widths(value: Any) -> Mapping[int, float]:
-    if value is None:
-        return {}
     if not isinstance(value, (list, tuple)):
-        raise ValueError("invalid CID widths array")
+        # No W, or one that is not an array: every CID has the default width.
+        return {}
     if len(value) == 2 and type(value[0]) is int:
         contiguous_widths = value[1]
         if isinstance(contiguous_widths, (list, tuple)):

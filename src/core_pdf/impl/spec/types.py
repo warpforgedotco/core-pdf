@@ -79,6 +79,11 @@ class PdfName:
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError(f"cannot assign to field {name!r}")
 
+    def __reduce__(self) -> tuple[type[PdfName], tuple[bytes]]:
+        # The fields cannot be assigned, so a copy, a deep copy or a pickle is made from
+        # the bytes: without this, copying any value that holds a name fails.
+        return type(self), (self.value_bytes,)
+
 
 INTERNED_NAME_LIMIT = 1 << 16
 INTERNED_NAMES: dict[bytes, PdfName] = {}

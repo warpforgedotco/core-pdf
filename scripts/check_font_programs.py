@@ -9,6 +9,8 @@ the upstream corpora, and on OpenType CFF and CFF2 fonts built from the corpora'
 
 - TrueType: the glyph names, the Unicode and code cmaps, the metrics and loca table, each
   composite's components, and the drawing of sampled glyphs, pen operation for operation;
+  a metrics table shorter than its header says, common in subset fonts, which fontTools
+  refuses and core reads as FreeType does, against that reading (short_metrics);
   and fonts built with a table running past the end of the data, which both must fail to
   load, not pad or cut;
 - OpenType: the glyph names, and each sampled glyph's decomposed drawing and bounds;
@@ -232,6 +234,38 @@ def reference_drawing(font: TTFont, name: str, glyph_set: Any) -> list[Any]:
     return [(operator, tuple(points)) for operator, points in pen.value]
 
 
+def short_metrics(font: TTFont, tag: str) -> dict[str, tuple[int, int]] | None:
+    """The metrics of a table shorter than its header says, as FreeType reads one
+    (tt_face_get_metrics): the advance and bearing pairs that are whole, nothing for a
+    glyph whose pair is cut, the last pair's advance for the glyphs after the pairs, if
+    that pair is there, and a bearing of 0 where the table ends before a glyph's. None for
+    a table of its full length, or one whose header cannot be read."""
+    try:
+        data = font.reader[tag]
+        header = font["hhea" if tag == "hmtx" else "vhea"]
+        count = int(header.numberOfHMetrics if tag == "hmtx" else header.numberOfVMetrics)
+    except Exception:  # noqa: BLE001
+        return None
+    order = font.getGlyphOrder()
+    count = min(count, len(order))
+    if len(data) >= 4 * count + 2 * (len(order) - count):
+        return None
+    metrics = {}
+    last_advance = 0
+    for index, name in enumerate(order):
+        if index < count:
+            whole = 4 * index + 4 <= len(data)
+            pair = struct.unpack_from(">Hh", data, 4 * index) if whole else (0, 0)
+            metrics[name] = (pair[0], pair[1])
+            if index == count - 1:
+                last_advance = pair[0]
+            continue
+        offset = 4 * count + 2 * (index - count)
+        bearing = struct.unpack_from(">h", data, offset)[0] if offset + 2 <= len(data) else 0
+        metrics[name] = (last_advance, bearing)
+    return metrics
+
+
 def check_truetype(data: bytes) -> list[str]:
     reference = outcome(lambda: reference_truetype(data))
     core = outcome(lambda: TrueTypeFontProgram(data))
@@ -254,10 +288,14 @@ def check_truetype(data: bytes) -> list[str]:
         outcome(lambda: core_truetype.code_gid_cmap(sfnt)),
     ):
         problems.append("code cmap")
+    short = False
     for tag in ("hmtx", "vmtx"):
         if tag in font or tag in sfnt:
             ours = outcome(lambda tag=tag: dict(sfnt.table(tag).metrics))
             theirs = outcome(lambda tag=tag: {k: tuple(v) for k, v in font[tag].metrics.items()})
+            if failed(theirs) and (cut := short_metrics(font, tag)) is not None:
+                theirs = ("ok", cut)
+                short = short or tag == "hmtx"
             if not same(theirs, ours):
                 problems.append(tag)
     if not same(
@@ -267,7 +305,8 @@ def check_truetype(data: bytes) -> list[str]:
         problems.append("loca")
     glyph_set = outcome(font.getGlyphSet)
     outlines = outcome(lambda: GlyphOutlines(sfnt))
-    if failed(glyph_set) != failed(outlines):
+    # fontTools makes no glyph set without the horizontal metrics it refused.
+    if failed(glyph_set) != failed(outlines) and not (short and failed(glyph_set)):
         problems.append(f"glyph set: {glyph_set} vs {outlines}")
     count = len(sfnt.glyph_order)
     for gid in sampled(count):

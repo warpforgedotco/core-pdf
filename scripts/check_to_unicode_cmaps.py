@@ -141,6 +141,8 @@ def exact(parsed: ParsedToUnicodeCMap) -> object:
         parsed.code_space_ranges,
         type(parsed.usecmap_name),
         parsed.usecmap_name,
+        parsed.unread_ranges,
+        parsed.limited_ranges,
     )
 
 

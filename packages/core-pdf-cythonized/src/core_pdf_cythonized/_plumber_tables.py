@@ -973,7 +973,7 @@ def optional_numbers(edge: dict, key: str, keys: tuple) -> cython.bint:
 @cython.cfunc
 def snapped(items: list, attr: str, tolerance: cython.double, vertical: cython.bint) -> object:
     """The facade's snap_objects(items, attr, tolerance): cluster_by's clusters of the
-    items' attr, a value joining the distinct value before it unless value - previous >
+    items' attr, a value joining the distinct value before it when value <= previous +
     tolerance, the items of each in their order; each item moved, by move_object, by the
     mean of its cluster's values (Python's sum of them, over their number) less its own,
     along x (x0 and x1) for x0, or along y (top, bottom, doctop, and y0 and y1 the other way)
@@ -1010,7 +1010,7 @@ def snapped(items: list, attr: str, tolerance: cython.double, vertical: cython.b
         for position in range(count):
             value = keyed[position].a
             if value != last:
-                if value - last > tolerance:
+                if not value <= last + tolerance:
                     group += 1
                 last = value
             group_of[keyed[position].index] = group

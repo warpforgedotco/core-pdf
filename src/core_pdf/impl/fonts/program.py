@@ -5,10 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from core_pdf.impl.base.diagnostics import report_error, reported
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.fonts.program_base import NULL_PROGRAM, GlyphProgram
 from core_pdf.impl.fonts.program_cff import CFFFont
 from core_pdf.impl.fonts.widths import recover_descendant
+from core_pdf.impl.spec.exceptions import PdfParseError, reading_input
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_09_fonts.dictionaries import (
     FontProgramInputs,
@@ -34,12 +36,7 @@ def tt_font(inputs: FontProgramInputs) -> TrueTypeFontProgram | None:
         cid_to_gid_obj = inputs.descendant.get("CIDToGIDMap")
         if isinstance(cid_to_gid_obj, PdfStream):
             cid_to_gid = cid_to_gid_obj.data
-    try:
-        return cached_truetype_program(
-            font_file.data, cid_to_gid, use_cmap=inputs.descendant is None
-        )
-    except ValueError:
-        return None
+    return cached_truetype_program(font_file.data, cid_to_gid, use_cmap=inputs.descendant is None)
 
 
 def cff_font(inputs: FontProgramInputs) -> CFFFont | None:
@@ -60,18 +57,12 @@ def cff_font(inputs: FontProgramInputs) -> CFFFont | None:
         if cff_table is None:
             return None
         font_data = cff_table
-    try:
-        return CFFFont(font_data, source_size=len(source))
-    except ValueError:
-        return None
+    return CFFFont(font_data, source_size=len(source))
 
 
 def extract_cff_table(data: bytes) -> bytes | None:
-    try:
-        font = SfntFont(data)
-        return font.table_data("CFF ") if "CFF " in font.entries else None
-    except Exception:
-        return None
+    font = SfntFont(data)
+    return font.table_data("CFF ") if "CFF " in font.entries else None
 
 
 def type1_font(inputs: FontProgramInputs) -> Type1FontProgram | None:
@@ -81,11 +72,8 @@ def type1_font(inputs: FontProgramInputs) -> Type1FontProgram | None:
     if font_file is None:
         return None
     length1_value = font_file.dictionary.get("Length1")
-    try:
-        length1 = int(length1_value) if isinstance(length1_value, (int, float)) else None
-        return Type1FontProgram(font_file.data, length1=length1)
-    except TypeError, ValueError, OverflowError:
-        return None
+    length1 = int(length1_value) if isinstance(length1_value, (int, float)) else None
+    return Type1FontProgram(font_file.data, length1=length1)
 
 
 def opentype_font(inputs: FontProgramInputs) -> OpenTypeFontProgram | None:
@@ -94,10 +82,7 @@ def opentype_font(inputs: FontProgramInputs) -> OpenTypeFontProgram | None:
         return None
     if recover_pdf_name(font_file.dictionary.get("Subtype")) != "OpenType":
         return None
-    try:
-        return OpenTypeFontProgram(font_file.data)
-    except ValueError:
-        return None
+    return OpenTypeFontProgram(font_file.data)
 
 
 def recover_descriptor(value: object) -> dict[str, Any] | None:
@@ -126,7 +111,17 @@ def font_program_for_pdf_font(font: dict[str, Any]) -> GlyphProgram | None:
         read_font_file=recover_font_file,
     )
     for loader in FONT_PROGRAM_LOADERS:
-        program = loader(inputs)
+        # The conversion point for an embedded font program: a loader reads untrusted
+        # tables, and whatever a malformed one raises (a short table's struct.error, an
+        # offset's IndexError, an infinite operand's OverflowError) means the same thing,
+        # that this loader has no program to give.
+        before = reported()
+        try:
+            with reading_input("font program"):
+                program = loader(inputs)
+        except PdfParseError as error:
+            report_error("font-program", error, before)
+            continue
         if program is not None:
             return program
     return None

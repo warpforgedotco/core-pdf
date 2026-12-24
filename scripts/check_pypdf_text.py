@@ -6,6 +6,10 @@ Each file that real pypdf opens (an encrypted one is opened with the empty passw
 through both libraries, and the first MAX_PAGES pages of it are compared in both of pypdf's
 extraction modes: page.extract_text() and page.extract_text(extraction_mode="layout"). The
 text must be equal, and a page that raises must raise the same exception class in both. The
+first OPTION_PAGES pages are also compared with a space_width of 50, which moves the spaces
+of every font that has no width for its space, and by what the page's visitors are given:
+each operator with its operands, their types and values, and each piece of text with its
+two matrices, its font's keys and name, and its font size. The
 files are the upstream test PDFs, plus the PDFs among pypdf's downloaded test files that
 tests/compat/pypdf_test_files.tsv lists, from pdf_cache (scripts/fetch_pypdf_test_files.py
 downloads them). Files left in pdf_cache by older pypdf tests are not read, and the count of
@@ -28,6 +32,7 @@ import os
 import sys
 import time
 import warnings
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -49,7 +54,45 @@ MAX_PAGES = 30
 # The files pypdf's tests download, by name and URL; see scripts/fetch_pypdf_test_files.py.
 DOWNLOADS = Path("tests/compat/pypdf_test_files.tsv")
 DOWNLOAD_CACHE = Path("tests/upstream/pypdf/tests/pdf_cache")
-MODES: dict[str, dict[str, Any]] = {"plain": {}, "layout": {"extraction_mode": "layout"}}
+# Pages compared per file in the modes that read a page again with other options.
+OPTION_PAGES = 3
+
+
+def operand(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): operand(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [operand(item) for item in value]
+    return type(value).__name__, bytes(value) if isinstance(value, bytes) else str(value)
+
+
+def visited(page: Any) -> Any:
+    """What the page's visitors are given, in order."""
+    seen: list[Any] = []
+    page.extract_text(
+        visitor_operand_before=lambda operator, operands, cm, tm: seen.append(
+            (operator, operand(operands))
+        ),
+        visitor_text=lambda text, cm, tm, font, size: seen.append(
+            (
+                text,
+                [round(value, 3) for value in cm],
+                [round(value, 3) for value in tm],
+                None if font is None else (sorted(font), str(font.get("/BaseFont"))),
+                size,
+            )
+        ),
+    )
+    return seen
+
+
+# mode -> how a page is read, and how many of a file's pages are.
+MODES: dict[str, tuple[Callable[[Any], Any], int]] = {
+    "plain": (lambda page: page.extract_text(), MAX_PAGES),
+    "layout": (lambda page: page.extract_text(extraction_mode="layout"), MAX_PAGES),
+    "space width": (lambda page: page.extract_text(space_width=50.0), OPTION_PAGES),
+    "visitors": (visited, OPTION_PAGES),
+}
 # (mode, file name) -> why the facade's text differs from pypdf's there.
 DEPARTURES: dict[tuple[str, str], str] = {}
 
@@ -61,9 +104,9 @@ def open_reader(library: Any, data: bytes) -> Any:
     return reader
 
 
-def extract(reader: Any, index: int, options: dict[str, Any]) -> Any:
+def extract(reader: Any, index: int, read: Callable[[Any], Any]) -> Any:
     try:
-        return reader.pages[index].extract_text(**options)
+        return read(reader.pages[index])
     except Exception as error:  # noqa: BLE001
         return ("error", type(error).__name__)
 
@@ -100,11 +143,11 @@ def compare(
         counts["PAGE COUNT DIFFERS"] += 1
         problems.append(f"{path}: pypdf {len(expected_reader.pages)} pages, facade {actual_pages}")
         return
-    for mode, options in MODES.items():
+    for mode, (read, most) in MODES.items():
         differing = []
-        for index in range(pages):
-            expected = extract(expected_reader, index, options)
-            actual = extract(actual_reader, index, options)
+        for index in range(min(pages, most)):
+            expected = extract(expected_reader, index, read)
+            actual = extract(actual_reader, index, read)
             if expected == actual:
                 counts[f"{mode}: pages identical"] += 1
                 continue

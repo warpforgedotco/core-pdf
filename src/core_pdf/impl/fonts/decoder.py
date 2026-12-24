@@ -9,6 +9,7 @@ from typing import Any
 
 from core_pdf.impl.adobe_fonts.cmap.ranges import code_in_ranges
 from core_pdf.impl.base.caches import BoundedDict
+from core_pdf.impl.base.diagnostics import report_error, reported
 from core_pdf.impl.base.glyphs import UnicodeSource
 from core_pdf.impl.base.runs import FONT_STYLE_BOLD, FONT_STYLE_ITALIC
 from core_pdf.impl.base.types import Rectangle
@@ -19,6 +20,7 @@ from core_pdf.impl.fonts.glyph_geometry import GlyphGeometry, GlyphOutlineArrays
 from core_pdf.impl.fonts.helpers import LEGITIMATE_MULTI_CHAR_GLYPHS
 from core_pdf.impl.fonts.metrics import FontMetricsModel
 from core_pdf.impl.fonts.program import load_glyph_program
+from core_pdf.impl.fonts.program_base import NULL_PROGRAM, GlyphProgram
 from core_pdf.impl.fonts.unicode import (
     UnicodeChoice,
     UnicodeResolver,
@@ -27,6 +29,7 @@ from core_pdf.impl.fonts.unicode import (
     parse_to_unicode,
 )
 from core_pdf.impl.fonts.widths import effective_descriptor, recover_descendant
+from core_pdf.impl.spec.exceptions import PdfParseError, reading_input
 from core_pdf.impl.spec.s_08_graphics.matrix import Matrix
 from core_pdf.impl.spec.s_09_fonts.descriptor_flags import (
     FontDescriptorStyle,
@@ -189,11 +192,26 @@ class FontDecoder:
         self.initialize()
 
     def initialize(self) -> None:
+        program = load_glyph_program(self.font)
+        if program is NULL_PROGRAM:
+            self.build(program)
+            return
+        before = reported()
+        try:
+            with reading_input("font program"):
+                self.build(program)
+        except PdfParseError as error:
+            # The program loaded but a table read later (its encoding, its cmap, its
+            # glyph names) is malformed: the font is read from its dictionary alone, as
+            # one with no program is, rather than losing the text it shows.
+            report_error("font-program", error, before)
+            self.build(NULL_PROGRAM)
+
+    def build(self, program: GlyphProgram) -> None:
         font = self.font
         subtype = font.get("Subtype")
         if subtype is not None:
             subtype = recover_pdf_name(subtype)
-        program = load_glyph_program(font)
         to_unicode = parse_to_unicode(font)
         is_cid_font = subtype == "Type0" and recover_descendant(font) is not None
         is_type3 = subtype == "Type3"

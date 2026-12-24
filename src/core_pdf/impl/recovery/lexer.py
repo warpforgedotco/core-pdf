@@ -9,14 +9,21 @@ from collections.abc import Callable
 from copy import replace
 from typing import Any, ClassVar
 
+from core_pdf.impl.base.diagnostics import MALFORMED, report
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.types import MISSING, PdfByteBuffer, PdfName, PdfReference, PdfString
 from core_pdf.impl.graphics.stream_decoding import decode_stream_data
 from core_pdf.impl.recovery.policy import RecoveryMode
 from core_pdf.impl.spec.s_07_filters.decode_spec import StreamDecoder
 from core_pdf.impl.spec.s_07_syntax import lexer
+from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import Decipher, PdfDict
-from core_pdf.impl.spec.s_07_syntax_primitives.numbers import is_integer_token, parse_integer_token
+from core_pdf.impl.spec.s_07_syntax_primitives.numbers import (
+    MAX_REAL,
+    clamped_real,
+    is_integer_token,
+    parse_integer_token,
+)
 from core_pdf.impl.spec.s_07_syntax_primitives.scanning import (
     HEX_VALUE,
     FindableSizedBuffer,
@@ -82,6 +89,9 @@ READER_RULES: dict[LexicalRules, LexicalRules] = {
 
 SCANNED_NAMES: dict[bytes, PdfName] = {}
 SCANNED_NAME_LIMIT = 1 << 16
+# The repairs one outermost dictionary may have: more than a damaged dictionary needs, and
+# few enough that a hostile one costs that many reads of its bytes and no more.
+MAX_DICTIONARY_REPAIRS = 64
 
 
 def scanned_name(raw: bytes) -> PdfName:
@@ -247,7 +257,14 @@ class StrictPdfLexer(ScannedLexer):
 
 
 class PdfLexer(ScannedLexer):
-    __slots__ = ("mode", "copied_data", "on_irregular_dictionary")
+    __slots__ = (
+        "copied_data",
+        "dictionary_nesting",
+        "dictionary_repairs",
+        "mode",
+        "on_irregular_dictionary",
+        "on_unterminated_object",
+    )
 
     scans_indirect_objects = True
 
@@ -265,6 +282,9 @@ class PdfLexer(ScannedLexer):
         # Told when a dictionary repeats a key or needs recovery: what a reader with other
         # rules may read differently, or warn about.
         self.on_irregular_dictionary: Callable[[PdfLexer], None] | None = None
+        # Told when an object's value is kept though something other than endobj follows
+        # it: a reader with other rules refuses the object there, or reads it its own way.
+        self.on_unterminated_object: Callable[[int, int], None] | None = None
         super().__init__(
             data,
             reference_resolver=reference_resolver,
@@ -273,6 +293,10 @@ class PdfLexer(ScannedLexer):
             semantic_context=semantic_context,
         )
         self.mode = mode
+        # How deep the dictionary being read by the lexer's own code is nested, and how
+        # many of the repairs below the outermost one has had.
+        self.dictionary_nesting = 0
+        self.dictionary_repairs = 0
 
     def close(self) -> None:
         self.copied_data = None
@@ -340,9 +364,18 @@ class PdfLexer(ScannedLexer):
             raise
 
     def parse_real_token(self, token: bytes | memoryview) -> float:
-        return float(token)
+        # A real of hundreds of digits is infinite as a float, and an infinite number
+        # in a box or a matrix is NaN one multiplication later: it is read as the
+        # largest real a file may hold.
+        value = float(token)
+        return value if -MAX_REAL <= value <= MAX_REAL else clamped_real(value)
 
-    def handle_missing_endobj(self, keyword: tuple[bytes, int] | None) -> bool:
+    def handle_missing_endobj(
+        self,
+        keyword: tuple[bytes, int] | None,
+        value: object = None,
+        identifier: tuple[int, int] | None = None,
+    ) -> bool:
         if (
             keyword is not None
             and len(keyword[0]) == 6
@@ -356,13 +389,27 @@ class PdfLexer(ScannedLexer):
         if keyword is not None and keyword[0][:6] == b"endobj" and keyword[0][6:].isdigit():
             self.pos = keyword[1] - len(keyword[0]) + 6
             return True
-        return keyword is not None and looks_like_indirect_object_header(
+        if keyword is not None and looks_like_indirect_object_header(
             self.raw_data,
             keyword[1] - len(keyword[0]),
             self.data_len,
             rules=self.lexical_rules,
             parse_identifier=self.parse_identifier,
-        )
+        ):
+            return True
+        # A dictionary, array or stream ends at its own delimiter, so whatever else stands
+        # between it and endobj (a stray delimiter, a word, a number, the end of the file)
+        # is not part of it, and the value read stands: refusing it would lose a page to
+        # one extra token. A number or name followed by more is not known to be an object
+        # at all (bytes of a stream can read as "12 0 obj 100 600 Td"), and is refused.
+        mode = self.mode
+        if not (mode.objects and mode.unterminated):
+            return False
+        if not isinstance(value, (dict, list, PdfStream)):
+            return False
+        if self.on_unterminated_object is not None and identifier is not None:
+            self.on_unterminated_object(*identifier)
+        return True
 
     def handle_empty_indirect_object(self) -> object:
         self.advance(6)
@@ -383,6 +430,10 @@ class PdfLexer(ScannedLexer):
     def note_irregular_dictionary(self) -> None:
         if self.on_irregular_dictionary is not None:
             self.on_irregular_dictionary(self)
+        else:
+            # A resolver's lexer tells its resolver, which keeps the objects' numbers. One
+            # reading a content stream has no object to name.
+            report(MALFORMED, "object", "a dictionary repeats a key or was repaired")
 
     def dictionary_end_length(self, pos: int) -> int:
         length = super().dictionary_end_length(pos)
@@ -400,8 +451,30 @@ class PdfLexer(ScannedLexer):
         self.note_irregular_dictionary()
         return True
 
+    def parse_dictionary(self) -> PdfDict:
+        parsed = self.object_scanner().parse_dictionary(*self.scanner_args())
+        if parsed is not None:
+            dictionary, self.pos = parsed
+            return dictionary
+        # The scanner left it to the lexer's own code, which repairs what it can.
+        if self.dictionary_nesting == 0:
+            self.dictionary_repairs = 0
+        self.dictionary_nesting += 1
+        try:
+            return lexer.PdfLexer.parse_dictionary(self)
+        finally:
+            self.dictionary_nesting -= 1
+
+    def repair_dictionary(self) -> bool:
+        """Whether the dictionary being read may be repaired once more. A repair reads
+        again from inside the value that failed, so in a dictionary nested n deep with no
+        end each level would repair the levels below it twice over, 2^n reads in all: the
+        outermost dictionary has a number of repairs, however they nest."""
+        self.dictionary_repairs += 1
+        return self.dictionary_repairs <= MAX_DICTIONARY_REPAIRS
+
     def handle_dictionary_key_error(self) -> bool:
-        if not self.mode.dictionaries:
+        if not self.mode.dictionaries or not self.repair_dictionary():
             return False
         self.note_irregular_dictionary()
         data = self.raw_data
@@ -422,7 +495,7 @@ class PdfLexer(ScannedLexer):
 
     def handle_dictionary_entry_error(self, value_start: int) -> bool:
         self.pos = value_start
-        if not self.mode.dictionaries:
+        if not self.mode.dictionaries or not self.repair_dictionary():
             return False
         self.note_irregular_dictionary()
         data = self.raw_data

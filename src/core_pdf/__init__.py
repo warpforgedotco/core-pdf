@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from core_pdf.impl import install_lazy_module_exports
 
 if TYPE_CHECKING:
+    from core_pdf.impl.base.diagnostics import Diagnostic
     from core_pdf.impl.base.exceptions import (
         PdfContractError,
         PdfDecryptionError,
@@ -44,10 +45,12 @@ if TYPE_CHECKING:
         TableView,
         TextView,
     )
+    from core_pdf.impl.spec.limits import Limits
 EXPORTS = {
     "CaptureOptions": ("core_pdf.impl.capture.program", "CaptureOptions"),
     "DocumentAdapter": ("core_pdf.impl.document.pdf_document", "DocumentAdapter"),
     "Document": ("core_pdf.impl.output.model", "Document"),
+    "Limits": ("core_pdf.impl.spec.limits", "Limits"),
     "PageSelection": ("core_pdf.impl.base.pages", "PageSelection"),
     "EditableDocument": ("core_pdf.impl.document.editing", "EditableDocument"),
     "NewEncryption": ("core_pdf.impl.document.editing", "NewEncryption"),
@@ -57,6 +60,7 @@ EXPORTS = {
     "PdfRasterFontProvider": ("core_pdf.impl.fonts.fallback", "PdfRasterFontProvider"),
     "PdfRasterFontRequest": ("core_pdf.impl.fonts.fallback", "PdfRasterFontRequest"),
     "PdfError": ("core_pdf.impl.base.exceptions", "PdfError"),
+    "Diagnostic": ("core_pdf.impl.base.diagnostics", "Diagnostic"),
     "PdfContractError": ("core_pdf.impl.base.exceptions", "PdfContractError"),
     "AssociatedFile": ("core_pdf.impl.output.model", "AssociatedFile"),
     "AssociatedFileOwner": ("core_pdf.impl.output.model", "AssociatedFileOwner"),
@@ -92,12 +96,14 @@ __all__ = (
     "CaptureOptions",
     "DocumentAdapter",
     "Document",
+    "Limits",
     "PageSelection",
     "EditableDocument",
     "NewEncryption",
     "SavedPdf",
     "PdfDocument",
     "PdfError",
+    "Diagnostic",
     "PdfContractError",
     "AssociatedFile",
     "AssociatedFileOwner",

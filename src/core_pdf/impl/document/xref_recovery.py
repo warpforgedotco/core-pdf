@@ -9,7 +9,6 @@ PdfDocument lists them as its methods.
 
 from __future__ import annotations
 
-import struct
 from collections.abc import Callable, Iterator, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -34,6 +33,8 @@ from core_pdf.impl.document.standards import find_pdf_header
 from core_pdf.impl.recovery.lexer import PdfLexer, reader_rules_for
 from core_pdf.impl.recovery.resolver import ObjectResolver
 from core_pdf.impl.recovery.xref import StrictXRefScanner, XRefScanner, iter_indirect_object_headers
+from core_pdf.impl.spec.exceptions import reading_input
+from core_pdf.impl.spec.s_07_filters.errors import FilterError
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict, PdfObject, ResolvedObjectCache
 from core_pdf.impl.spec.s_07_syntax.xref import (
@@ -47,6 +48,12 @@ lazy from core_pdf_cythonized._markers import markers_present, security_marker_p
 
 if TYPE_CHECKING:
     from core_pdf.impl.document.pdf_document import PdfDocument
+
+# What reading the cross-reference sections raises when they cannot be used, and the
+# objects are found by scanning the file instead: a malformed section (reading_input makes
+# a PdfParseError of whatever its parser raised), one core does not support, a section
+# stream in a filter core cannot decode, and a source that cannot be read.
+UNREADABLE_XREF = (PdfParseError, PdfUnsupportedError, FilterError, OSError)
 
 
 def strict_xref_validation_error(self: PdfDocument[Any]) -> str | None:
@@ -63,9 +70,10 @@ def read_strict_xref_error(self: PdfDocument[Any]) -> str | None:
         read_section = partial(
             StrictXRefScanner.recover_section_at, self.raw_data, semantic_context=self.xref_context
         )
-        for _revision in iter_xref_revisions(start, read_section):
-            pass
-    except (PdfParseError, PdfUnsupportedError, ValueError, struct.error, OSError) as error:
+        with reading_input():
+            for _revision in iter_xref_revisions(start, read_section):
+                pass
+    except UNREADABLE_XREF as error:
         return str(error)
     return None
 
@@ -125,21 +133,25 @@ def scan_xref_sections(self: PdfDocument[Any]) -> None:
             read_section = partial(
                 XRefScanner.recover_section_at, data, semantic_context=self.xref_context
             )
-            revisions = self.read_xref_revisions(start, read_section, brute_force)
-            self.xref = merge_xref_sections(revision.entries for revision in revisions)
-            self.trailer_dict = self.merge_revision_trailers(revisions)
-            self.repair_stale_xref_offsets(brute_force)
-            self.trailer_dict = self.merge_recovered_trailer_metadata(self.trailer_dict)
-            root_ref = self.trailer_dict.get("Root")
-            if root_ref is None or not self.is_valid_catalog_root(root_ref):
-                self.xref.update(brute_force())
-                self.xref_was_recovered = True
-                catalog_ref = self.infer_catalog_root()
-                if catalog_ref is not None:
-                    self.trailer_dict = dict(self.trailer_dict)
-                    self.trailer_dict["Root"] = catalog_ref
+            with reading_input():
+                revisions = self.read_xref_revisions(start, read_section, brute_force)
+                self.xref = merge_xref_sections(revision.entries for revision in revisions)
+                self.trailer_dict = self.merge_revision_trailers(revisions)
+                self.repair_stale_xref_offsets(brute_force)
                 self.trailer_dict = self.merge_recovered_trailer_metadata(self.trailer_dict)
-        except (PdfParseError, PdfUnsupportedError, ValueError, struct.error, OSError) as error:
+                root_ref = self.trailer_dict.get("Root")
+                if root_ref is None or not self.is_valid_catalog_root(root_ref):
+                    self.xref.update(brute_force())
+                    self.xref_was_recovered = True
+                    self.recovery.malformed(
+                        "the trailer names no catalog: the objects were found by scanning", "xref"
+                    )
+                    catalog_ref = self.infer_catalog_root()
+                    if catalog_ref is not None:
+                        self.trailer_dict = dict(self.trailer_dict)
+                        self.trailer_dict["Root"] = catalog_ref
+                    self.trailer_dict = self.merge_recovered_trailer_metadata(self.trailer_dict)
+        except UNREADABLE_XREF as error:
             recovery_reason = str(error)
         else:
             return
@@ -148,6 +160,11 @@ def scan_xref_sections(self: PdfDocument[Any]) -> None:
     self.xref_was_recovered = True
     if recovery_reason is not None:
         self.xref_recovery_reason = recovery_reason
+    self.recovery.malformed(
+        "the cross-reference table was rebuilt by scanning the file"
+        + ("" if recovery_reason is None else f": {recovery_reason}"),
+        "xref",
+    )
     if not self.xref:
         self.trailer_dict = {}
         return
@@ -165,8 +182,9 @@ def read_xref_revisions(
     revisions: list[XRefRevision] = []
     try:
         # extend keeps the revisions read before one that fails.
-        revisions.extend(iter_xref_revisions(start, read_section))
-    except (PdfParseError, PdfUnsupportedError, ValueError, struct.error, OSError) as error:
+        with reading_input():
+            revisions.extend(iter_xref_revisions(start, read_section))
+    except UNREADABLE_XREF as error:
         # Recovery that stops at the first trailer keeps the sections read before a
         # broken /Prev, which name the catalog, and finds the other objects by scanning.
         if self.recovery_scan_all_revisions or not any(
@@ -175,6 +193,9 @@ def read_xref_revisions(
             raise
         self.xref_was_recovered = True
         self.xref_recovery_reason = str(error)
+        self.recovery.malformed(
+            f"a cross-reference section was replaced by scanning the file: {error}", "xref"
+        )
         revisions.append(XRefRevision(0, brute_force(), {}))
     return revisions
 
@@ -220,6 +241,9 @@ def repair_stale_xref_offsets(
 
     if repaired:
         self.xref_was_recovered = True
+        self.recovery.malformed(
+            "cross-reference offsets that point at no object were corrected", "xref"
+        )
 
 
 def pdf_header_offset(self: PdfDocument[Any]) -> int:

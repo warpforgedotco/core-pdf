@@ -339,15 +339,16 @@ class LTPage(LTComponent):
         return iter(self._objs)
 
 
-def _make_line(items: list[LTChar], params: LAParams) -> LTTextLine:
+def _make_line(items: list[LTChar], params: LAParams, vertical: bool) -> LTTextLine:
+    """The line of the chars. vertical: whether _group_objects gathered them as a vertical
+    line, which is pdfminer's LTTextLineVertical; a line of one char is horizontal there."""
     # The kernel runs the loop below on the same doubles; it declines (None) chars or a
     # margin that are not floats.
-    made = pdfminer_line_items(items, params.word_margin, params.detect_vertical, LTAnno)
+    made = pdfminer_line_items(items, params.word_margin, vertical, LTAnno)
     if made is not None:
         line_vertical, line_items, line_box = made
         line_class = LTTextLineVertical if line_vertical else LTTextLineHorizontal
         return line_class(line_box, line_items)
-    vertical = params.detect_vertical and len(items) > 1 and items[0].is_hoverlap(items[-1])
     line_type = LTTextLineVertical if vertical else LTTextLineHorizontal
     output: list[LTText | LTChar] = []
     previous: LTChar | None = None
@@ -376,8 +377,8 @@ def _group_objects(chars: list[LTChar], params: LAParams) -> list[LTTextLine]:
     if breaks is not None:
         start = 0
         lines_found: list[LTTextLine] = []
-        for end in breaks:
-            lines_found.append(_make_line(chars[start:end], params))
+        for end, vertical_line in zip(*breaks, strict=True):
+            lines_found.append(_make_line(chars[start:end], params, vertical_line))
             start = end
         return lines_found
     lines: list[LTTextLine] = []
@@ -416,7 +417,7 @@ def _group_objects(chars: list[LTChar], params: LAParams) -> list[LTTextLine]:
         if len(current) > 1 and continues:
             current.append(item)
         elif len(current) > 1:
-            lines.append(_make_line(current, params))
+            lines.append(_make_line(current, params, current_vertical))
             current = [item]
         elif vertical and not horizontal:
             current.append(item)
@@ -425,12 +426,12 @@ def _group_objects(chars: list[LTChar], params: LAParams) -> list[LTTextLine]:
             current.append(item)
             current_vertical = False
         else:
-            lines.append(_make_line(current, params))
+            lines.append(_make_line(current, params, False))
             current = [item]
             current_vertical = False
         previous = item
     if current:
-        lines.append(_make_line(current, params))
+        lines.append(_make_line(current, params, current_vertical and len(current) > 1))
     return lines
 
 

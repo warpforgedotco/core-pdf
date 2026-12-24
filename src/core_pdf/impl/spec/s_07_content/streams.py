@@ -8,6 +8,7 @@ from dataclasses import KW_ONLY, dataclass, field
 from typing import TYPE_CHECKING, ClassVar
 
 from core_pdf.impl.spec.exceptions import PdfParseError
+from core_pdf.impl.spec.limits import current_limits
 from core_pdf.impl.spec.s_07_content.model import GraphicsState
 from core_pdf.impl.spec.s_07_content.operations import iter_content_operations
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
@@ -76,14 +77,46 @@ class ContentStreamFrame:
     old_state: StreamState | None = field(default=None, init=False)
 
 
+# What the streams a page's content invokes may cost in all, in bytes run: the length of a
+# form, a glyph procedure, a pattern cell or a soft mask's group every time it is entered,
+# and STREAM_ENTRY_WORK for entering it. A depth limit does not bound this: forms ten deep
+# that each paint the next thirty times are 30^10 runs, from a file of a few kilobytes.
+# The limit is the document's (Limits.max_content_work): by default a quarter of a million
+# runs of small forms or glyph procedures, or a 1 MB form 256 times, either of which takes
+# this reader seconds to run and a gigabyte or more to hold.
+# The page's own streams are not counted, being as long as the file made them.
+STREAM_ENTRY_WORK = 1024
+
+
+class ContentWork:
+    """The content invoked so far for one page: by its own streams, by the forms and glyph
+    procedures those invoke, and by the states that run its pattern cells and soft masks,
+    which share it."""
+
+    __slots__ = ("limit", "spent")
+
+    def __init__(self) -> None:
+        # The limit of the document whose page is being read: Limits.max_content_work.
+        self.limit = current_limits().max_content_work
+        self.spent = 0
+
+    @property
+    def exhausted(self) -> bool:
+        return self.spent > self.limit
+
+
 class ContentStreamExecutor:
-    __slots__ = ("state", "active_streams", "decoded_streams")
+    __slots__ = ("state", "active_streams", "decoded_streams", "work", "invoked")
     max_depth: ClassVar[int | None] = None
 
     def __init__(self, state: ContentInterpreter) -> None:
         self.state = state
         self.active_streams: set[StreamKey] = set()
         self.decoded_streams: dict[int, tuple[PdfStream, bytes]] = {}
+        self.work = ContentWork()
+        # Whether the streams run at depth 0 are invoked ones: a pattern's cell or a mask's
+        # group, run by a state of its own.
+        self.invoked = False
 
     def stream_data(self, frame: ContentStreamFrame) -> bytes:
         stream = frame.stream
@@ -130,13 +163,21 @@ class ContentStreamExecutor:
         return frame
 
     def is_reentry(self, stream_key: StreamKey, depth: int) -> bool:
+        """Whether the stream may not be entered: it is being run already, it is nested
+        too deeply, or the page has run all the content it may."""
         limit = self.max_depth
-        return (limit is not None and depth > limit) or stream_key in self.active_streams
+        return (
+            (limit is not None and depth > limit)
+            or stream_key in self.active_streams
+            or self.work.exhausted
+        )
 
     def reject_reentry(self, frame: ContentStreamFrame) -> bool:
         limit = self.max_depth
         if limit is not None and frame.depth > limit:
             raise PdfParseError("content streams nest too deeply")
+        if self.work.exhausted:
+            raise PdfParseError("content streams run too much content")
         raise PdfParseError("recursive content stream")
 
     def enter(self, frame: ContentStreamFrame) -> bool:
@@ -144,7 +185,10 @@ class ContentStreamExecutor:
         stream_key = frame.stream_key or self.execution_key(frame.stream)
         if self.is_reentry(stream_key, frame.depth) and self.reject_reentry(frame):
             return False
-        frame.lexer = state.create_lexer(self.stream_data(frame))
+        data = self.stream_data(frame)
+        if frame.depth > 0 or self.invoked:
+            self.work.spent += STREAM_ENTRY_WORK + len(data)
+        frame.lexer = state.create_lexer(data)
         frame.old_state = state.capture_stream_state()
         state.initial_alpha_is_shape = state.graphics.alpha_is_shape
         state.initial_text_knockout = state.graphics.text_knockout
@@ -184,7 +228,11 @@ class ContentStreamExecutor:
         state = self.state
         assert frame.lexer is not None
         for name, operands in iter_content_operations(frame.lexer):
-            child = state.execute_operation(name, operands, frame.depth)
+            try:
+                child = state.execute_operation(name, operands, frame.depth)
+            except Exception as error:
+                state.operator_failed(name, error)
+                continue
             if child is not None:
                 return child
         if state.compatibility_depth:
@@ -235,4 +283,11 @@ class ContentStreamExecutor:
                 self.exit(stream_stack.pop())
 
 
-__all__ = ("StreamKey", "StreamState", "ContentStreamFrame", "ContentStreamExecutor")
+__all__ = (
+    "STREAM_ENTRY_WORK",
+    "ContentStreamExecutor",
+    "ContentStreamFrame",
+    "ContentWork",
+    "StreamKey",
+    "StreamState",
+)

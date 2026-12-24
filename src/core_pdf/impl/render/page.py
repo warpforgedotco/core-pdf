@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from math import isfinite
 from typing import TYPE_CHECKING, Any
@@ -10,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 lazy import numpy
 
 from core_pdf.impl.base.arrays import uint8_image_view
+from core_pdf.impl.base.diagnostics import Diagnostics, records
 from core_pdf.impl.base.exceptions import PdfRasterTooLargeError
 from core_pdf.impl.base.geometry import rect_tuple
 from core_pdf.impl.capture.program import PageProgram
@@ -29,6 +32,7 @@ from core_pdf.impl.render.model import (
     flat_items,
 )
 from core_pdf.impl.render.target import RasterTarget
+from core_pdf.impl.spec.limits import current_limits
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
 from core_pdf.impl.spec.s_08_graphics.color_spec import DEVICE_CMYK
 from core_pdf.impl.spec.s_11_transparency.blending_space import (
@@ -42,6 +46,12 @@ from core_pdf.impl.spec.standards import SemanticContext
 if TYPE_CHECKING:
     from core_pdf.impl.document.pdf_page import PdfPage
     from core_pdf.impl.spec.s_08_graphics.color_spec import ColorSpace
+
+
+def diagnostics_of(page: object) -> Diagnostics | None:
+    """The diagnostics of the document page is of, if it is of one that keeps them."""
+    recording = getattr(page, "recording", None)
+    return None if recording is None else getattr(recording(), "diagnostics", None)
 
 
 def raster_scale(value: float) -> float:
@@ -70,10 +80,16 @@ class RenderedPage:
     metadata: dict[str, Any] = field(default_factory=dict)
     semantic_context: SemanticContext | None = field(default=None, kw_only=True)
     user_unit: float = field(default=1.0, kw_only=True)
+    # The diagnostics of the document the page is of, which drawing it records in.
+    diagnostics: Diagnostics | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     __match_args__ = ("page_number", "width", "height", "rotate", "display_list", "metadata")
 
     __hash__ = None  # type: ignore[assignment]
+
+    def recording(self) -> AbstractContextManager[object]:
+        diagnostics = self.diagnostics
+        return nullcontext() if diagnostics is None else diagnostics.recording(self.page_number)
 
     def render_items(
         self, crop: tuple[float, float, float, float] | None, *, scale: float = 1.0
@@ -149,10 +165,16 @@ class RenderedPage:
         *,
         crop: tuple[float, float, float, float] | None = None,
     ) -> None:
-        if max_pixels is None or max_pixels <= 0:
-            return
         width, height = self.unrotated_raster_size(scale, crop=crop)
         pixels = width * height
+        # More than a buffer can index, whatever the caller allows.
+        if pixels * 4 > sys.maxsize:
+            raise PdfRasterTooLargeError(
+                "PDF page raster dimensions exceed the supported numeric range"
+            )
+        if max_pixels is None or max_pixels <= 0:
+            # What the document is read under, for a caller that names no maximum.
+            max_pixels = current_limits().max_raster_pixels
         if pixels > max_pixels:
             raise PdfRasterTooLargeError(
                 "PDF page would render to too many pixels for safe processing: "
@@ -160,6 +182,7 @@ class RenderedPage:
                 "Try splitting the PDF, reducing the page dimensions, or using a lower render DPI."
             )
 
+    @records
     def rasterize(
         self,
         *,
@@ -295,6 +318,7 @@ def simulation_program(page: Any, program: PageProgram) -> PageProgram | None:
     )
 
 
+@records
 def compose_page(
     page: PdfPage,
     options: RenderOptions | None = None,
@@ -404,6 +428,7 @@ def compose_page(
             )
     return RenderedPage(
         semantic_context=semantic_context,
+        diagnostics=diagnostics_of(page),
         page_number=getattr(page, "page_number", 0),
         width=width * user_unit,
         height=height * user_unit,

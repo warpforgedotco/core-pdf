@@ -29,8 +29,9 @@ Neither may change a byte. Four parts:
 - Failures: the RGB shading pages again, with one of the shading's colours made to raise,
   once in its sRGB conversion (which fails the whole batch it is in) and once in
   shading_space_color, which takes the colours to the space where device_palette gives
-  none: the pixels the target holds when the error is raised, and the error,
-  must be those of converting each colour alone, which paints the colours before it.
+  none: the pixels the target holds when the shading stops there, and the error it
+  stops on, must be those of converting each colour alone, which paints the colours
+  before it.
 
 uv run --all-packages python scripts/check_srgb_cmyk_memo.py
 """
@@ -307,25 +308,25 @@ def shading_colors(data: bytes) -> list[tuple[int, int, int]]:
 
 
 def render_failing(data: bytes) -> tuple[bytes, str]:
-    """The pixels the target holds when painting the shading raises, and the error."""
-    snapshot: list[bytes] = []
-    paint = RasterTarget.paint_shading
+    """The pixels the target holds when painting the shading stops at a colour that fails,
+    and the error that colour raised. paint_shading records the error and the page goes
+    on, so both are taken where the shading stops."""
+    stopped: list[tuple[bytes, str]] = []
+    paint = raster_shading.paint_shading_area
 
-    def watched(self: RasterTarget, item: Any, *args: Any, **kwargs: Any) -> None:
+    def watched(self: RasterTarget, item: Any, blend_mode: str | None) -> None:
         try:
-            paint(self, item, *args, **kwargs)
-        except ColourFailure:
-            snapshot.append(bytes(self.pixel_array))
+            paint(self, item, blend_mode)
+        except raster_shading.ShadingColorError as error:
+            stopped.append((bytes(self.pixel_array), repr(error.__cause__)))
             raise
 
-    RasterTarget.paint_shading = watched
+    raster_shading.paint_shading_area = watched  # ty: ignore[invalid-assignment]
     try:
         render(data)
-    except ColourFailure as error:
-        return (snapshot[0] if snapshot else b""), repr(error)
     finally:
-        RasterTarget.paint_shading = paint
-    return b"", "no error"
+        raster_shading.paint_shading_area = paint
+    return stopped[0] if stopped else (b"", "no error")
 
 
 def failing_render(

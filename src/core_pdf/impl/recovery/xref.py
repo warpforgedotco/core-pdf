@@ -8,12 +8,14 @@ from collections.abc import Iterator
 from itertools import batched
 from typing import ClassVar, cast
 
+from core_pdf.impl.base.diagnostics import MALFORMED, report
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.types import PdfByteBuffer
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.graphics.stream_decoding import decode_stream_data
 from core_pdf.impl.recovery.lexer import PdfLexer, matches_keyword_with_one_substitution
 from core_pdf.impl.recovery.policy import RecoveryMode
+from core_pdf.impl.spec.s_07_filters.codecs import bounded_inflate
 from core_pdf.impl.spec.s_07_syntax import xref
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
@@ -207,7 +209,12 @@ class XRefScanner(xref.XRefScanner):
         *,
         semantic_context: SemanticContext | None = None,
     ) -> None:
-        for key, entry in list(entries.items()):
+        # The object streams in the order they are in the file, each member taking the
+        # place of an object of its number written before its stream: a later save writes
+        # an object again after the one it replaces (7.5.6), whether either is in an
+        # object stream or not, and the scan has kept the last of those that are not.
+        written: dict[int, int] = {}
+        for key, entry in sorted(entries.items(), key=lambda item: item[1].offset):
             if len(entries) >= max_entries:
                 return
             if not entry.in_use or entry.object_stream is not None or entry.offset < 0:
@@ -235,11 +242,28 @@ class XRefScanner(xref.XRefScanner):
                 if embedded_num < 0 or embedded_num >= 10000000:
                     continue
                 embedded_key = key_for(embedded_num, 0)
-                if embedded_key in entries:
+                existing = entries.get(embedded_key)
+                if existing is not None and entry.offset <= (
+                    existing.offset
+                    if existing.object_stream is None
+                    else written.get(embedded_key, entry.offset)
+                ):
+                    continue
+                holder = parsed_streams.get(embedded_key)
+                if (
+                    existing is not None
+                    and existing.object_stream is None
+                    and holder is not None
+                    and holder[0] == existing.offset
+                    and recover_pdf_name(holder[1].dictionary.get("Type")) in {"ObjStm", "XRef"}
+                ):
+                    # No save puts a stream in an object stream (7.5.7), and one that held
+                    # objects still holds them: the number is not this member's.
                     continue
                 entries[embedded_key] = PdfXRefEntry(
                     0, 0, True, object_stream=obj_num, index_in_stream=embedded_index
                 )
+                written[embedded_key] = entry.offset
 
     @staticmethod
     def find_startxref(
@@ -353,9 +377,10 @@ class XRefScanner(xref.XRefScanner):
         filter_name = recover_pdf_name(dict_obj.get("Filter"))
         if filter_name == "FlateDecode":
             try:
-                decoded_data = zlib.decompress(raw_data)
+                decoded_data = bounded_inflate(raw_data)
             except zlib.error:
                 try:
+                    # The call above refused data that decodes to too much.
                     decoder = zlib.decompressobj()
                     decoded_data = decoder.decompress(raw_data) + decoder.flush()
                 except zlib.error as exc:
@@ -591,11 +616,18 @@ class XRefScanner(xref.XRefScanner):
                 if nearby == start:
                     continue
                 try:
-                    return cls.parse_section_at(
+                    section = cls.parse_section_at(
                         data, nearby, stream_only=stream_only, semantic_context=semantic_context
                     )
                 except PdfParseError:
                     continue
+                report(
+                    MALFORMED,
+                    "xref",
+                    "a cross-reference section is not at its stated offset and was found "
+                    f"near it: {original_error}",
+                )
+                return section
             raise original_error
 
     @staticmethod

@@ -569,14 +569,20 @@ def project_page(
     *,
     policy: ProjectionPolicy = PDFMINER_POLICY,
     products: CapturedProgram | None = None,
+    rotation: int = 0,
 ) -> LTPage:
+    """rotation: a turn added to the page's own, as extract_text_to_fp's rotation adds it;
+    products, where given, were captured with the same turn."""
     page_media_box = pdfminer_media_box(page)
     page_width = abs(page_media_box[2] - page_media_box[0])
     page_height = abs(page_media_box[3] - page_media_box[1])
     if policy.strict_resources:
         pdfminer_validate_page_resources(page)
+    page_rotation = (int(page.rotation) + rotation) % 360
     if products is None:
-        products = pdfminer_page_program(page, strict_cmaps=policy.strict_resources)
+        products = pdfminer_page_program(
+            page, strict_cmaps=policy.strict_resources, rotation=page_rotation
+        )
     projected_glyphs: tuple[Any, ...] = products.glyphs
     # A run kept as placed stands in the glyphs once for each of its glyphs. Its glyphs are
     # each in a cluster of their own, under a sequence number of their own, so no ligature
@@ -589,7 +595,6 @@ def project_page(
     ligatures, skipped_ligature_parts = pdfminer_ligature_overrides(observed)
     glyph_matrices: dict[int, Any] = getattr(products, "glyph_matrices", {})
     strict_resources = policy.strict_resources
-    page_rotation = int(page.rotation) % 360
     # The kernel writes the chars of plain horizontal text; project_left_glyphs, its
     # reference, writes the glyphs it leaves (None).
     chars: list[Any] = pdfminer_chars(
@@ -628,7 +633,7 @@ def project_page(
     events = getattr(products, "layout_events", ())
     painted_paths = getattr(products, "painted_paths", ())
     layout_width, layout_height = (
-        (page_height, page_width) if page_rotation % 180 else (page_width, page_height)
+        (page_height, page_width) if page_rotation in {90, 270} else (page_width, page_height)
     )
     page_items = layout_items(
         chars, events, painted_paths, page_media_box, page_rotation, page_width, page_height
@@ -637,7 +642,8 @@ def project_page(
     return LTPage(
         page_box,
         page.page_number,
-        page.rotation,
+        # pdfminer's converter makes its LTPage without the page's rotation, so it is 0.
+        0,
         page_items if params is None else analyze_layout(page_items, params, page_box),
     )
 

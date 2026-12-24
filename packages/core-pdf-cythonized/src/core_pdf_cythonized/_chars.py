@@ -1806,7 +1806,9 @@ def exact_parameter(value: object, out: cython.p_double) -> cython.bint:
 def pdfminer_line_breaks(chars: list, line_overlap, char_margin, detect_vertical):
     """Where core_pdf_compat.pdfminer's _group_objects ends each line of chars.
 
-    The index after each line's last char, in order, the last being len(chars); or None
+    Two lists of one length: the index after each line's last char, in order, the last
+    being len(chars), and whether each line was gathered as a vertical one (a line of one
+    char never is); or None
     when a char's x0, y0, x1, y1, width or height, or line_overlap or char_margin, is not a
     float (or, for the parameters, an int a double holds exactly), which leaves the chars
     to the Python loop. Each comparison is the loop's, on the same doubles: min and max
@@ -1814,8 +1816,9 @@ def pdfminer_line_breaks(chars: list, line_overlap, char_margin, detect_vertical
     """
     count: cython.Py_ssize_t = len(chars)
     breaks: list = []
+    verticals: list = []
     if count == 0:
-        return breaks
+        return breaks, verticals
     overlap = cython.declare(cython.double)
     margin = cython.declare(cython.double)
     if not (
@@ -1885,6 +1888,7 @@ def pdfminer_line_breaks(chars: list, line_overlap, char_margin, detect_vertical
                 current += 1
             elif current > 1:
                 breaks.append(index)
+                verticals.append(current_vertical)
                 current = 1
             elif vertical and not horizontal:
                 current += 1
@@ -1894,6 +1898,7 @@ def pdfminer_line_breaks(chars: list, line_overlap, char_margin, detect_vertical
                 current_vertical = False
             else:
                 breaks.append(index)
+                verticals.append(False)
                 current = 1
                 current_vertical = False
         px0 = ix0
@@ -1903,19 +1908,20 @@ def pdfminer_line_breaks(chars: list, line_overlap, char_margin, detect_vertical
         pw = iw
         ph = ih
     breaks.append(count)
-    return breaks
+    verticals.append(current_vertical and current > 1)
+    return breaks, verticals
 
 
 # The LTChar fields pdfminer_line_items reads.
 LINE_READS = cython.declare(tuple, ("x0", "y0", "x1", "y1", "width", "height", "bbox"))
 
 
-def pdfminer_line_items(chars: list, word_margin, detect_vertical, anno):
+def pdfminer_line_items(chars: list, word_margin, vertical_line, anno):
     """core_pdf_compat.pdfminer's _make_line for a line of chars, but for the line itself:
-    whether it is vertical, its items (the chars, with anno(" ") between two chars a word
-    margin apart and anno("\\n") at the end) and its box, the union of the chars' boxes as
-    bbox_union folds it: each value the float object of the char's box it comes from, as
-    bbox_union returns it.
+    whether it is vertical (vertical_line, as the grouping gathered it), its items (the
+    chars, with anno(" ") between two chars a word margin apart and anno("\\n") at the
+    end) and its box, the union of the chars' boxes as bbox_union folds it: each value the
+    float object of the char's box it comes from, as bbox_union returns it.
 
     None when a char's x0, y0, x1, y1, width, height or any value of its bbox is not a
     float, or word_margin is neither a float nor an int a double holds exactly, which
@@ -1932,23 +1938,8 @@ def pdfminer_line_items(chars: list, word_margin, detect_vertical, anno):
     spaced: cython.bint = margin_scale != 0.0 or margin_scale != margin_scale
     offsets = cython.declare(cython.Py_ssize_t[7])
     cls: type = None
-    xs0 = cython.declare(cython.double[2])
-    xs1 = cython.declare(cython.double[2])
     index: cython.Py_ssize_t
-    for index in range(2):
-        character = chars[0 if index == 0 else count - 1]
-        if type(character) is not cls:
-            cls = type(character)
-            slot_offsets(cls, LINE_READS, offsets)
-        if not (
-            exact_float(member(character, offsets[0], "x0"), cython.address(xs0[index]))
-            and exact_float(member(character, offsets[2], "x1"), cython.address(xs1[index]))
-        ):
-            return None
-    # items[0].is_hoverlap(items[-1]).
-    vertical: cython.bint = (
-        bool(detect_vertical) and count > 1 and xs0[1] <= xs1[0] and xs0[0] <= xs1[1]
-    )
+    vertical: cython.bint = bool(vertical_line)
     ix0 = cython.declare(cython.double)
     iy0 = cython.declare(cython.double)
     ix1 = cython.declare(cython.double)

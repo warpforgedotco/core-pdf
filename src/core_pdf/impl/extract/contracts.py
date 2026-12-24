@@ -481,9 +481,32 @@ class PageFrame:
     height: float
     rotation: int = 0
     page_number: int = 0
+    # The angle most of the page's text runs at, when it is not the page's rotation: the
+    # page is read the way its text faces, whichever way a viewer is told to turn it.
+    reading_rotation: int | None = None
+
+    @staticmethod
+    def text_rotation(observations: ObservationBatch, page_rotation: int) -> int | None:
+        """The reading_rotation of a page with these observations: the angle, of 0, 90, 180
+        and 270, that more than half of the text's characters run at, or None when that is
+        the page's rotation or no angle has half."""
+        page_rotation %= 360
+        angles = observations.rotation % 360
+        if not len(angles) or bool((angles == page_rotation).all()):
+            return None
+        lengths = numpy.fromiter(
+            map(len, observations.text), dtype=numpy.int64, count=len(observations.text)
+        )
+        half = int(lengths.sum()) / 2
+        for angle in (0, 90, 180, 270):
+            if angle != page_rotation and int(lengths[angles == angle].sum()) > half:
+                return angle
+        return None
 
     def display_boxes(self, boxes: numpy.ndarray[Any, Any]) -> numpy.ndarray[Any, Any]:
-        rotation = self.rotation % 360
+        """boxes as they lie when the page's text is upright: turned by the angle the text
+        runs at, which is the page's rotation where the page was made to be read turned."""
+        rotation = (self.rotation if self.reading_rotation is None else self.reading_rotation) % 360
         if rotation == 0 or not len(boxes):
             return boxes
         width = self.width

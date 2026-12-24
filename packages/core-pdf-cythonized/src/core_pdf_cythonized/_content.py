@@ -56,7 +56,7 @@ from cython.cimports.cpython.list import PyList_Append, PyList_AsTuple, PyList_G
 from cython.cimports.cpython.long import PyLong_AsDouble, PyLong_FromLongLong, PyLong_FromString
 from cython.cimports.cpython.number import PyNumber_Float
 from cython.cimports.cpython.object import PyTypeObject
-from cython.cimports.libc.math import isfinite
+from cython.cimports.libc.math import fabs, isfinite
 
 OPERAND_LIMIT = cython.declare(cython.Py_ssize_t, OPERAND_CAPACITY)
 # Whether the scanners made from now on make operands natively: strings without calling
@@ -65,6 +65,9 @@ OPERAND_LIMIT = cython.declare(cython.Py_ssize_t, OPERAND_CAPACITY)
 # compare against; nothing else sets it.
 NATIVE_OPERANDS = True
 NUMBER_LIMIT = cython.declare(cython.Py_ssize_t, 16)
+# numbers.MAX_REAL, the largest real a PDF file is to hold: no element of the current
+# matrix may pass it, so that a number of the file times the matrix is a number too.
+MATRIX_LIMIT = cython.declare(cython.double, 3.4028234663852886e38)
 # The names a scanner keeps made, by their bytes: past this many it starts again, so that the
 # names of a long stream, or of dictionaries it declined, are not all held while it lives.
 NAME_LIMIT = cython.declare(cython.Py_ssize_t, 4096)
@@ -465,7 +468,8 @@ class ContentScanner:
     @cython.cfunc
     def concatenated(self, ctm: object) -> object:
         # Matrix(*operands).multiply(ctm), for a float_matrix ctm: the same
-        # identity shortcuts, and multiply_affine's products in its order.
+        # identity shortcuts, and multiply_affine's products in its order. None
+        # when a product is past MATRIX_LIMIT, or no number.
         v: cython.p_double = self.pending_value
         r = cython.declare(cython.double[6])
         i: cython.Py_ssize_t
@@ -489,14 +493,23 @@ class ContentScanner:
             and v[5] == 0.0
         ):
             return ctm
-        return self.new_matrix(
-            v[0] * r[0] + v[1] * r[2],
-            v[0] * r[1] + v[1] * r[3],
-            v[2] * r[0] + v[3] * r[2],
-            v[2] * r[1] + v[3] * r[3],
-            v[4] * r[0] + v[5] * r[2] + r[4],
-            v[4] * r[1] + v[5] * r[3] + r[5],
-        )
+        a: cython.double = v[0] * r[0] + v[1] * r[2]
+        b: cython.double = v[0] * r[1] + v[1] * r[3]
+        c: cython.double = v[2] * r[0] + v[3] * r[2]
+        d: cython.double = v[2] * r[1] + v[3] * r[3]
+        e: cython.double = v[4] * r[0] + v[5] * r[2] + r[4]
+        f: cython.double = v[4] * r[1] + v[5] * r[3] + r[5]
+        # No comparison holds for what is not a number.
+        if not (
+            fabs(a) <= MATRIX_LIMIT
+            and fabs(b) <= MATRIX_LIMIT
+            and fabs(c) <= MATRIX_LIMIT
+            and fabs(d) <= MATRIX_LIMIT
+            and fabs(e) <= MATRIX_LIMIT
+            and fabs(f) <= MATRIX_LIMIT
+        ):
+            return None
+        return self.new_matrix(a, b, c, d, e, f)
 
     @cython.cfunc
     def new_matrix(
@@ -527,6 +540,7 @@ class ContentScanner:
         # anything when the operands are not ones it is known to accept.
         v: cython.p_double = self.pending_value
         count: cython.Py_ssize_t = self.pending
+        product: object = None
         listed: cython.Py_ssize_t = PyList_GET_SIZE(self.operands)
         state = self.native_state
         action: cython.int
@@ -546,6 +560,9 @@ class ContentScanner:
         elif op == NATIVE_LINE_CAP or op == NATIVE_LINE_JOIN:
             if listed or count != 1 or not self.pending_integer[0]:
                 return False
+            # A style there is not is the handler's to decline.
+            if not 0.0 <= self.pending_value[0] <= 2.0:
+                return False
         elif op == NATIVE_SAVE or op == NATIVE_RESTORE:
             stack = state.stack
             if type(stack) is not list:
@@ -557,6 +574,10 @@ class ContentScanner:
                 return False
             ctm = state.graphics.ctm
             if not self.float_matrix(ctm):
+                return False
+            # A product too large to hold is the handler's to decline.
+            product = self.concatenated(ctm)
+            if product is None:
                 return False
         elif op != NATIVE_NEXT_LINE and (listed or count != native_operand_count(op)):
             return False
@@ -638,7 +659,7 @@ class ContentScanner:
             state.sink.restore_graphics(state)
             state.graphics = saved
         elif op == NATIVE_CONCAT:
-            state.graphics.ctm = self.concatenated(ctm)
+            state.graphics.ctm = product
         else:
             state.sink.text_boundary(state, "matrix")
             matrix = self.new_matrix(v[0], v[1], v[2], v[3], v[4], v[5])
@@ -1174,7 +1195,16 @@ class ContentScanner:
                     layout.style = None
             elif name not in keep_layout:
                 state.text_layout = None
-            child = handler(operands, depth)
+            try:
+                child = handler(operands, depth)
+            except Exception as error:
+                # The conversion point for an operator: the interpreter declines what a
+                # malformed file raised and the next operator runs, or raises it.
+                decline = getattr(state, "operator_failed", None)
+                if decline is None:
+                    raise
+                decline(name, error)
+                continue
             if child is not None:
                 return child
 

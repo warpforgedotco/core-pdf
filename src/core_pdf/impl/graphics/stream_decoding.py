@@ -41,9 +41,11 @@ from core_pdf.impl.jbig2.codec import (
     compose_packed_bitmap_region,
 )
 from core_pdf.impl.spec.citations import cites
+from core_pdf.impl.spec.limits import current_limits
 from core_pdf.impl.spec.s_07_filters import codecs, decode_spec, jbig2, predictors
 from core_pdf.impl.spec.s_07_filters.decode_spec import StreamDecodeSpec
 from core_pdf.impl.spec.s_07_filters.errors import (
+    FilterLimitError,
     FilterParseError,
     FilterUnsupportedError,
     PredictorError,
@@ -126,10 +128,111 @@ def normalize_imagecodecs_array(
     return numpy.ascontiguousarray(array)
 
 
+JPEG_FRAME_MARKERS = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
+JPEG_BARE_MARKERS = frozenset(range(0xD0, 0xDA)) | {0x01}
+JPEG_START_OF_SCAN = 0xDA
+JP2_CODESTREAM_BOX = b"jp2c"
+JP2_HEADER_BOX = b"jp2h"
+JP2_PALETTE_BOX = b"pclr"
+JPX_CODESTREAM_START = b"\xff\x4f\xff\x51"
+
+
+def check_image_samples(samples: int, name: str) -> None:
+    """Refuse an image of more samples than the document's max_image_samples, before it is
+    decoded: its size is a number in its header, and a decoder allocates that whatever the
+    data holds."""
+    if samples > current_limits().max_image_samples:
+        raise FilterLimitError(f"{name} image is too large to decode")
+
+
+@cites(
+    "ISO 10918-1", "B.2.2", rule="a frame header gives the lines, samples per line and components"
+)
+def jpeg_frame_samples(data: bytes | memoryview) -> int | None:
+    """Lines x samples per line x components of a JPEG's first frame header, or None when
+    no frame header comes before the first scan."""
+    size = len(data)
+    position = 2
+    while position + 4 <= size:
+        if data[position] != 0xFF:
+            position += 1
+            continue
+        marker = data[position + 1]
+        if marker == 0xFF:
+            position += 1
+            continue
+        if marker in JPEG_BARE_MARKERS or marker == 0x00:
+            position += 2
+            continue
+        if marker == JPEG_START_OF_SCAN:
+            return None
+        if marker in JPEG_FRAME_MARKERS:
+            if position + 10 > size:
+                return None
+            height = (data[position + 5] << 8) | data[position + 6]
+            width = (data[position + 7] << 8) | data[position + 8]
+            return height * width * data[position + 9]
+        position += 2 + ((data[position + 2] << 8) | data[position + 3])
+    return None
+
+
+def jp2_box(data: bytes | memoryview, position: int, end: int) -> tuple[bytes, int, int] | None:
+    """The type, payload start and end of the JP2 box at position (ISO 15444-1 I.4): a
+    length and a type, with a longer length after them when the first is 1."""
+    if position + 8 > end:
+        return None
+    length = int.from_bytes(data[position : position + 4], "big")
+    header = 8
+    if length == 1:
+        if position + 16 > end:
+            return None
+        length = int.from_bytes(data[position + 8 : position + 16], "big")
+        header = 16
+    elif length == 0:
+        length = end - position
+    if length < header:
+        return None
+    return bytes(data[position + 4 : position + 8]), position + header, position + length
+
+
+@cites("ISO 15444-1", "A.5.1", rule="the SIZ marker segment gives the image area and components")
+def jpx_image_samples(data: bytes | memoryview) -> int | None:
+    """Width x height x channels of a JPEG 2000 image, whether the data is a codestream or
+    a JP2 file holding one, or None when no codestream is found. The channels are the
+    codestream's components, or the columns of the file's palette when it has more."""
+    size = len(data)
+    position = 0
+    channels = 0
+    if bytes(data[:4]) != JPX_CODESTREAM_START:
+        while True:
+            box = jp2_box(data, position, size)
+            if box is None:
+                return None
+            kind, start, end = box
+            if kind == JP2_CODESTREAM_BOX:
+                position = start
+                break
+            if kind == JP2_HEADER_BOX:
+                inner = start
+                while (child := jp2_box(data, inner, min(end, size))) is not None:
+                    child_kind, child_start, inner = child
+                    if child_kind == JP2_PALETTE_BOX and child_start + 3 <= size:
+                        channels = data[child_start + 2]
+            position = end
+        if bytes(data[position : position + 4]) != JPX_CODESTREAM_START:
+            return None
+    if position + 42 > size:
+        return None
+    x_size, y_size, x_origin, y_origin = struct.unpack_from(">IIII", data, position + 8)
+    channels = max(channels, (data[position + 40] << 8) | data[position + 41])
+    return max(x_size - x_origin, 0) * max(y_size - y_origin, 0) * channels
+
+
 @cites("ISO 10918-1", rule="DCTDecode: JPEG images, decoded with imagecodecs")
 def decode_jpeg_image(
     data: bytes | memoryview, *, out: numpy.ndarray | None = None
 ) -> numpy.ndarray:
+    check_image_samples(jpeg_frame_samples(data) or 0, "JPEG")
     try:
         decoded = imagecodecs.jpeg_decode(data, out=out)
     except Exception as exc:  # pragma: no cover
@@ -141,6 +244,7 @@ def decode_jpeg_image(
 def decode_jpx_image(
     data: bytes | memoryview, *, out: numpy.ndarray | None = None, preserve_precision: bool = False
 ) -> numpy.ndarray:
+    check_image_samples(jpx_image_samples(data) or 0, "JPX")
     try:
         decoded = imagecodecs.jpeg2k_decode(data, out=out, numthreads=jpx_thread_count())
     except Exception as exc:  # pragma: no cover
@@ -152,6 +256,10 @@ def decode_jpx_image(
 
 def jpx_thread_count() -> int:
     return thread_count("CORE_PDF_JPX_THREADS")
+
+
+# Group 4's end-of-block code: two end-of-line codes, 000000000001 each (ITU-T T.6 2.4.1).
+CCITT_END_OF_BLOCK = bytes.fromhex("001001")
 
 
 @cites("ITU-T T.4", rule="CCITTFaxDecode with K >= 0: Group 3 (1D and 2D) coding")
@@ -166,6 +274,14 @@ def decode_ccitt_fax_array(
     out: numpy.ndarray | None = None,
 ) -> numpy.ndarray[tuple[int, int], numpy.dtype[numpy.uint8]]:
     decoder_check = imagecodecs.ccittfax4_check if group4 else imagecodecs.ccittfax3_check
+    # The size is what the parameters say, whatever the data holds.
+    check_image_samples(width * max(height, 1), "CCITT")
+    if group4 and height <= 0:
+        # With no Rows the data runs to its end-of-block code or to its end (ISO 32000-2
+        # Table 11), and imagecodecs looks for the code to find the height: where the data
+        # stops without one it never returns. One put after the data ends the search
+        # there, and is not reached by data that has its own.
+        data = bytes(data) + CCITT_END_OF_BLOCK
     try:
         if group4:
             decoded = imagecodecs.ccittfax4_decode(data, height=height, width=width, out=out)
@@ -555,13 +671,36 @@ def apply_lzw(data: bytes | memoryview, parms: object) -> bytes:
     params = filter_params(parms)
     if params.early_change == 1 and imagecodecs.LZW.available:
         try:
-            return bytes(imagecodecs.lzw_decode(data))
+            return bounded_lzw(data)
+        except FilterUnsupportedError:
+            raise
         except Exception as exc:
             raise ValueError("invalid LZW stream") from exc
     try:
-        return codecs.apply_lzw(data, params)
+        return codecs.apply_lzw(data, params, max_output_length=current_limits().max_decoded_bytes)
+    except codecs.LzwOutputLimitError as exc:
+        raise FilterLimitError("LZWDecode stream decodes to too much data") from exc
     except codecs.IncompleteLzwError as exc:
         return exc.decoded
+
+
+def bounded_lzw(data: bytes | memoryview) -> bytes:
+    """imagecodecs' LZW decoding, refusing data that decodes to more than
+    the document's max_decoded_bytes rather than allocating it."""
+    limit = current_limits().max_decoded_bytes
+    if len(data) * codecs.LZW_MAX_EXPANSION <= limit:
+        return bytes(imagecodecs.lzw_decode(data))
+    # imagecodecs sizes its output by decoding all of the data first, and given a size
+    # stops there, so the size is raised until the output is shorter than it.
+    size = len(data) * 16
+    while True:
+        size = min(size, limit + 1)
+        decoded = imagecodecs.lzw_decode(data, out=size)
+        if len(decoded) < size:
+            return bytes(decoded)
+        if size > limit:
+            raise FilterLimitError("LZWDecode stream decodes to too much data")
+        size *= 16
 
 
 def apply_flate(data: bytes, parms: object) -> bytes:
@@ -587,7 +726,7 @@ def inflate(data: bytes) -> tuple[bytes, bool]:
     tried_default = candidates[0] == zlib.MAX_WBITS
     if tried_default:
         try:
-            return zlib.decompress(data, zlib.MAX_WBITS), False
+            return codecs.bounded_inflate(data), False
         except zlib.error:
             pass
         try:
@@ -598,7 +737,7 @@ def inflate(data: bytes) -> tuple[bytes, bool]:
     for wbits in candidates:
         if not (tried_default and wbits == zlib.MAX_WBITS):
             try:
-                return zlib.decompress(data, wbits), False
+                return codecs.bounded_inflate(data, wbits), False
             except zlib.error:
                 pass
         recovered = recover_flate(data, wbits)
@@ -637,7 +776,10 @@ def inflated_prefix(data: bytes) -> bytes:
 def recover_flate(data: bytes, wbits: int = zlib.MAX_WBITS) -> bytes | None:
     try:
         decoder = zlib.decompressobj(wbits)
-        decoded = decoder.decompress(data) + decoder.flush()
+        decoded = decoder.decompress(data, current_limits().max_decoded_bytes)
+        if decoder.unconsumed_tail:
+            raise FilterLimitError("FlateDecode stream decodes to too much data")
+        decoded += decoder.flush()
         minimum = MIN_TRUNCATED_RAW_FLATE_BYTES if wbits < 0 else 2
         if not decoder.eof and len(data) < minimum:
             return None
@@ -648,7 +790,7 @@ def recover_flate(data: bytes, wbits: int = zlib.MAX_WBITS) -> bytes | None:
             flg = data[1]
             if cmf & 0x0F == 8 and ((cmf << 8) | flg) % 31 == 0:
                 try:
-                    return zlib.decompress(data[2:-4], -15)
+                    return codecs.bounded_inflate(data[2:-4], -15)
                 except zlib.error:
                     return None
         return None
@@ -742,6 +884,7 @@ def decode_native_ccitt(
     decoded: Callable[[], bytes],
 ) -> numpy.ndarray[Any, Any] | None:
     ccitt_params = filter_params(params)
+    check_image_samples(ccitt_params.columns * max(ccitt_params.rows, 1), "CCITT")
     output = (
         numpy.empty((ccitt_params.rows, ccitt_params.columns), dtype=numpy.uint8)
         if ccitt_params.rows > 0 and ccitt_params.columns > 0

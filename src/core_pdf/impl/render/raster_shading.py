@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 lazy import numpy
 
 from core_pdf.impl.base.arrays import UInt8Array, uint8_image_view
+from core_pdf.impl.base.diagnostics import report_error
 from core_pdf.impl.base.geometry import clamp01, normalize_rect, rect_tuple
 from core_pdf.impl.capture.records import CapturedPath, ShadingPattern, TilingPattern
 from core_pdf.impl.graphics.color_spec import ColorSpace
@@ -91,13 +92,28 @@ def prepared_shading(
     return cached_shading(self.resources, dictionary, rendering)
 
 
+class ShadingColorError(Exception):
+    """A colour of a shading could not be found: its function failed, or gave what is no
+    colour of its space. Its cause is the error that said so."""
+
+
+def paint_shading(self: RasterTarget, item: ShadingItem, blend_mode: str | None) -> None:
+    """Paint item's shading. One with a colour that cannot be found is painted up to the
+    first pixel of that colour, in row order, and recorded: the page's other marks are
+    drawn."""
+    try:
+        paint_shading_area(self, item, blend_mode)
+    except ShadingColorError as error:
+        report_error("shading", error.__cause__ or error)
+
+
 @cites(
     "ISO 32000-2",
     "8.7.4.5.3",
     introduced="1.3",
     rule="axial and radial shadings are computed in shading space, clipped by BBox there",
 )
-def paint_shading(self: RasterTarget, item: ShadingItem, blend_mode: str | None) -> None:
+def paint_shading_area(self: RasterTarget, item: ShadingItem, blend_mode: str | None) -> None:
     shading = self.prepared_shading(item.dictionary, item.color_rendering)
     if shading is None:
         return
@@ -371,7 +387,7 @@ def blend_shading_colors(
         assert blend_error is not None
         raise blend_error
     if color_error is not None:
-        raise color_error
+        raise ShadingColorError from color_error
 
 
 def take_to_space(

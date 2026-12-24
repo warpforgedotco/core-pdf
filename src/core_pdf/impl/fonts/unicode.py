@@ -15,6 +15,7 @@ lazy import gzip
 lazy from importlib.resources import files
 lazy from importlib.resources.abc import Traversable
 
+from core_pdf.impl.base.diagnostics import LIMIT, MALFORMED, captured, replay, report, report_error
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.glyphs import UnicodeSource
 from core_pdf.impl.base.values import recover_pdf_name
@@ -30,6 +31,7 @@ from core_pdf.impl.fonts.program import recover_descriptor, recover_font_file
 from core_pdf.impl.fonts.program_base import GlyphProgram
 from core_pdf.impl.fonts.program_cff import CFFFont
 from core_pdf.impl.fonts.widths import recover_descendant
+from core_pdf.impl.spec.exceptions import reading_input
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 lazy from core_pdf.impl.fonts.cff_repair import (
     CFFUnicodeRepairIndex,
@@ -283,16 +285,27 @@ TO_UNICODE_CMAP_CACHE_LOCK = threading.Lock()
 to_unicode_cache_bytes = 0
 
 
+def read_to_unicode_cmap(data: bytes) -> ToUnicodeCMap:
+    """Parse a ToUnicode CMap, keeping what is reported of it on the CMap rather than with
+    the document being read: the CMap is shared by the documents that have the same
+    stream, and parse_to_unicode tells each of them."""
+    recording, diagnostics = captured()
+    with recording:
+        cmap = ToUnicodeCMap(data, usecmap_resolver=resolve_cmap_resource)
+    cmap.notes = tuple((note.kind, note.context, note.message) for note in diagnostics.entries())
+    return cmap
+
+
 def cached_to_unicode_cmap(data: bytes) -> ToUnicodeCMap:
     global to_unicode_cache_bytes
     if len(data) > MAX_CACHED_TO_UNICODE_STREAM_BYTES:
-        return ToUnicodeCMap(data, usecmap_resolver=resolve_cmap_resource)
+        return read_to_unicode_cmap(data)
     with TO_UNICODE_CMAP_CACHE_LOCK:
         cached = TO_UNICODE_CMAP_CACHE.get(data)
         if cached is not None:
             TO_UNICODE_CMAP_CACHE.move_to_end(data)
             return cached[0]
-    cmap = ToUnicodeCMap(data, usecmap_resolver=resolve_cmap_resource)
+    cmap = read_to_unicode_cmap(data)
     mapping_count = len(cmap.mappings)
     entry_bytes = len(data) + mapping_count * TO_UNICODE_MAPPING_ENTRY_OVERHEAD
     if mapping_count > MAX_CACHED_TO_UNICODE_MAPPINGS or entry_bytes > MAX_TO_UNICODE_CACHE_BYTES:
@@ -318,10 +331,20 @@ def parse_to_unicode(font: dict[str, Any]) -> ToUnicodeCMap | None:
     if not isinstance(to_unicode_obj, PdfStream):
         return None
     try:
-        data = to_unicode_obj.data
-        return cached_to_unicode_cmap(data if type(data) is bytes else bytes(data))
-    except PdfParseError, ValueError:
+        with reading_input("ToUnicode CMap"):
+            data = to_unicode_obj.data
+            cmap = cached_to_unicode_cmap(data if type(data) is bytes else bytes(data))
+    except PdfParseError as error:
+        report_error("tounicode", error)
         return None
+    # Reported and counted when the CMap was parsed, and said for each document that has
+    # it: the parsed CMap is shared by every font with the same stream.
+    replay(cmap.notes)
+    if cmap.unread_ranges:
+        report(MALFORMED, "tounicode", "ranges of a ToUnicode CMap could not be read")
+    if cmap.limited_ranges:
+        report(LIMIT, "tounicode", "ranges of a ToUnicode CMap are too large and were left out")
+    return cmap
 
 
 def drop_code_entries(cache: dict[Any, Any], codes: Collection[bytes]) -> None:

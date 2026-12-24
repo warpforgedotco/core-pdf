@@ -9,6 +9,7 @@ from math import isfinite
 from typing import TYPE_CHECKING, Any, cast
 
 from core_pdf.impl.base.caches import IdentityCache
+from core_pdf.impl.base.diagnostics import LIMIT, MALFORMED, report, report_error
 from core_pdf.impl.base.geometry import clamp01, intersect_bbox, transform_bbox
 from core_pdf.impl.base.glyphs import GlyphObservation
 from core_pdf.impl.base.runs import TextRun
@@ -84,6 +85,7 @@ from core_pdf.impl.capture.recording_support import (
     MarkedContentEntry,
     StrokeLineRows,
     TextLayout,
+    place_far_text,
     state_key,
 )
 
@@ -225,6 +227,13 @@ class CaptureStreamExecutor(ContentStreamExecutor):
     max_depth = 10
 
     def reject_reentry(self, frame: ContentStreamFrame) -> bool:
+        limit = self.max_depth
+        if limit is not None and frame.depth > limit:
+            report(LIMIT, "content-stream", f"content nested more than {limit} deep was not run")
+        elif self.work.exhausted:
+            report(LIMIT, "content-stream", "content past the page's work limit was not run")
+        else:
+            report(MALFORMED, "content-stream", "a content stream runs itself")
         return True
 
     def enter(self, frame: ContentStreamFrame) -> bool:
@@ -301,6 +310,8 @@ class CaptureStreamExecutor(ContentStreamExecutor):
     def handle_parse_error(self, frame: ContentStreamFrame, error: PdfParseError) -> None:
         if not frame.is_form:
             raise error
+        # A form that cannot be decoded, or read to its end, keeps what it painted.
+        report_error("xobject", error)
 
 
 def colorimetric_space(space: ColorSpace | None) -> bool:
@@ -394,6 +405,9 @@ class TextState(RecoveringTextState):
         self.document = document
         self.name_resolver = document.resolver
         self.runs = []
+        # Set by the text kernel when a run has a corner past FAR_TEXT or one that is no
+        # number: captured_program then moves the runs to where text can be.
+        self.far_text = False
         self.glyphs = []
         self.glyph_cluster_count = 0
         self.lines = StrokeLineRows()
@@ -486,6 +500,10 @@ class TextState(RecoveringTextState):
 
     def captured_program(self, since: CaptureMarks = NO_MARKS) -> CapturedProgram:
         runs, glyphs, drawings, inline_images, lines, text_boundaries = since
+        if self.far_text:
+            self.far_text = False
+            if place_far_text(self.runs):
+                report(LIMIT, "text", "text placed too far away to lay out was moved nearer")
         return CapturedProgram(
             runs=tuple(self.runs[runs:]),
             glyphs=tuple(self.glyphs[glyphs:]),
@@ -508,12 +526,17 @@ class TextState(RecoveringTextState):
         return True
 
     def nested_capture_state(self) -> TextState:
-        return TextState(
+        """A state for a tiling cell or a soft mask's group. What it runs counts as this
+        page's content: a state of its own would otherwise start with nothing spent."""
+        nested = TextState(
             self.document,
             hidden_layers=self.hidden_layers,
             options=self.options,
             caches=self.caches,
         )
+        nested.stream_executor.work = self.stream_executor.work
+        nested.stream_executor.invoked = True
+        return nested
 
     def named_value(self, value: object, *, allow_text: bool = False) -> str | None:
         resolver = self.name_resolver

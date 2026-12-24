@@ -11,11 +11,13 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Generic, Protocol, Self, TypeVa
 
 from core_pdf.impl.base.caches import DocumentCaches
 from core_pdf.impl.base.collector import pauses_collector
+from core_pdf.impl.base.diagnostics import MALFORMED, Diagnostic, Diagnostics, Recording
 from core_pdf.impl.base.exceptions import (
     ExtractionScope,
     PdfDocumentClosedError,
     PdfEmptySourceError,
     PdfError,
+    PdfParseError,
 )
 from core_pdf.impl.base.types import PageScoped, PdfReference, PdfSource
 from core_pdf.impl.base.values import recover_pdf_name
@@ -23,8 +25,9 @@ from core_pdf.impl.document.metadata import MetadataRecord, resolve_metadata
 from core_pdf.impl.document.pdf_page import PdfPage
 from core_pdf.impl.document.standards import discover_profile_claims
 from core_pdf.impl.fonts.fallback import RasterFontRepository
-from core_pdf.impl.recovery.policy import Recovery, recovery_policy
+from core_pdf.impl.recovery.policy import Recovery
 from core_pdf.impl.recovery.resolver import ObjectResolver
+from core_pdf.impl.spec.limits import DEFAULT_LIMITS, Limits
 from core_pdf.impl.spec.s_07_security.standard import StandardSecurityHandler
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
 from core_pdf.impl.spec.s_07_syntax.xref import PdfXRefEntry
@@ -48,6 +51,13 @@ from core_pdf.impl.document.page_tree import PageLookup
 from core_pdf.impl.document.source import load_source
 
 PageT = TypeVar("PageT", bound=PdfPage, default=PdfPage)
+
+
+def object_numbers(objects: set[tuple[int, int]], limit: int = 12) -> str:
+    """The object numbers of objects, lowest first, and how many more there are past limit."""
+    numbers = sorted(number for number, generation in objects)
+    listed = ", ".join(map(str, numbers[:limit]))
+    return listed if len(numbers) <= limit else f"{listed} and {len(numbers) - limit} more"
 
 
 class DocumentAdapter(Protocol):
@@ -80,6 +90,9 @@ class PdfDocument(Generic[PageT]):
         "font_decoders",
         "caches",
         "pending_parsed_objects",
+        "_recovery",
+        "_diagnostics",
+        "limits",
     )
     source: PdfSource
     raw_data: bytes | mmap.mmap
@@ -103,6 +116,9 @@ class PdfDocument(Generic[PageT]):
     font_decoders: dict[object, object]
     caches: DocumentCaches
     pending_parsed_objects: tuple[SemanticContext | None, dict[int, object]] | None
+    _recovery: Recovery
+    _diagnostics: Diagnostics
+    limits: Limits
 
     def __init__(
         self,
@@ -111,9 +127,13 @@ class PdfDocument(Generic[PageT]):
         *,
         recovery_scan_all_revisions: bool = True,
         raster_font_provider: RasterFontProviderLike | None = None,
+        limits: Limits | None = None,
     ) -> None:
         self._closed = False
         self.closing = False
+        self.limits = DEFAULT_LIMITS if limits is None or limits == DEFAULT_LIMITS else limits
+        self._diagnostics = Diagnostics(self.limits)
+        self._recovery = Recovery(True, self._diagnostics)
         self.operation_lock = threading.RLock()
         self.operation_cancelled = threading.Event()
         self.active_operations = 0
@@ -137,7 +157,9 @@ class PdfDocument(Generic[PageT]):
             self.raw_data, self.file_handle = load_source(source)
             if not len(self.raw_data):
                 raise PdfEmptySourceError("PDF source is empty")
-            self.negotiate_security(password)
+            # What the file's structure is read around is recorded as the page's is.
+            with self.recording():
+                self.negotiate_security(password)
         except BaseException:
             self.close()
             raise
@@ -154,24 +176,33 @@ class PdfDocument(Generic[PageT]):
         *,
         recovery_scan_all_revisions: bool = True,
         raster_font_provider: RasterFontProviderLike | None = None,
+        limits: Limits | None = None,
     ) -> Self:
+        """Open a PDF. limits: the limits the document is read under (how much a stream may
+        decode to, how large an image may be, how much content a page may run), for a
+        caller that takes larger files than the defaults allow or wants less of its memory
+        at stake; None reads it under the defaults."""
         return cls(
             source,
             password=password,
             recovery_scan_all_revisions=recovery_scan_all_revisions,
             raster_font_provider=raster_font_provider,
+            limits=limits,
         )
 
     def resolve(self, ref: object) -> object:
         return self.resolver.resolve(ref)
 
     def catalog(self) -> PdfDict:
+        """The catalog. A file with none, whose pages were found by scanning, raises a
+        PdfParseError, which what reads a catalog entry meets as it meets any malformed
+        object: catalog_dict reads every entry as absent."""
         root_ref = self.trailer_dict.get("Root")
         if root_ref is None:
-            raise ValueError("missing catalog root")
+            raise PdfParseError("missing catalog root")
         root = self.resolver.as_dict(root_ref)
         if root is None:
-            raise ValueError("invalid catalog root")
+            raise PdfParseError("invalid catalog root")
         return root
 
     def get_metadata(self) -> MetadataRecord:
@@ -206,14 +237,19 @@ class PdfDocument(Generic[PageT]):
                         return True
         return any(claim.family == "PDF/X" for claim in self.get_standards().profile_claims)
 
-    def catalog_dict(self, key: str, *, recoverable: bool = False) -> PdfDict | None:
-        value = self.resolver.resolve(self.catalog().get(key))
+    def catalog_dict(self, key: str) -> PdfDict | None:
+        """The catalog's dictionary under key; an entry of another type is declined
+        (malformed) and read as absent, so the document has no outline, say, rather
+        than no pages. So is every entry of a catalog that cannot be parsed, whose pages
+        were found without it."""
+        try:
+            value = self.resolver.resolve(self.catalog().get(key))
+        except PdfParseError as error:
+            return self.recovery.reject(error, "catalog-entry", None)
         if value is None or isinstance(value, dict):
             return value
-        if recoverable:
-            self.malformed(f"invalid {key} dictionary")
-            return None
-        raise ValueError(f"invalid {key} dictionary")
+        self.malformed(f"invalid {key} dictionary")
+        return None
 
     @property
     def structure(self) -> StructureTree | None:
@@ -225,11 +261,51 @@ class PdfDocument(Generic[PageT]):
 
     @property
     def recovery_enabled(self) -> bool:
+        """Whether the file's structure was damaged and rebuilt: its cross-reference table
+        or its page tree. It turns on the searches a damaged file needs (widgets no field
+        tree names, content streams after one that cannot be read). It does not decide
+        whether a malformed object is tolerated: recovery does, for every file."""
         return self.xref_was_recovered or self.page_tree_was_recovered
 
     @property
     def recovery(self) -> Recovery:
-        return recovery_policy(self.recovery_enabled)
+        """How the document meets a malformed object: it declines the object and reads
+        the smallest thing around it that still makes sense (a bookmark without its
+        destination, a form without the one field, a page without its Rotate), whatever
+        state the cross-reference table is in. One bad object says nothing about the rest
+        of the file, so a file whose xref is intact is read no more strictly than one whose
+        xref had to be rebuilt."""
+        return self._recovery
+
+    @property
+    def diagnostics(self) -> tuple[Diagnostic, ...]:
+        """What the document has been read around so far, in the order each was first met:
+        the malformed objects declined, the content past a limit of this reader that was
+        left out or simplified, and the streams, images and fonts that could not be decoded.
+        It grows as pages are read, since a page's damage is met when the page is. A
+        malformed entry says the file breaks a rule of its format and was read as well as
+        it could be, which may be in full; a limit or unreadable entry says something was
+        left out. Empty for a file that keeps to the format and to this reader's limits."""
+        entries = self._diagnostics.entries()
+        resolver = getattr(self, "resolver", None)
+        if resolver is None:
+            return entries
+        return entries + tuple(
+            Diagnostic(MALFORMED, "object", f"{message}: {object_numbers(objects)}", None, count)
+            for message, objects in (
+                (
+                    "dictionaries that repeat a key or were repaired",
+                    resolver.irregular_dictionaries,
+                ),
+                ("objects that do not end with endobj", resolver.unterminated_objects),
+            )
+            if (count := len(objects))
+        )
+
+    def recording(self, page: int | None = None) -> Recording:
+        """The time something of this document is being read, on the page numbered page if
+        any: what report() is called with inside it is recorded in diagnostics."""
+        return self._diagnostics.recording(page)
 
     def malformed(self, message: str) -> None:
         self.recovery.malformed(message)
@@ -315,7 +391,7 @@ class PdfDocument(Generic[PageT]):
 
     @property
     def acroform(self) -> PdfDict | None:
-        return self.catalog_dict("AcroForm", recoverable=True)
+        return self.catalog_dict("AcroForm")
 
     def __enter__(self) -> Self:
         if self.closed:

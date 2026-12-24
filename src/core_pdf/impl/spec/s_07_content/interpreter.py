@@ -11,7 +11,7 @@ from math import isfinite
 from typing import Any, ClassVar
 
 from core_pdf.impl.spec.citations import cites
-from core_pdf.impl.spec.exceptions import PdfParseError
+from core_pdf.impl.spec.exceptions import PdfParseError, as_parse_error
 from core_pdf.impl.spec.s_07_content.model import (
     NON_PAINTING_RENDER_MODES,
     ContentSink,
@@ -40,6 +40,7 @@ from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict, PdfValueResolver
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import parse_float
 from core_pdf.impl.spec.s_07_syntax_primitives.content_operators import CONTENT_OPERATOR_HANDLERS
+from core_pdf.impl.spec.s_07_syntax_primitives.numbers import all_reals
 from core_pdf.impl.spec.s_08_graphics.color import (
     initial_color_components,
     normalize_color_components,
@@ -93,6 +94,10 @@ def parse_error_from(error: Exception) -> PdfParseError:
 
 # The most group colour spaces and default spaces over ancestor spaces kept (11.7.2).
 ANCESTOR_CACHE_LIMIT = 4096
+
+
+# The line cap styles, and the line join styles (ISO 32000-2 8.4.3.3 and 8.4.3.4).
+LINE_STYLES = (0, 1, 2)
 
 
 class ContentInterpreter:
@@ -172,6 +177,17 @@ class ContentInterpreter:
 
     def reject[T](self, error: Exception, context: str, fallback: T) -> T:
         raise error
+
+    def operator_failed(self, name: str, error: Exception) -> None:  # noqa: ARG002
+        """The one place an operator's failure is converted: error, which the handler of
+        operator name raised, goes through reject as the PdfParseError as_parse_error makes
+        of it, so that an interpreter that tolerates malformed operands skips the operator
+        and a strict one raises the same error whatever line met the bad value. What is
+        not about the file (as_parse_error gives None) is raised as it is."""
+        failure = as_parse_error(error)
+        if failure is None:
+            raise error
+        self.reject(failure, "operator", None)
 
     def append_cubic_curve(
         self, x1: float, y1: float, x2: float, y2: float, x3: float, y3: float
@@ -393,7 +409,11 @@ class ContentInterpreter:
         return self.resources if resources is None else resources
 
     def resolve_form_bbox(self, value: object) -> tuple[float, float, float, float] | None:
-        bbox = self.resolver.resolve_box(value)
+        try:
+            bbox = self.resolver.resolve_box(value)
+        except ValueError as error:
+            # A BBox that is not four numbers is declined as an absent one is.
+            return self.reject(parse_error_from(error), "form-bbox", None)
         if bbox is None:
             return self.reject(PdfParseError("Form XObject requires a BBox"), "form-bbox", None)
         return bbox
@@ -436,6 +456,9 @@ class ContentInterpreter:
                 group_color_space, group_color_value = entry
         xobj_matrix = xobj_dict.get("Matrix")
         nested_ctm = self.matrix_operand(xobj_matrix, "form").multiply(self.graphics.ctm)
+        if not all_reals(nested_ctm):
+            # As op_cm: nothing can be placed by such a matrix, and the form is not run.
+            return self.reject(PdfParseError("matrix is too large to concatenate"), "matrix", None)
         raw_form_bbox = xobj_dict.get("BBox")
         form_bbox = self.resolve_form_bbox(raw_form_bbox)
         if form_bbox is not None:
@@ -863,10 +886,16 @@ class ContentInterpreter:
 
     def op_J(self, operands: ContentOperands, depth: int) -> None:
         if (value := self.as_int_operand(operands)) is not None:
+            if value not in LINE_STYLES:
+                self.reject(PdfParseError("no such line cap style"), "line-cap", None)
+                return
             self.graphics.line_cap = value
 
     def op_j(self, operands: ContentOperands, depth: int) -> None:
         if (value := self.as_int_operand(operands)) is not None:
+            if value not in LINE_STYLES:
+                self.reject(PdfParseError("no such line join style"), "line-join", None)
+                return
             self.graphics.line_join = value
 
     def op_M(self, operands: ContentOperands, depth: int) -> None:
@@ -1412,7 +1441,14 @@ class ContentInterpreter:
     def op_cm(self, operands: ContentOperands, depth: int) -> None:
         if (values := self.as_floats(operands, 6)) is None:
             return
-        self.graphics.ctm = Matrix(*values).multiply(self.graphics.ctm)
+        ctm = Matrix(*values).multiply(self.graphics.ctm)
+        # Matrices of large numbers concatenated often enough overflow, and a coordinate
+        # times an element past the largest real may be no number: the matrix that would
+        # take the current one there is left out.
+        if not all_reals(ctm):
+            self.reject(PdfParseError("matrix is too large to concatenate"), "matrix", None)
+            return
+        self.graphics.ctm = ctm
 
     def op_g(self, operands: ContentOperands, depth: int) -> None:
         self.set_device_color(operands, DEVICE_GRAY, stroke=False)

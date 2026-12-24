@@ -254,7 +254,9 @@ def stroke_path(
         for subpath in path.subpaths:
             points: list[tuple[float, float, float, float]] = []
             self.stroke_path(
-                CapturedPath(dash_subpath(subpath, dash_pattern, points)),
+                CapturedPath(
+                    dash_subpath(subpath, dash_pattern, points, pixels_per_unit=abs(scale))
+                ),
                 line_width,
                 rgba,
                 None,
@@ -426,6 +428,12 @@ def stroke_once(
     path_box = path.bbox()
     if path_box is None:
         return
+    for edge in path_box:
+        if not math.isfinite(edge):
+            # A point that is infinite, which no page's content gives a path: the error
+            # the stroke kernel raises on one, where the path's box would be cut to the
+            # page and its pieces worked out from differences that are no number.
+            math.floor(edge)
     pad = stroke_reach(scale, float(line_width), line_join, miter_limit, matrix)
     clipped = self.clip.clipped_pixel_box(
         (path_box[0] - pad, path_box[1] - pad, path_box[2] + pad, path_box[3] + pad)
@@ -454,8 +462,18 @@ def stroke_once(
         if dash_pattern is not None and dashed:
             dashes: list[CapturedSubpath] = []
             points: list[tuple[float, float, float, float]] = []
+            # A unit of stroke space is as many pixels as the matrix stretches it to.
+            stretch = (
+                1.0
+                if matrix is None
+                else max(math.hypot(matrix[0], matrix[1]), math.hypot(matrix[2], matrix[3]))
+            )
             for subpath in subpaths:
-                dashes.extend(dash_subpath(subpath, dash_pattern, points))
+                dashes.extend(
+                    dash_subpath(
+                        subpath, dash_pattern, points, pixels_per_unit=abs(scale) * stretch
+                    )
+                )
             subpaths = dashes
             if line_cap == LineCap.PROJECTING_SQUARE:
                 squares = [value for point in points for value in point]

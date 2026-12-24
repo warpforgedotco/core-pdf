@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeAlias
 
+from core_pdf.impl.base.diagnostics import MALFORMED, records, report
 from core_pdf.impl.base.raw_records import RawFormField
 from core_pdf.impl.base.types import PdfName, PdfString
 from core_pdf.impl.base.values import parse_text_string
@@ -42,6 +43,9 @@ FieldTraversalEntry: TypeAlias = FieldTraversalNode | FieldTraversalRecord
 def field_value_text(resolver: FieldResolver, value: object) -> str:
     parts: list[str] = []
     stack: list[object] = [value]
+    # An array is read once: one that holds itself, or that several arrays hold, would
+    # otherwise be read without end.
+    expanded: set[int] = set()
     while stack:
         current = stack.pop()
         current = resolver.resolve(current)
@@ -49,7 +53,11 @@ def field_value_text(resolver: FieldResolver, value: object) -> str:
             case None:
                 continue
             case list() | tuple():
-                stack.extend(reversed(current))
+                if id(current) not in expanded:
+                    expanded.add(id(current))
+                    stack.extend(reversed(current))
+                else:
+                    report(MALFORMED, "field", "a field's value holds an array twice: read once")
                 continue
             case PdfName(value=item_text):
                 pass
@@ -83,7 +91,7 @@ def field_record(
     quadding = inherited_dictionary_value(node, "Q", parent_quadding, resolver.resolve)
     value_text = field_value_text(resolver, value)
     try:
-        kids = field_children(None if terminal_widget else node.get("Kids"))
+        kids = field_children(None if terminal_widget else resolver.resolve(node.get("Kids")))
     except ValueError as error:
         malformed(str(error))
         kids = []
@@ -192,11 +200,12 @@ def collect_field_records(
     return records
 
 
+@records
 def fields(self: PdfDocument[Any]) -> list[RawFormField]:
     af = self.acroform
     records: list[RawFormField] = []
     if af is not None:
-        field_list = af.get("Fields")
+        field_list = self.resolver.resolve(af.get("Fields"))
         if field_list is None:
             field_list = []
         elif not isinstance(field_list, list):

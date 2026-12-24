@@ -9,6 +9,7 @@ from copy import replace
 from typing import TYPE_CHECKING, Any, cast
 
 from core_pdf.impl.base.collector import pauses_collector
+from core_pdf.impl.base.diagnostics import Recording, records
 from core_pdf.impl.base.exceptions import ExtractionScope, PdfParseError
 from core_pdf.impl.base.geometry import clamp01, normalize_rect, rect_tuple
 from core_pdf.impl.base.raw_records import RawAnnotation, RawLink
@@ -16,6 +17,7 @@ from core_pdf.impl.base.values import parse_text_string
 from core_pdf.impl.capture.program import DEFAULT_CAPTURE, CaptureOptions, PageProgram
 from core_pdf.impl.capture.recording import TextState
 from core_pdf.impl.recovery.resolver import resolve_resource_dict
+from core_pdf.impl.spec.s_07_content.streams import ContentStreamFrame
 from core_pdf.impl.spec.s_07_document.page import page_clip, page_rotation, page_user_unit
 from core_pdf.impl.spec.s_07_syntax.inherited_values import collect_inherited_values
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
@@ -70,6 +72,18 @@ def goto_action_destination(resolver: PdfValueResolver, action: object) -> PdfOb
     return None
 
 
+def parts_after(parts: list[bytes], position: int) -> list[bytes]:
+    """The parts that start after position in parts joined by one byte each: those after
+    the part that holds position."""
+    start = 0
+    for index, part in enumerate(parts):
+        end = start + len(part)
+        if position <= end:
+            return parts[index + 1 :]
+        start = end + 1
+    return []
+
+
 PAGE_INHERITED_KEYS = (
     "MediaBox",
     "CropBox",
@@ -80,6 +94,14 @@ PAGE_INHERITED_KEYS = (
     "Resources",
     "Annots",
 )
+
+
+# The farthest from the origin a corner of a page's box may be, in its units: a hundred
+# thousand times the largest page there is (14,400 units: ISO 32000-1 Annex C).
+MAX_PAGE_COORDINATE = 1.0e9
+
+# The page a file gives no size for.
+LETTER = (0.0, 0.0, 612.0, 792.0)
 
 
 class PdfPage:
@@ -122,8 +144,16 @@ class PdfPage:
         return values
 
     @property
-    def media_box(self) -> tuple[float, float, float, float] | None:
-        return self.resolve_box("MediaBox")
+    def media_box(self) -> tuple[float, float, float, float]:
+        """The page's MediaBox, or US Letter for a page that has none or one of no size,
+        as MuPDF, pdf.js and pdfminer.six read such a page: its content is still there."""
+        box = self.resolve_box("MediaBox")
+        if box is None or box[2] <= box[0] or box[3] <= box[1]:
+            self.document.recovery.malformed(
+                "a page has no MediaBox of any size and was read as US Letter", "page-box"
+            )
+            return LETTER
+        return box
 
     @property
     def crop_box(self) -> tuple[float, float, float, float] | None:
@@ -141,8 +171,13 @@ class PdfPage:
         return self._annotation_dicts(strict=False)
 
     def _annotation_dicts(self, *, strict: bool) -> list[PdfDict]:
-        malformed = self.document.recovery.malformed
-        raw_annots = self.document.resolver.resolve(self.inherited_values.get("Annots"))
+        recovery = self.document.recovery
+        malformed = recovery.malformed
+        try:
+            raw_annots = self.document.resolver.resolve(self.inherited_values.get("Annots"))
+        except PdfParseError as error:
+            # An array that cannot be read costs the page its annotations, not its drawing.
+            raw_annots = recovery.reject(error, "annotations", None)
         if raw_annots is None:
             return []
         if not isinstance(raw_annots, list):
@@ -154,7 +189,10 @@ class PdfPage:
             annots = raw_annots
         resolved_annots: list[PdfDict] = []
         for annot_ref in annots:
-            annot = resolve_annotation_dict(self.document.resolver, annot_ref)
+            try:
+                annot = resolve_annotation_dict(self.document.resolver, annot_ref)
+            except PdfParseError as error:
+                annot = recovery.reject(error, "annotation", None)
             if annot is not None:
                 resolved_annots.append(annot)
             elif strict:
@@ -234,13 +272,16 @@ class PdfPage:
 
     @property
     def rotation(self) -> int:
-        rotate_ref = self.inherited_values.get("Rotate")
-        if rotate_ref is None:
-            return 0
-        rotate = self.document.resolver.resolve_int(rotate_ref)
-        if rotate is None:
-            raise ValueError("invalid page Rotate value")
-        return page_rotation(rotate)
+        rotate = self.document.resolver.resolve(self.inherited_values.get("Rotate"))
+        if type(rotate) is float and rotate.is_integer():
+            # 90.0: writers emit a real for the integer the entry requires.
+            rotate = int(rotate)
+        try:
+            return page_rotation(rotate)
+        except ValueError as error:
+            # A Rotate that is not a multiple of 90 says nothing a page can do: the page
+            # is shown as the entry's default shows it, unrotated, rather than not at all.
+            return self.document.recovery.reject(error, "rotate", 0)
 
     @property
     def user_unit(self) -> float:
@@ -265,57 +306,77 @@ class PdfPage:
         queue: deque[object] = deque()
         try:
             contents = self.document.resolver.resolve(self.contents)
-        except PdfParseError:
-            return ()
+        except PdfParseError as error:
+            return self.document.recovery.reject(error, "content-stream", ())
         if isinstance(contents, (list, tuple)):
             queue.extend(contents)
         elif contents is not None:
             queue.append(contents)
         streams: list[PdfStream] = []
+        # Contents is a stream or an array of streams (7.7.3.3). An array inside it is
+        # read as its streams, once: one that holds itself, or that several arrays hold,
+        # would otherwise be read without end.
+        expanded: set[int] = {id(contents)}
         while queue:
             try:
                 stream = self.document.resolver.resolve(queue.popleft())
-            except PdfParseError:
+            except PdfParseError as error:
+                self.document.recovery.reject(error, "content-stream", None)
                 continue
             if isinstance(stream, (list, tuple)):
-                queue.extendleft(reversed(stream))
+                if id(stream) not in expanded:
+                    expanded.add(id(stream))
+                    queue.extendleft(reversed(stream))
+                else:
+                    self.document.recovery.malformed(
+                        "an array of content streams is held twice and was read once",
+                        "content-stream",
+                    )
                 continue
             if isinstance(stream, PdfStream):
                 streams.append(self.document.resolver.resolve_stream(stream))
         return tuple(streams)
 
     def consume_contents(self, state: TextState) -> None:
+        """Run the page's content streams. A stream that cannot be decoded is left out, and
+        one that cannot be read to its end keeps what it painted before the token that
+        stopped it; the streams after it are read all the same. Nothing is run twice. This
+        holds for every file: a page is not lost to one bad stream because the file's
+        cross-reference table happens to be intact."""
         if self.contents is None:
             return
         resources = self.resources
         content_streams = self.content_streams
-        try:
-            contents_obj = self.document.resolver.resolve(self.contents)
-        except PdfParseError:
-            contents_obj = None
-        can_skip_bad_stream = (
-            len(content_streams) > 1
-            or (isinstance(contents_obj, (list, tuple)) and len(contents_obj) > 1)
-            or self.document.recovery_enabled
-        )
-        if len(content_streams) > 1:
+        executor = state.stream_executor
+        recovery = self.document.recovery
+        if len(content_streams) == 1:
             try:
-                data = b"\n".join(stream.data for stream in content_streams)
-                state.stream_executor.consume(
-                    PdfStream(raw_data=data, spec=None), resources, state.graphics.ctm, 0
-                )
-                return
-            except PdfParseError:
-                if not can_skip_bad_stream:
-                    raise
-
+                executor.consume(content_streams[0], resources, state.graphics.ctm, 0)
+            except PdfParseError as error:
+                recovery.reject(error, "content-stream", None)
+            return
+        parts: list[bytes] = []
         for stream in content_streams:
             try:
-                state.stream_executor.consume(stream, resources, state.graphics.ctm, 0)
-            except PdfParseError:
-                if can_skip_bad_stream:
-                    continue
-                raise
+                parts.append(stream.data)
+            except PdfParseError as error:
+                recovery.reject(error, "content-stream", None)
+        # The streams are one stream (7.8.2), so they are run joined, and an operator's
+        # operands may lie in the stream before it. After a token that cannot be read,
+        # reading starts again at the stream after the one that holds it.
+        while parts:
+            data = b"\n".join(parts)
+            frame = ContentStreamFrame(
+                PdfStream(raw_data=data, spec=None), resources, state.graphics.ctm, 0, None
+            )
+            try:
+                executor.consume_frame(frame)
+            except PdfParseError as error:
+                recovery.reject(error, "content-stream", None)
+                stopped = len(data) if frame.lexer is None else frame.lexer.pos
+                parts = parts_after(parts, stopped)
+            else:
+                return
 
     def get_page_program(
         self,
@@ -325,6 +386,7 @@ class PdfPage:
         annotations: Iterable[RawAnnotation] | None = None,
         options: CaptureOptions = DEFAULT_CAPTURE,
         cmyk_page: bool = False,
+        in_page_space: bool = False,
     ) -> PageProgram:
         return capture_page_program(
             self,
@@ -333,6 +395,7 @@ class PdfPage:
             annotations=annotations,
             options=options,
             cmyk_page=cmyk_page,
+            in_page_space=in_page_space,
         )
 
     def collect_inherited_values(self) -> InheritedValueMap:
@@ -349,15 +412,28 @@ class PdfPage:
             box = self.document.resolver.resolve_box(self.inherited_values.get(key))
         except ValueError:
             return None
-        return None if box is None else normalize_rect(box)
+        if box is None:
+            return None
+        if not all(-MAX_PAGE_COORDINATE <= value <= MAX_PAGE_COORDINATE for value in box):
+            if any(value != value for value in box):
+                return None
+            # Read as reaching as far as a box can: what the page holds is still in it.
+            self.document.recovery.limit(
+                "page-box", f"a page's {key} reaches farther than a page can and was cut short"
+            )
+            box = (
+                min(max(box[0], -MAX_PAGE_COORDINATE), MAX_PAGE_COORDINATE),
+                min(max(box[1], -MAX_PAGE_COORDINATE), MAX_PAGE_COORDINATE),
+                min(max(box[2], -MAX_PAGE_COORDINATE), MAX_PAGE_COORDINATE),
+                min(max(box[3], -MAX_PAGE_COORDINATE), MAX_PAGE_COORDINATE),
+            )
+        return normalize_rect(box)
 
     def effective_page_clip(self) -> tuple[float, float, float, float] | None:
-        media = self.resolve_box("MediaBox")
+        media = self.media_box
         crop = self.resolve_box("CropBox")
         if crop is None:
             return media
-        if media is None:
-            return crop
         clip = page_clip(media, crop)
         return media if clip[0] >= clip[2] or clip[1] >= clip[3] else clip
 
@@ -430,16 +506,12 @@ class PdfPage:
     @property
     def width(self) -> float:
         mb = self.media_box
-        if mb is not None:
-            return mb[2] - mb[0]
-        return 0.0
+        return mb[2] - mb[0]
 
     @property
     def height(self) -> float:
         mb = self.media_box
-        if mb is not None:
-            return mb[3] - mb[1]
-        return 0.0
+        return mb[3] - mb[1]
 
     @property
     def width_points(self) -> float:
@@ -457,7 +529,12 @@ class PdfPage:
     def structured_view(self) -> Page:
         return self.extract()
 
+    def recording(self) -> Recording:
+        """The time this page is being read: see PdfDocument.recording."""
+        return self.document.recording(self.page_number)
+
     @pauses_collector
+    @records
     def extract(self) -> Page:
         with self.document.acquire_operation() as operation:
             context = ExtractionScope(cancelled=lambda: operation.cancelled)
@@ -539,6 +616,7 @@ class PdfPage:
         return tuple(images)
 
     @pauses_collector
+    @records
     def render(self, options: RenderOptions | None = None) -> Any:
         options = options or RenderOptions()
         fields: tuple[RawFormField, ...] = ()

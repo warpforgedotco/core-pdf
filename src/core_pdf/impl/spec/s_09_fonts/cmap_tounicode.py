@@ -26,6 +26,10 @@ class ParsedToUnicodeCMap:
     code_space_ranges: tuple[tuple[bytes, bytes], ...]
     mappings: dict[bytes, str]
     usecmap_name: str | None
+    # The bfranges and cidranges a tolerant reader left out: those it could not read, and
+    # those wider than it expands.
+    unread_ranges: int = 0
+    limited_ranges: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +105,15 @@ class ToUnicodeCMap:
     code_space_ranges: CodeSpaceRanges
     mappings: dict[bytes, str]
     decode_lengths: tuple[int, ...]
-    __slots__ = ("code_space_ranges", "mappings", "decode_lengths")
+    unread_ranges: int
+    limited_ranges: int
+    __slots__ = (
+        "code_space_ranges",
+        "decode_lengths",
+        "limited_ranges",
+        "mappings",
+        "unread_ranges",
+    )
     max_inheritance_depth: ClassVar[int | None] = None
 
     def __init__(
@@ -117,6 +129,8 @@ class ToUnicodeCMap:
             raise ValueError("ToUnicode CMap usecmap nesting too deep")
         source = data if type(data) is bytes else bytes(data)
         parsed = self.parse_program(source)
+        self.unread_ranges = parsed.unread_ranges
+        self.limited_ranges = parsed.limited_ranges
         parent: ToUnicodeCMap | None = None
         parent_name = parsed.usecmap_name
         if parent_name is not None:

@@ -258,7 +258,9 @@ def peel_spanning_band(
     band_tolerance = max(rules.peel_band_floor, median_height * rules.peel_band_ratio)
     while taken < limit:
         band_edge = float(edges[order[taken]])
-        band_end = taken
+        # The box is in its own band, so each turn takes at least one: an edge that is
+        # not finite is at no distance from itself that passes the test below.
+        band_end = taken + 1
         while (
             band_end < len(order)
             and abs(band_edge - float(edges[order[band_end]])) <= band_tolerance

@@ -25,6 +25,9 @@ import cython
 
 from core_pdf_cythonized._glyphs import capture_horizontal_glyphs
 
+# The farthest from the origin a run's corner may be, in page units.
+FAR_TEXT = cython.declare(cython.double, 1.0e9)
+
 
 @cython.cfunc
 @cython.inline
@@ -923,6 +926,20 @@ class TextShow:
             max4(c0_x, c1_x, c2_x, c3_x),
             max4(c0_y, c1_y, c2_y, c3_y),
         )
+        # A corner past FAR_TEXT, or one that is no number, is one no layout can use.
+        # The state is told, and moves the page's runs to where one can when it gives
+        # them (core_pdf.impl.capture.recording_support.place_far_text).
+        if not (
+            -FAR_TEXT <= c0_x <= FAR_TEXT
+            and -FAR_TEXT <= c0_y <= FAR_TEXT
+            and -FAR_TEXT <= c1_x <= FAR_TEXT
+            and -FAR_TEXT <= c1_y <= FAR_TEXT
+            and -FAR_TEXT <= c2_x <= FAR_TEXT
+            and -FAR_TEXT <= c2_y <= FAR_TEXT
+            and -FAR_TEXT <= c3_x <= FAR_TEXT
+            and -FAR_TEXT <= c3_y <= FAR_TEXT
+        ):
+            state.far_text = True
         run_text: str = text if text.isascii() else self.normalize(text)
         cluster_tuple = tuple(clusters)
         accumulator: RunAccumulator = self.accumulator if span is None else None

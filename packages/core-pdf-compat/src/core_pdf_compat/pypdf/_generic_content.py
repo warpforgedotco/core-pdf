@@ -348,6 +348,36 @@ def inline_image_spans(data: bytes) -> list[tuple[int, int, InlineImage]]:
     return spans
 
 
+def _visited_operand(value: Any, *, as_bytes: bool = True) -> Any:
+    if isinstance(value, PdfString):
+        return ByteStringObject(value.data) if as_bytes else create_string_object(value.data)
+    if isinstance(value, (list, tuple)):
+        array = ArrayObject()
+        array.extend(_visited_operand(item, as_bytes=as_bytes) for item in value)
+        return array
+    if isinstance(value, Mapping):
+        dictionary = DictionaryObject()
+        for key, item in value.items():
+            visited = _visited_operand(item, as_bytes=as_bytes)
+            dict.__setitem__(dictionary, _generic_key(key), visited)
+        return dictionary
+    return to_generic(value)
+
+
+def visited_operation(operator: str, operands: tuple[object, ...]) -> tuple[bytes, Any]:
+    """An operation of core-pdf's as a text extraction's visitors are given it.
+
+    pypdf parses the content for an extraction with its encoding forced to bytes, so every
+    string is a ByteStringObject, in an array or a dictionary too; an inline image is one
+    operation of its own, its dictionary (read without that encoding) and its data.
+    """
+    image = operands[0] if operator == "BI" and operands else None
+    if isinstance(image, InlineImage):
+        settings = _visited_operand(image.dictionary, as_bytes=False)
+        return INLINE_IMAGE, {"settings": settings, "data": image.data}
+    return operator.encode("latin-1"), [_visited_operand(operand) for operand in operands]
+
+
 def image_operations(content: ContentStream) -> Iterator[tuple[Any, bytes]]:
     """The Do and INLINE IMAGE entries of ``content.operations``, without parsing the rest
     for pypdf. A Do keeps its first operand only.
