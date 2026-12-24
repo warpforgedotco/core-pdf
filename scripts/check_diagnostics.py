@@ -178,6 +178,25 @@ def cases() -> dict[str, tuple[bytes, bool, set[tuple[str, str, int | None]]]]:
             True,
             {("limit", "tiling-pattern", 1)},
         ),
+        "a tiling pattern whose steps are far too small to paint its cells": (
+            document(
+                [TEXT + b"/X Do"],
+                {
+                    6: stream(
+                        b"/Type/XObject/Subtype/Form/BBox[0 0 200 100]"
+                        b"/Resources<</Pattern<</P 7 0 R>>>>",
+                        b"/Pattern cs /P scn 0 0 200 100 re f",
+                    ),
+                    7: stream(
+                        b"/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]"
+                        b"/XStep 0.%b1/YStep 0.%b1/Resources<<>>" % (b"0" * 199, b"0" * 199),
+                        b"1 0 0 rg 0 0 1 1 re f",
+                    ),
+                },
+            ),
+            True,
+            {("limit", "tiling-pattern", 1)},
+        ),
         "a cross-reference table that is not where startxref says": (
             document([TEXT], startxref=7),
             False,

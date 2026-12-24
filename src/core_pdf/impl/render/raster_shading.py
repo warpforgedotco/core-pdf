@@ -919,7 +919,8 @@ def grid_cells(pattern: TilingPattern, box: tuple[float, float, float, float]) -
     rows = (y1 + y_step - (cell_y0 + math.floor(before_y) * y_step)) / y_step
     if not (math.isfinite(columns) and math.isfinite(rows)):
         return math.inf
-    return float(max(0, math.ceil(columns)) * max(0, math.ceil(rows)))
+    # As floats, so that counts too large for one multiply to infinity.
+    return max(0.0, float(math.ceil(columns))) * max(0.0, float(math.ceil(rows)))
 
 
 def keeps_plates_through(pattern: ShadingPattern | TilingPattern, data: PathPaintItem) -> bool:
