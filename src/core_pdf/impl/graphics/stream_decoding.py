@@ -12,6 +12,7 @@ from typing import Any, NoReturn
 lazy import imagecodecs
 lazy import numpy
 
+from core_pdf.impl.base.diagnostics import MALFORMED, report
 from core_pdf.impl.graphics.decode_compat import (
     FilterParams,
     filter_params,
@@ -674,8 +675,11 @@ def apply_lzw(data: bytes | memoryview, parms: object) -> bytes:
             return bounded_lzw(data)
         except FilterUnsupportedError:
             raise
-        except Exception as exc:
-            raise ValueError("invalid LZW stream") from exc
+        except Exception:  # noqa: BLE001
+            # imagecodecs refuses streams other readers read: one that does not start with a
+            # clear code, or sends none when its table is full. The decoder here reads them,
+            # and gives what a damaged stream holds before its damage.
+            report(MALFORMED, "stream", "an LZW stream breaks a rule of its coding")
     try:
         return codecs.apply_lzw(data, params, max_output_length=current_limits().max_decoded_bytes)
     except codecs.LzwOutputLimitError as exc:
