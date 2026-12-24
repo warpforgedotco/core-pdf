@@ -18,11 +18,21 @@ MediaBox is written in each save, as an object of its own or in an object stream
 later one's size must be the page's, whichever way either is written and whatever the
 streams' numbers are.
 
+A ``startxref`` that names no offset (no number, a negative one, or the word found only in a
+page's text) leaves a file without sections, to be read by scanning as one without the word is.
+
+A file saved three times has a section for each save, and the last is the one to read. When
+``startxref`` or a ``/Prev`` is wrong, or bytes before the header shift every offset, the
+section nearest a stated offset can be an earlier save's: the page must still show the last
+save's text at the size the second save gave it, as it does with qpdf, poppler and MuPDF,
+and the document must say its table was recovered.
+
 uv run --all-packages python scripts/check_xref_recovery.py
 """
 
 from __future__ import annotations
 
+import re
 import zlib
 
 from core_pdf import PdfDocument
@@ -58,6 +68,128 @@ def files(separator: bytes, ending: bytes) -> dict[str, bytes]:
         "startxref elsewhere": data + TRAILER + b"startxref\n0\n%%EOF\n",
         "wrong offsets": data + table + b"startxref\n%d\n%%%%EOF\n" % len(data),
     }
+
+
+def unstated_files() -> dict[str, bytes]:
+    """One-page files whose startxref names no offset, and whose table cannot be found
+    without one."""
+    data = b"%PDF-1.7\n"
+    offsets = []
+    for number, body in enumerate(BODIES, 1):
+        offsets.append(len(data))
+        data += b"%d 0 obj\n%b\nendobj\n" % (number, body)
+    rows = b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    # A table whose keyword is damaged, so that looking for one finds none.
+    table = b"xreF\n0 5\n0000000000 65535 f \n" + rows + TRAILER
+    return {
+        "startxref without a number": data + table + b"startxref\nABC\n%%EOF\n",
+        "startxref without a line": data + table + b"startxref\n\n%%EOF\n",
+        "startxref -1": data + table.replace(b"xreF", b"xref") + b"startxref\n-1\n%%EOF\n",
+        "startxref in a comment only": data + b"% the startxref keyword\n",
+    }
+
+
+def resaved_file(
+    *, streams: bool = False, start: int = 0, previous: int = 0, prefix: bytes = b""
+) -> bytes:
+    """A file saved three times: its page says Before at 9 by 9, then Between at 120 by 80,
+    then TEXT. Each save has a section, tables or streams; start is added to the last
+    startxref and previous to the last /Prev."""
+
+    def content(text: bytes) -> bytes:
+        shown = b"BT /F 12 Tf 2 4 Td (%b) Tj ET" % text
+        return stream(b"/Length %d" % len(shown), shown)
+
+    saves: tuple[dict[int, bytes], ...] = (
+        {
+            1: BODIES[0],
+            2: BODIES[1],
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox 5 0 R/Contents 4 0 R"
+            b"/Resources<</Font<</F 6 0 R>>>>>>",
+            4: content(b"Before"),
+            5: b"[0 0 9 9]",
+            6: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+        },
+        {4: content(b"Between"), 5: BODIES[3]},
+        {4: content(TEXT.encode())},
+    )
+    data = b"%PDF-1.7\n"
+    sections: list[int] = []
+    for save, bodies in enumerate(saves):
+        offsets = {}
+        for number, body in bodies.items():
+            offsets[number] = len(data)
+            data += b"%d 0 obj\n%b\nendobj\n" % (number, body)
+        last = save == len(saves) - 1
+        link = b""
+        if sections:
+            link = b"/Prev %d" % (sections[-1] + (previous if last else 0))
+        sections.append(len(data))
+        if streams:
+            number = 7 + save
+            offsets[number] = len(data)
+            rows = b"".join(b"\x01%b\x00" % offsets[key].to_bytes(2) for key in sorted(offsets))
+            index = b" ".join(b"%d 1" % key for key in sorted(offsets))
+            dictionary = b"/Type/XRef/Size 10/W[1 2 1]/Index[%b]/Root 1 0 R%b/Length %d" % (
+                index,
+                link,
+                len(rows),
+            )
+            data += b"%d 0 obj\n%b\nendobj\n" % (number, stream(dictionary, rows))
+        else:
+            data += b"xref\n"
+            if not save:
+                data += b"0 1\n0000000000 65535 f \n"
+            for number in sorted(offsets):
+                data += b"%d 1\n%010d 00000 n \n" % (number, offsets[number])
+            data += b"trailer\n<</Root 1 0 R/Size 7%b>>\n" % link
+        data += b"startxref\n%d\n%%%%EOF\n" % (sections[-1] + (start if last else 0))
+    return prefix + data
+
+
+def resaved_files() -> dict[str, bytes]:
+    """resaved_file with its offsets wrong in each way, by how its sections are written."""
+    found = {}
+    for streams in (False, True):
+        kind = "streams" if streams else "tables"
+        # Where each save's section is, as each save's startxref gives it.
+        stated = re.findall(rb"startxref\n(\d+)", resaved_file(streams=streams))
+        first, second, third = (int(offset) for offset in stated)
+        found |= {
+            f"{kind}, startxref a few bytes late": resaved_file(streams=streams, start=3),
+            f"{kind}, startxref a few bytes early": resaved_file(streams=streams, start=-3),
+            f"{kind}, startxref nearer the second save's section": resaved_file(
+                streams=streams, start=(second - third) * 2 // 3
+            ),
+            f"{kind}, startxref nearer the first save's section": resaved_file(
+                streams=streams, start=first - third + 20
+            ),
+            f"{kind}, startxref 3": resaved_file(streams=streams, start=3 - third),
+            f"{kind}, the last /Prev nearer the first save's section": resaved_file(
+                streams=streams, previous=(first - second) * 2 // 3
+            ),
+            f"{kind}, the last /Prev nearer the last save's section": resaved_file(
+                streams=streams, previous=(third - second) * 2 // 3
+            ),
+        }
+        for length in (40, (third - second) * 2 // 3, third - first - 20, 900):
+            found[f"{kind}, {length} bytes before the header"] = resaved_file(
+                streams=streams, prefix=(b"Content-Type: application/pdf\r\n" * 40)[:length]
+            )
+    return found
+
+
+def resaved_page(data: bytes) -> tuple[object, ...]:
+    """The page's text and size, and whether the document says its table was recovered."""
+    try:
+        with PdfDocument.open(data) as document:
+            pages = [
+                ("".join(run.text for run in page.chars), page.width, page.height)
+                for page in document.pages
+            ]
+            return (*pages, document.xref_was_recovered)
+    except Exception as error:  # noqa: BLE001
+        return (f"{type(error).__name__}: {error}",)
 
 
 def page_sizes(data: bytes) -> list[tuple[float, float]] | str:
@@ -151,6 +283,21 @@ def main() -> int:
                 found = page_sizes(data)
                 if found != [(120, 80)]:
                     failures.append(f"{table}, obj{separator!r}, {ending!r}: {found}")
+    for startxref, data in unstated_files().items():
+        count += 1
+        found = page_sizes(data)
+        if found != [(120, 80)]:
+            failures.append(f"{startxref}: {found}")
+    for streams in (False, True):
+        count += 1
+        whole = resaved_page(resaved_file(streams=streams))
+        if whole != ((TEXT, 120, 80), False):
+            failures.append(f"a file saved three times, streams {streams}: {whole}")
+    for offsets, data in resaved_files().items():
+        count += 1
+        page = resaved_page(data)
+        if page != ((TEXT, 120, 80), True):
+            failures.append(f"a file saved three times, {offsets}: {page}")
     for table, data in files(b"x", b"\nendobj\n").items():
         count += 1
         found = page_sizes(data)

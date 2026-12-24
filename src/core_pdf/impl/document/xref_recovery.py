@@ -13,8 +13,9 @@ from collections.abc import Callable, Iterator, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from core_pdf.impl.base.diagnostics import MALFORMED, report
 from core_pdf.impl.base.exceptions import PdfParseError, PdfUnsupportedError
-from core_pdf.impl.base.types import MISSING, PdfReference
+from core_pdf.impl.base.types import MISSING, PdfByteBuffer, PdfReference
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.document.page_tree import (
     MAX_PAGE_TREE_DEPTH,
@@ -38,12 +39,14 @@ from core_pdf.impl.spec.s_07_filters.errors import FilterError
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict, PdfObject, ResolvedObjectCache
 from core_pdf.impl.spec.s_07_syntax.xref import (
+    ParsedXRefSection,
     PdfXRefEntry,
     XRefRevision,
     XRefSectionReader,
     iter_xref_revisions,
     merge_xref_sections,
 )
+from core_pdf.impl.spec.standards import SemanticContext
 lazy from core_pdf_cythonized._markers import markers_present, security_marker_present
 
 if TYPE_CHECKING:
@@ -110,14 +113,18 @@ def scan_xref(self: PdfDocument[Any]) -> None:
 
 def scan_xref_sections(self: PdfDocument[Any]) -> None:
     data = self.raw_data
+    # A startxref that names no offset a section can be at leaves the file without its
+    # sections, as one that is absent does: the objects are found by scanning.
+    recovery_reason = None
     try:
         start = XRefScanner.find_startxref(data, semantic_context=self.xref_context)
-    except ValueError as exc:
-        raise PdfParseError("invalid xref section") from exc
-    if start is None and b"startxref" in data:
-        raise PdfParseError("missing startxref")
-    if start is not None and start < 0:
-        raise PdfParseError("invalid xref section")
+    except ValueError:
+        start, recovery_reason = None, "invalid xref section"
+    else:
+        if start is None and b"startxref" in data:
+            recovery_reason = "missing startxref"
+        elif start is not None and start < 0:
+            start, recovery_reason = None, "invalid xref section"
 
     brute_forced: dict[int, PdfXRefEntry] | None = None
 
@@ -127,14 +134,19 @@ def scan_xref_sections(self: PdfDocument[Any]) -> None:
             brute_forced = self.brute_force_xref()
         return brute_forced
 
-    recovery_reason = None
     if start is not None:
         try:
-            read_section = partial(
-                XRefScanner.recover_section_at, data, semantic_context=self.xref_context
-            )
+            read_section = SectionReader(data, self.xref_context, self.pdf_header_offset)
             with reading_input():
                 revisions = self.read_xref_revisions(start, read_section, brute_force)
+                if read_section.moved:
+                    self.xref_was_recovered = True
+                    left_out = read_section.section_not_read()
+                    if left_out is not None:
+                        raise PdfParseError(
+                            "a cross-reference section is not at its stated offset, and those "
+                            f"read in its place leave out the one at byte {left_out}"
+                        )
                 self.xref = merge_xref_sections(revision.entries for revision in revisions)
                 self.trailer_dict = self.merge_revision_trailers(revisions)
                 self.repair_stale_xref_offsets(brute_force)
@@ -171,6 +183,84 @@ def scan_xref_sections(self: PdfDocument[Any]) -> None:
     catalog_ref = self.infer_catalog_root()
     self.trailer_dict = {"Root": catalog_ref} if catalog_ref is not None else {}
     self.trailer_dict = self.merge_recovered_trailer_metadata(self.trailer_dict)
+
+
+class SectionReader:
+    """Reads the cross-reference section at an offset the file states, or the one it means.
+
+    With bytes before the %PDF- header, an offset that holds no section counted from the
+    start of the file is counted from the header, as qpdf, poppler and MuPDF count every
+    offset of such a file. Failing that, the section nearest the offset is taken, which
+    covers an offset a few bytes out. That one may belong to another save than the offset
+    meant: a file saved again has a section for each save (ISO 32000-2 7.5.6), and one
+    read in another's place opens the file as it was before a later save. So a document
+    whose sections were not all where they were stated to be is read from them only when
+    they are all the file has, which section_not_read tells; qpdf, poppler and MuPDF
+    rebuild the table from the objects whenever an offset holds no section.
+    """
+
+    __slots__ = ("context", "data", "header_offset", "moved", "read")
+
+    def __init__(
+        self, data: PdfByteBuffer, context: SemanticContext | None, header_offset: Callable[[], int]
+    ) -> None:
+        self.data = data
+        self.context = context
+        self.header_offset = header_offset
+        # Whether a section was read from somewhere other than its stated offset, and
+        # where each section read is.
+        self.moved = False
+        self.read: set[int] = set()
+
+    def __call__(self, offset: int, /, *, stream_only: bool = False) -> ParsedXRefSection:
+        try:
+            section = XRefScanner.parse_section_at(
+                self.data, offset, stream_only=stream_only, semantic_context=self.context
+            )
+        except PdfParseError:
+            self.moved = True
+            section = self.section_meant(offset, stream_only)
+        self.read.add(section.offset)
+        return section
+
+    def section_meant(self, offset: int, stream_only: bool) -> ParsedXRefSection:
+        shift = self.header_offset()
+        if shift:
+            try:
+                section = XRefScanner.parse_section_at(
+                    self.data,
+                    offset + shift,
+                    stream_only=stream_only,
+                    semantic_context=self.context,
+                )
+            except PdfParseError:
+                pass
+            else:
+                report(
+                    MALFORMED,
+                    "xref",
+                    "a cross-reference section is at its stated offset counted from the "
+                    "%PDF- header, which bytes precede",
+                )
+                return section
+        return XRefScanner.recover_section_at(
+            self.data, offset, stream_only=stream_only, semantic_context=self.context
+        )
+
+    def section_not_read(self) -> int | None:
+        """The offset of a cross-reference section of the file that was not read, or None
+        when the sections read are all it has."""
+        data = self.data
+        for candidate in XRefScanner.find_nearby_sections(data, len(data), window=len(data)):
+            if candidate in self.read:
+                continue
+            try:
+                with reading_input():
+                    XRefScanner.parse_section_at(data, candidate, semantic_context=self.context)
+            except UNREADABLE_XREF:
+                continue
+            return candidate
+        return None
 
 
 def read_xref_revisions(
