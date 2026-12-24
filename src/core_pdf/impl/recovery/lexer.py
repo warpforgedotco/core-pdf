@@ -9,6 +9,7 @@ from collections.abc import Callable
 from copy import replace
 from typing import Any, ClassVar
 
+from core_pdf.impl.base.diagnostics import MALFORMED, report
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.types import MISSING, PdfByteBuffer, PdfName, PdfReference, PdfString
 from core_pdf.impl.graphics.stream_decoding import decode_stream_data
@@ -420,6 +421,10 @@ class PdfLexer(ScannedLexer):
     def note_irregular_dictionary(self) -> None:
         if self.on_irregular_dictionary is not None:
             self.on_irregular_dictionary(self)
+        else:
+            # A resolver's lexer tells its resolver, which keeps the objects' numbers. One
+            # reading a content stream has no object to name.
+            report(MALFORMED, "object", "a dictionary repeats a key or was repaired")
 
     def dictionary_end_length(self, pos: int) -> int:
         length = super().dictionary_end_length(pos)

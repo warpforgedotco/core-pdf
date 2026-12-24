@@ -9,6 +9,7 @@ from math import isfinite
 from typing import TYPE_CHECKING, Any, cast
 
 from core_pdf.impl.base.caches import IdentityCache
+from core_pdf.impl.base.diagnostics import LIMIT, MALFORMED, report, report_error
 from core_pdf.impl.base.geometry import clamp01, intersect_bbox, transform_bbox
 from core_pdf.impl.base.glyphs import GlyphObservation
 from core_pdf.impl.base.runs import TextRun
@@ -225,6 +226,13 @@ class CaptureStreamExecutor(ContentStreamExecutor):
     max_depth = 10
 
     def reject_reentry(self, frame: ContentStreamFrame) -> bool:
+        limit = self.max_depth
+        if limit is not None and frame.depth > limit:
+            report(LIMIT, "content-stream", f"content nested more than {limit} deep was not run")
+        elif self.work.exhausted:
+            report(LIMIT, "content-stream", "content past the page's work limit was not run")
+        else:
+            report(MALFORMED, "content-stream", "a content stream runs itself")
         return True
 
     def enter(self, frame: ContentStreamFrame) -> bool:
@@ -301,6 +309,8 @@ class CaptureStreamExecutor(ContentStreamExecutor):
     def handle_parse_error(self, frame: ContentStreamFrame, error: PdfParseError) -> None:
         if not frame.is_form:
             raise error
+        # A form that cannot be decoded, or read to its end, keeps what it painted.
+        report_error("xobject", error)
 
 
 def colorimetric_space(space: ColorSpace | None) -> bool:

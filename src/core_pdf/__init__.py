@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from core_pdf.impl import install_lazy_module_exports
 
 if TYPE_CHECKING:
+    from core_pdf.impl.base.diagnostics import Diagnostic
     from core_pdf.impl.base.exceptions import (
         PdfContractError,
         PdfDecryptionError,
@@ -57,6 +58,7 @@ EXPORTS = {
     "PdfRasterFontProvider": ("core_pdf.impl.fonts.fallback", "PdfRasterFontProvider"),
     "PdfRasterFontRequest": ("core_pdf.impl.fonts.fallback", "PdfRasterFontRequest"),
     "PdfError": ("core_pdf.impl.base.exceptions", "PdfError"),
+    "Diagnostic": ("core_pdf.impl.base.diagnostics", "Diagnostic"),
     "PdfContractError": ("core_pdf.impl.base.exceptions", "PdfContractError"),
     "AssociatedFile": ("core_pdf.impl.output.model", "AssociatedFile"),
     "AssociatedFileOwner": ("core_pdf.impl.output.model", "AssociatedFileOwner"),
@@ -98,6 +100,7 @@ __all__ = (
     "SavedPdf",
     "PdfDocument",
     "PdfError",
+    "Diagnostic",
     "PdfContractError",
     "AssociatedFile",
     "AssociatedFileOwner",

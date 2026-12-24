@@ -9,6 +9,7 @@ from copy import replace
 from typing import TYPE_CHECKING, Any, cast
 
 from core_pdf.impl.base.collector import pauses_collector
+from core_pdf.impl.base.diagnostics import Recording, records
 from core_pdf.impl.base.exceptions import ExtractionScope, PdfParseError
 from core_pdf.impl.base.geometry import clamp01, normalize_rect, rect_tuple
 from core_pdf.impl.base.raw_records import RawAnnotation, RawLink
@@ -289,8 +290,8 @@ class PdfPage:
         queue: deque[object] = deque()
         try:
             contents = self.document.resolver.resolve(self.contents)
-        except PdfParseError:
-            return ()
+        except PdfParseError as error:
+            return self.document.recovery.reject(error, "content-stream", ())
         if isinstance(contents, (list, tuple)):
             queue.extend(contents)
         elif contents is not None:
@@ -303,7 +304,8 @@ class PdfPage:
         while queue:
             try:
                 stream = self.document.resolver.resolve(queue.popleft())
-            except PdfParseError:
+            except PdfParseError as error:
+                self.document.recovery.reject(error, "content-stream", None)
                 continue
             if isinstance(stream, (list, tuple)):
                 if id(stream) not in expanded:
@@ -495,7 +497,12 @@ class PdfPage:
     def structured_view(self) -> Page:
         return self.extract()
 
+    def recording(self) -> Recording:
+        """The time this page is being read: see PdfDocument.recording."""
+        return self.document.recording(self.page_number)
+
     @pauses_collector
+    @records
     def extract(self) -> Page:
         with self.document.acquire_operation() as operation:
             context = ExtractionScope(cancelled=lambda: operation.cancelled)
@@ -577,6 +584,7 @@ class PdfPage:
         return tuple(images)
 
     @pauses_collector
+    @records
     def render(self, options: RenderOptions | None = None) -> Any:
         options = options or RenderOptions()
         fields: tuple[RawFormField, ...] = ()

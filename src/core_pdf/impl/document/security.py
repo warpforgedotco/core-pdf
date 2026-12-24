@@ -204,6 +204,7 @@ def negotiate_security(self: PdfDocument[Any], password: str | bytes) -> None:
     header = self._standards
     context = header.context if legacy_name_context(header.context) else None
     self.resolver = ObjectResolver(self.raw_data, self.xref, semantic_context=context)
+    self.resolver.diagnostics = self._diagnostics
     self.rescan_xref()
     if legacy_name_context(context):
         selected = bootstrap_security_context(header, self.raw_data, self.xref, self.trailer_dict)
@@ -245,6 +246,7 @@ def negotiate_security(self: PdfDocument[Any], password: str | bytes) -> None:
         self.resolver.close()
         self.decipher = None
         self.resolver = ObjectResolver(self.raw_data, self.xref, semantic_context=selected)
+        self.resolver.diagnostics = self._diagnostics
         self.rescan_xref()
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
+from core_pdf.impl.base.diagnostics import LIMIT, MALFORMED, report
 from core_pdf.impl.base.types import MISSING, MissingObject
 from core_pdf.impl.capture.records import PatternPaint, ShadingPattern, TilingPattern
 from core_pdf.impl.graphics.color import color_operands_to_cmyk, color_operands_to_srgb
@@ -318,7 +319,15 @@ def capture_pattern(self: TextState, pattern: object) -> PatternPaint | None:
         # names it twice.
         active = self.caches.capture_active_cells
         cell_key = id(pattern.stream)
-        if cell_key in active or len(active) >= MAX_NESTED_CELLS:
+        if cell_key in active:
+            report(MALFORMED, "pattern", "a tiling pattern's cell is painted with the pattern")
+            return None
+        if len(active) >= MAX_NESTED_CELLS:
+            report(
+                LIMIT,
+                "pattern",
+                f"a pattern nested more than {MAX_NESTED_CELLS} cells deep was not painted",
+            )
             return None
         active.add(cell_key)
         nested = self.nested_capture_state()

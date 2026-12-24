@@ -8,6 +8,7 @@ from typing import Any
 lazy import numpy
 
 from core_pdf.impl.base.arrays import UInt8Array
+from core_pdf.impl.base.diagnostics import LIMIT, report
 from core_pdf.impl.base.geometry import intersect_bbox
 from core_pdf.impl.capture.records import CapturedPath, CapturedSubpath
 from core_pdf.impl.spec.citations import cites
@@ -59,6 +60,7 @@ def dash_subpath(
     if not lengths or not 0.0 < total < math.inf:
         return [subpath]
     if total * pixels_per_unit < MIN_DASH_PERIOD_PIXELS and pixels_per_unit > 0.0:
+        report(LIMIT, "dash-pattern", "a dash pattern shorter than half a pixel was drawn solid")
         return [subpath]
     points = subpath.points
     if len(points) < 2:
@@ -66,6 +68,11 @@ def dash_subpath(
     vertices = [*points, points[0]] if subpath.closed and points[-1] != points[0] else points
     length = sum(math.dist(start, end) for start, end in zip(vertices, vertices[1:]))
     if not length * len(lengths) <= MAX_SUBPATH_DASHES * 2 * total:
+        report(
+            LIMIT,
+            "dash-pattern",
+            f"a line of more than {MAX_SUBPATH_DASHES} dashes was drawn solid",
+        )
         return [subpath]
     phase = float(dash_pattern[1]) % total
     index = 0

@@ -7,7 +7,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-from core_pdf.impl.spec.s_07_filters.errors import FilterParseError, FilterUnsupportedError
+from core_pdf.impl.spec.s_07_filters.errors import (
+    FilterLimitError,
+    FilterParseError,
+    FilterUnsupportedError,
+)
 lazy from core_pdf.impl.jbig2.bitmap import compose_packed_bitmap_data, uint8_matrix_view
 
 JBIG2_PAGE_INFO = 48
@@ -101,7 +105,7 @@ class JBIG2Image:
         if width <= 0 or height <= 0:
             raise FilterParseError("invalid JBIG2 image dimensions")
         if width * height > MAX_JBIG2_PIXELS:
-            raise FilterUnsupportedError("JBIG2 image is too large to decode")
+            raise FilterLimitError("JBIG2 image is too large to decode")
         stride = (width + 7) // 8
         return cls(width=width, height=height, stride=stride, data=bytearray(stride * height))
 
@@ -283,7 +287,7 @@ class JBIG2PageDecoder:
     def include_region(self, region: JBIG2Region) -> None:
         self.region_pixels += max(region.width, 0) * max(region.height, 0)
         if self.region_pixels > MAX_JBIG2_PIXELS:
-            raise FilterUnsupportedError("JBIG2 regions are too large to decode")
+            raise FilterLimitError("JBIG2 regions are too large to decode")
         self.max_x = max(self.max_x, region.x + region.width)
         self.max_y = max(self.max_y, region.y + region.height)
         self.ensure_image(self.max_x, self.max_y)

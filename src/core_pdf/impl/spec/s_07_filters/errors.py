@@ -22,6 +22,11 @@ class FilterUnsupportedError(FilterError):
     pass
 
 
+class FilterLimitError(FilterUnsupportedError):
+    """A stream that decodes to more than this reader takes: the data may be sound, so it is
+    not a FilterParseError, and it is a FilterUnsupportedError to what catches those."""
+
+
 class PredictorError(ValueError):
     pass
 
@@ -32,6 +37,7 @@ class UnsupportedPngFilterError(PredictorError):
 
 __all__ = (
     "FilterError",
+    "FilterLimitError",
     "FilterParseError",
     "FilterUnsupportedError",
     "PredictorError",

@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from itertools import batched
 from typing import ClassVar, cast
 
+from core_pdf.impl.base.diagnostics import MALFORMED, report
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.types import PdfByteBuffer
 from core_pdf.impl.base.values import recover_pdf_name
@@ -593,11 +594,18 @@ class XRefScanner(xref.XRefScanner):
                 if nearby == start:
                     continue
                 try:
-                    return cls.parse_section_at(
+                    section = cls.parse_section_at(
                         data, nearby, stream_only=stream_only, semantic_context=semantic_context
                     )
                 except PdfParseError:
                     continue
+                report(
+                    MALFORMED,
+                    "xref",
+                    "a cross-reference section is not at its stated offset and was found "
+                    f"near it: {original_error}",
+                )
+                return section
             raise original_error
 
     @staticmethod

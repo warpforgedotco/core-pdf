@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from core_pdf.impl.base.diagnostics import report_error
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.fonts.program_base import NULL_PROGRAM, GlyphProgram
 from core_pdf.impl.fonts.program_cff import CFFFont
@@ -117,7 +118,8 @@ def font_program_for_pdf_font(font: dict[str, Any]) -> GlyphProgram | None:
         try:
             with reading_input("font program"):
                 program = loader(inputs)
-        except PdfParseError:
+        except PdfParseError as error:
+            report_error("font-program", error)
             continue
         if program is not None:
             return program

@@ -109,6 +109,34 @@ the annotation it replies to (`in_reply_to`, `/IRT`) and how (`reply_type`, `R` 
 from `/RT`), a markup annotation's `popup`, and a pop-up's `popup_parent` (12.5.6.2,
 12.5.6.14): indexes in `Page.annotations`, which JSON gives as annotation ids.
 
+## Diagnostics
+
+A file with a malformed object, a stream that cannot be decoded, or content past one of
+core's limits is still read: the object is declined and the rest kept. `PdfDocument.diagnostics`
+lists what was declined, so that a page that is empty can be told from a page that could
+not be read. It is a tuple of `Diagnostic`, in the order each was first met, and it grows as
+pages are read, since a page's damage is met when the page is captured, extracted or drawn.
+
+Each `Diagnostic` has a `kind`, a `context` naming what was being read (`content-stream`,
+`image`, `font-program`, `xref`, `object`, an operator's operands, ...), a `message`, the
+`page` it was met on (from 1, `None` outside a page), and a `count` of how many times it was
+met. The kinds:
+
+- `malformed`: the file breaks a rule of its format and was read as other readers read it,
+  which may lose nothing (a colour set with `sc` in a space that calls for `scn`) or may
+  lose the object (an outline item with no valid destination, a rebuilt cross-reference
+  table).
+- `unreadable`: a stream, image or font program could not be decoded, because it is damaged
+  or uses something core does not implement, and was left out.
+- `limit`: something is past a limit of this reader and was left out or simplified: content
+  nested or repeated past the page's work limit, an image or stream that decodes to more
+  than core takes, a dash pattern too fine to draw.
+
+A file that keeps to the format and to the limits has no diagnostics. At most 1,024
+distinct diagnostics are kept for a document; a last `limit` entry counts the rest. Not
+every place that reads around damage reports yet: the font readers' fallbacks for a broken
+table and the non-finite numbers a path or matrix may hold are not recorded.
+
 ## Associated and embedded files
 
 `Document.associated_files` lists the files that `AF` arrays (ISO 32000-2 14.13, PDF 2.0,

@@ -400,6 +400,9 @@ def recovered_page_nodes(self: PdfDocument[Any]) -> list[PageNode]:
     discovered = list(self.discover_page_nodes())
     if discovered:
         self.page_tree_was_recovered = True
+        self.recovery.malformed(
+            "the page tree could not be read: its pages were found by scanning", "page-tree"
+        )
     return discovered
 
 

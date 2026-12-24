@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterator
 from typing import Literal
 
+from core_pdf.impl.base.diagnostics import report_error
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.types import PdfName
 from core_pdf.impl.spec.exceptions import reading_input
@@ -192,6 +193,7 @@ class ContentFallback:
                 # that whoever catches this knows how far the stream was read.
                 lexer.pos = start
                 raise
+            report_error("content-stream", error)
             lexer.pos = resumed
             if kind == "inline-image":
                 operands.clear()

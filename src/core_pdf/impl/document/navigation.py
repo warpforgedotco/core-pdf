@@ -105,7 +105,9 @@ def walk_outlines(
                 malformed("invalid outline child")
                 current = current.get("Next")
                 continue
-            if id(first) not in seen:
+            if id(first) in seen:
+                malformed("outline item listed twice")
+            else:
                 result.extend(
                     self.walk_outlines(first, level + 1, page_lookup=page_lookup, seen=seen)
                 )

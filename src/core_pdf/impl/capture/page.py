@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from core_pdf.impl.base.collector import pauses_collector
+from core_pdf.impl.base.diagnostics import records
 from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.geometry import normalize_rect, transform_bbox
 from core_pdf.impl.base.raw_records import RawAnnotation, RawFormField
@@ -182,6 +183,7 @@ def capture_annotation_appearances(
 
 
 @pauses_collector
+@records
 def capture_page_program(
     page: PdfPage,
     *,

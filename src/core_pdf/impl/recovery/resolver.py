@@ -7,6 +7,7 @@ from typing import Any, overload
 
 import core_pdf.impl.spec.s_07_syntax.lexer
 import core_pdf.impl.spec.s_07_syntax.resolver
+from core_pdf.impl.base.diagnostics import MALFORMED, Diagnostics
 from core_pdf.impl.base.exceptions import PdfDecryptionError, PdfParseError, PdfUnsupportedError
 from core_pdf.impl.base.types import MISSING, PdfReference, PdfString
 from core_pdf.impl.base.values import (
@@ -34,6 +35,7 @@ LEXER_POOL_LIMIT = 8
 
 class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
     __slots__ = (
+        "diagnostics",
         "irregular_dictionaries",
         "lexer_pool",
         "parsed_objects",
@@ -44,6 +46,8 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.lexer_pool: list[PdfLexer] | None = []
+        # Where an object that had to be looked for is recorded: its document's diagnostics.
+        self.diagnostics: Diagnostics | None = None
         # The indirect objects whose dictionaries repeat a key or needed recovery, as their
         # lexers note them.
         self.irregular_dictionaries: set[tuple[int, int]] = set()
@@ -127,8 +131,16 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
             return lexer.parse_indirect_object()
         except PdfDecryptionError, PdfUnsupportedError:
             raise
-        except Exception:
-            return self.recover_indirect_object(lexer, offset, expected_reference)
+        except Exception as error:
+            recovered = self.recover_indirect_object(lexer, offset, expected_reference)
+            if self.diagnostics is not None:
+                self.diagnostics.record(
+                    MALFORMED,
+                    "object",
+                    f"object {expected_reference.object_number} could not be read at its "
+                    f"offset and was looked for near it: {error}",
+                )
+            return recovered
 
     def load_compressed_object(self, ref: PdfReference, entry: PdfXRefEntry) -> object:
         stream_number = entry.object_stream

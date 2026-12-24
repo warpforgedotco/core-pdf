@@ -8,6 +8,7 @@ from copy import replace
 from typing import TYPE_CHECKING
 
 from core_pdf.impl.base.caches import BoundedDict, IdentityCache
+from core_pdf.impl.base.diagnostics import report_error
 from core_pdf.impl.base.geometry import clamp01
 from core_pdf.impl.base.types import MISSING, MissingObject
 from core_pdf.impl.base.values import recover_pdf_name
@@ -306,7 +307,8 @@ class RecoveringTextState(ContentInterpreter):
             self.normalized_colors.put(cache_key, normalized)
         return normalized
 
-    def reject[T](self, error: Exception, context: str, fallback: T) -> T:  # noqa: ARG002
+    def reject[T](self, error: Exception, context: str, fallback: T) -> T:
+        report_error(context, error)
         return fallback
 
     def matrix_fallback(self, value: object, context: str) -> Matrix | None:

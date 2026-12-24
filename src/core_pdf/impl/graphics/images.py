@@ -11,6 +11,7 @@ from typing import Any
 lazy import numpy
 
 from core_pdf.impl.base.arrays import readonly
+from core_pdf.impl.base.diagnostics import report_error
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.graphics.color import convert_cmyk, convert_image_data
 from core_pdf.impl.graphics.color_spec import ColorSpace, parse_color_space, raw_color_space_paints
@@ -187,7 +188,8 @@ def decode_mask(source: ImageSource) -> DecodedRaster | None:
         return None
     try:
         decoded = decode_stream_data(source.raw, source.dictionary)
-    except FilterError:
+    except FilterError as error:
+        report_error("image", error)
         return None
     row_bytes = (width + 7) // 8
     if len(decoded) < row_bytes * height:
@@ -411,7 +413,8 @@ def decode_image_samples(
     if bits_per_component == 16:
         try:
             return chain.decoded()
-        except Exception:
+        except Exception as error:
+            report_error("image", error)
             return None
     expected_gray = width * height
     expected_rgb = expected_gray * 3
@@ -425,7 +428,8 @@ def decode_image_samples(
         return raw
     try:
         decoded = chain.decoded()
-    except Exception:
+    except Exception as error:
+        report_error("image", error)
         return None
     if len(decoded) in {expected_gray, expected_rgb, expected_source}:
         return decoded

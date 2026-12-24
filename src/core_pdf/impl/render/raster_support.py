@@ -13,6 +13,7 @@ lazy import numpy
 
 from core_pdf.impl.base.arrays import UInt8Array, uint8_image_view
 from core_pdf.impl.base.caches import ByteBudgetCache, IdentityCache
+from core_pdf.impl.base.diagnostics import UNREADABLE, report, report_error, reported
 from core_pdf.impl.base.geometry import clamp01, rect_tuple
 from core_pdf.impl.base.types import MISSING, MissingObject
 from core_pdf.impl.capture.records import (
@@ -22,7 +23,12 @@ from core_pdf.impl.capture.records import (
     TilingPattern,
 )
 from core_pdf.impl.graphics.device_profiles import cmyk_floats_to_srgb
-from core_pdf.impl.graphics.images import PreparedImage, prepare_cmyk_images, prepare_image
+from core_pdf.impl.graphics.images import (
+    PreparedImage,
+    image_color_space_paints,
+    prepare_cmyk_images,
+    prepare_image,
+)
 from core_pdf.impl.graphics.shading import PreparedShading, ShadingEvaluatorCache, prepare_shading
 from core_pdf.impl.render.blend import (
     BlendOp,
@@ -408,12 +414,25 @@ def prepared_image(resources: RenderResources, source: ImageSource) -> PreparedI
             cached = cache.get(id(source))
             if cached is not None and cached[0] is source:
                 return cached[1]
+    before = reported()
     try:
         prepared = prepare_image(source)
-    except Exception:
+    except Exception as error:
+        report_error("image", error)
         prepared = None
+    if prepared is None and reported() == before and image_paints(source):
+        report(UNREADABLE, "image", "an image could not be decoded and was not drawn")
     cache.store(id(source), (source, prepared), prepared_image_bytes(prepared))
     return prepared
+
+
+def image_paints(source: ImageSource) -> bool:
+    """Whether the image's colour space paints anything: one in a colorant named None does
+    not, and is left out by rule rather than for a fault."""
+    try:
+        return image_color_space_paints(source.dictionary)
+    except Exception:
+        return True
 
 
 def image_placement(item: ImagePaintItem) -> tuple[tuple[float, float], ...] | None:

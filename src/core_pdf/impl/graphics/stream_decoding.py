@@ -44,6 +44,7 @@ from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_filters import codecs, decode_spec, jbig2, predictors
 from core_pdf.impl.spec.s_07_filters.decode_spec import StreamDecodeSpec
 from core_pdf.impl.spec.s_07_filters.errors import (
+    FilterLimitError,
     FilterParseError,
     FilterUnsupportedError,
     PredictorError,
@@ -142,7 +143,7 @@ JPX_CODESTREAM_START = b"\xff\x4f\xff\x51"
 
 def check_image_samples(samples: int, name: str) -> None:
     if samples > MAX_IMAGE_SAMPLES:
-        raise FilterUnsupportedError(f"{name} image is too large to decode")
+        raise FilterLimitError(f"{name} image is too large to decode")
 
 
 @cites(
@@ -679,7 +680,7 @@ def apply_lzw(data: bytes | memoryview, parms: object) -> bytes:
     try:
         return codecs.apply_lzw(data, params, max_output_length=codecs.MAX_DECODED_BYTES)
     except codecs.LzwOutputLimitError as exc:
-        raise FilterUnsupportedError("LZWDecode stream decodes to too much data") from exc
+        raise FilterLimitError("LZWDecode stream decodes to too much data") from exc
     except codecs.IncompleteLzwError as exc:
         return exc.decoded
 
@@ -699,7 +700,7 @@ def bounded_lzw(data: bytes | memoryview) -> bytes:
         if len(decoded) < size:
             return bytes(decoded)
         if size > limit:
-            raise FilterUnsupportedError("LZWDecode stream decodes to too much data")
+            raise FilterLimitError("LZWDecode stream decodes to too much data")
         size *= 16
 
 
@@ -778,7 +779,7 @@ def recover_flate(data: bytes, wbits: int = zlib.MAX_WBITS) -> bytes | None:
         decoder = zlib.decompressobj(wbits)
         decoded = decoder.decompress(data, codecs.MAX_DECODED_BYTES)
         if decoder.unconsumed_tail:
-            raise FilterUnsupportedError("FlateDecode stream decodes to too much data")
+            raise FilterLimitError("FlateDecode stream decodes to too much data")
         decoded += decoder.flush()
         minimum = MIN_TRUNCATED_RAW_FLATE_BYTES if wbits < 0 else 2
         if not decoder.eof and len(data) < minimum:

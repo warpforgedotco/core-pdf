@@ -143,6 +143,9 @@ def scan_xref_sections(self: PdfDocument[Any]) -> None:
                 if root_ref is None or not self.is_valid_catalog_root(root_ref):
                     self.xref.update(brute_force())
                     self.xref_was_recovered = True
+                    self.recovery.malformed(
+                        "the trailer names no catalog: the objects were found by scanning", "xref"
+                    )
                     catalog_ref = self.infer_catalog_root()
                     if catalog_ref is not None:
                         self.trailer_dict = dict(self.trailer_dict)
@@ -157,6 +160,11 @@ def scan_xref_sections(self: PdfDocument[Any]) -> None:
     self.xref_was_recovered = True
     if recovery_reason is not None:
         self.xref_recovery_reason = recovery_reason
+    self.recovery.malformed(
+        "the cross-reference table was rebuilt by scanning the file"
+        + ("" if recovery_reason is None else f": {recovery_reason}"),
+        "xref",
+    )
     if not self.xref:
         self.trailer_dict = {}
         return
@@ -185,6 +193,9 @@ def read_xref_revisions(
             raise
         self.xref_was_recovered = True
         self.xref_recovery_reason = str(error)
+        self.recovery.malformed(
+            f"a cross-reference section was replaced by scanning the file: {error}", "xref"
+        )
         revisions.append(XRefRevision(0, brute_force(), {}))
     return revisions
 
@@ -230,6 +241,9 @@ def repair_stale_xref_offsets(
 
     if repaired:
         self.xref_was_recovered = True
+        self.recovery.malformed(
+            "cross-reference offsets that point at no object were corrected", "xref"
+        )
 
 
 def pdf_header_offset(self: PdfDocument[Any]) -> int:
