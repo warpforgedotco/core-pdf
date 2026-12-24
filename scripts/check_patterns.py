@@ -14,6 +14,12 @@ cell paints there. Pixels within a device pixel and a half of an edge, where cov
 colours, are skipped; every other pixel must match, tiling colours exactly and shading
 colours within 2 of 255 (3 for a shading inside a cell).
 
+Two pages fill with cells a tenth of the size, 14 400 of them, which is more than core paints
+one at a time: it paints a block of them and copies the block (8.7.3.1 lets cells be spaced
+by whole device pixels). They are drawn at six times the scale, where a cell's squares are
+wide enough to have pixels away from an edge, and every seventh row and column is checked:
+the fill must be painted to its far corner, each cell where pattern space puts it.
+
 uv run --all-packages python scripts/check_patterns.py
 """
 
@@ -164,7 +170,8 @@ def document(objects: list[bytes]) -> bytes:
 class Case:
     """A page that places a form with `placement`; the form, with Matrix `form`, runs
     `form_body`, which paints with pattern P (object 6; `extra` objects follow it). reference
-    gives a point of the page the colour it shows, or None, and its distance to an edge."""
+    gives a point of the page the colour it shows, or None, and its distance to an edge. The
+    page is drawn at `scale`, and every `stride`th row and column of it checked."""
 
     def __init__(
         self,
@@ -177,6 +184,8 @@ class Case:
         form: Affine = IDENTITY,
         extra: tuple[bytes, ...] = (),
         tolerance: int = 0,
+        scale: float = 1.0,
+        stride: int = 1,
     ) -> None:
         self.name = name
         self.reference = reference
@@ -186,6 +195,8 @@ class Case:
         self.form = form
         self.extra = extra
         self.tolerance = tolerance
+        self.scale = scale
+        self.stride = stride
 
     def pdf(self) -> bytes:
         resources = (
@@ -220,6 +231,8 @@ def fill_case(
     placement: Affine = IDENTITY,
     form: Affine = IDENTITY,
     side: float = 200.0,
+    scale: float = 1.0,
+    stride: int = 1,
 ) -> Case:
     """Fill a square of the form with the tiling pattern."""
     space = multiply(form, placement)
@@ -243,7 +256,16 @@ def fill_case(
         return tiling.color(px, py), min(edge, tiling.distance_to_edge(px, py) * pattern_scale)
 
     body = paint + b" 0 0 %s %s re f" % (numbers([side]), numbers([side]))
-    return Case(name, reference, tiling.stream(), body, placement=placement, form=form)
+    return Case(
+        name,
+        reference,
+        tiling.stream(),
+        body,
+        placement=placement,
+        form=form,
+        scale=scale,
+        stride=stride,
+    )
 
 
 def shading_stroke_case(
@@ -402,22 +424,38 @@ def cases() -> list[Case]:
         nested_shading_case(
             "shading pattern in a tiling cell, scaled", placement=(1.2, 0, 0, 1.2, 10, 5)
         ),
+        fill_case(
+            "page, 14 400 cells",
+            Tiling(),
+            form=(0.1, 0, 0, 0.1, 30, 30),
+            side=2400.0,
+            scale=6.0,
+            stride=7,
+        ),
+        fill_case(
+            "page, 14 400 cells of a rotated Matrix",
+            Tiling(rotation(20, 0.1, 150, 20)),
+            side=240.0,
+            scale=6.0,
+            stride=7,
+        ),
     ]
 
 
 def check(case: Case) -> tuple[int, int]:
+    scale = case.scale
     with PdfDocument(case.pdf()) as pdf:
-        image = pdf.pages[0].render().rasterize()
+        image = pdf.pages[0].render().rasterize(scale=scale)
     pixels = numpy.frombuffer(bytes(image.pixels), numpy.uint8).reshape(
         image.height, image.width, 4
     )
     checked = failed = 0
-    for row in range(image.height):
-        for column in range(image.width):
-            x = column + 0.5
-            y = SIZE - (row + 0.5)
+    for row in range(0, image.height, case.stride):
+        for column in range(0, image.width, case.stride):
+            x = (column + 0.5) / scale
+            y = SIZE - (row + 0.5) / scale
             expected, edge = case.reference(x, y)
-            if edge < MARGIN:
+            if edge * scale < MARGIN:
                 continue
             checked += 1
             pixel = pixels[row, column]

@@ -233,6 +233,7 @@ class RasterTarget:
     prepared_shading = shading.prepared_shading
     paint_shading = shading.paint_shading
     paint_tiling_pattern = shading.paint_tiling_pattern
+    stamp_tiling_blocks = shading.stamp_tiling_blocks
     stamp_tiling_cells = shading.stamp_tiling_cells
     paint_fill_pattern = shading.paint_fill_pattern
     paint_stroke_pattern = shading.paint_stroke_pattern

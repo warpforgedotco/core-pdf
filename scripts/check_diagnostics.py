@@ -159,6 +159,25 @@ def cases() -> dict[str, tuple[bytes, bool, set[tuple[str, str, int | None]]]]:
             True,
             {("limit", "dash-pattern", 1)},
         ),
+        "a tiling pattern of 80 000 cells in a knockout group, where none can be copied": (
+            document(
+                [TEXT + b"/X Do"],
+                {
+                    6: stream(
+                        b"/Type/XObject/Subtype/Form/BBox[0 0 200 100]"
+                        b"/Group<</S/Transparency/K true>>/Resources<</Pattern<</P 7 0 R>>>>",
+                        b"/Pattern cs /P scn 0 0 200 100 re f",
+                    ),
+                    7: stream(
+                        b"/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 .5 .5]"
+                        b"/XStep .5/YStep .5/Resources<<>>",
+                        b"1 0 0 rg 0 0 .5 .5 re f",
+                    ),
+                },
+            ),
+            True,
+            {("limit", "tiling-pattern", 1)},
+        ),
         "a cross-reference table that is not where startxref says": (
             document([TEXT], startxref=7),
             False,

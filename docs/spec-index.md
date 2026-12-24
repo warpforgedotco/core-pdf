@@ -57,12 +57,13 @@ Features a version introduced, which core reads whatever version a document decl
 | PDF 1.2 | Q, inheritable from the field tree and the AcroForm dictionary, quads variable text | ISO 32000-2 12.7.4.3 (Variable text) | `core_pdf.impl.spec.s_07_document.fields.field_quadding` |
 | PDF 1.2 | S with a pattern as its colour paints the pattern through the stroke's outline | ISO 32000-2 8.7.3.1 (General) | `core_pdf.impl.render.raster_shading.paint_stroke_pattern` |
 | PDF 1.2 | a pattern's space: its Matrix on the parent content stream's default space | ISO 32000-2 8.7.2 (General properties of patterns) | `core_pdf.impl.spec.s_07_content.interpreter.resolve_pattern_color` |
+| PDF 1.2 | a tiling's cells may be spaced by whole device pixels, as TilingType 1 to 3 allow | ISO 32000-2 8.7.3.1 (General) | `core_pdf.impl.render.raster_shading.stamp_tiling_blocks` |
 | PDF 1.2 | a tiling's cells may be spaced by whole device pixels, as TilingType 1 to 3 allow | ISO 32000-2 8.7.3.1 (General) | `core_pdf.impl.render.raster_shading.stamp_tiling_cells` |
 | PDF 1.2 | an overprinting paint leaves the colorants its colour space does not name | ISO 32000-2 8.6.7 (Overprint control) | `core_pdf.impl.graphics.overprint.overprint_marks` |
 | PDF 1.2 | an uncoloured cell is painted in the scn colour, its colour operators ignored | ISO 32000-2 8.7.3.3 (Uncoloured tiling patterns) | `core_pdf.impl.capture.recording.uncolored_cell_state` |
 | PDF 1.2 | f with a pattern as its colour paints the pattern through the path's outline | ISO 32000-2 8.7.3.1 (General) | `core_pdf.impl.render.raster_shading.paint_fill_pattern` |
 | PDF 1.2 | text painted with a pattern colour shows the pattern through the glyphs | ISO 32000-2 9.3.6 (Text rendering mode) | `core_pdf.impl.capture.text_painting.glyph_paint` |
-| PDF 1.2 | tiling cells sit at multiples of XStep and YStep in pattern space, clipped by BBox there | ISO 32000-2 8.7.3.1 (General) | `core_pdf.impl.render.raster_shading.tiling_offsets` |
+| PDF 1.2 | tiling cells sit at multiples of XStep and YStep in pattern space, clipped by BBox there | ISO 32000-2 8.7.3.1 (General) | `core_pdf.impl.render.raster_shading.tiling_lattice` |
 | PDF 1.3 | Background fills the area a shading pattern paints, not one sh paints | ISO 32000-2 8.7.4.3 (Shading dictionaries) | `core_pdf.impl.render.raster_shading.shading_background` |
 | PDF 1.3 | Background holds one colour's components in the shading's colour space | ISO 32000-2 8.7.4.3 (Shading dictionaries) | `core_pdf.impl.graphics.shading.background_components` |
 | PDF 1.3 | Font, an array of a font dictionary and a size, sets the text font as Tf does | ISO 32000-2 8.4.5 (Graphics state parameter dictionaries) | `core_pdf.impl.spec.s_07_content.interpreter.apply_extgstate_font` |
@@ -307,8 +308,9 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - 8.7.2 (General properties of patterns) `core_pdf.impl.spec.s_07_content.interpreter.resolve_pattern_color`: a pattern's space: its Matrix on the parent content stream's default space
 - 8.7.3.1 (General) `core_pdf.impl.render.raster_shading.paint_fill_pattern`: f with a pattern as its colour paints the pattern through the path's outline
 - 8.7.3.1 (General) `core_pdf.impl.render.raster_shading.paint_stroke_pattern`: S with a pattern as its colour paints the pattern through the stroke's outline
+- 8.7.3.1 (General) `core_pdf.impl.render.raster_shading.stamp_tiling_blocks`: a tiling's cells may be spaced by whole device pixels, as TilingType 1 to 3 allow
 - 8.7.3.1 (General) `core_pdf.impl.render.raster_shading.stamp_tiling_cells`: a tiling's cells may be spaced by whole device pixels, as TilingType 1 to 3 allow
-- 8.7.3.1 (General) `core_pdf.impl.render.raster_shading.tiling_offsets`: tiling cells sit at multiples of XStep and YStep in pattern space, clipped by BBox there
+- 8.7.3.1 (General) `core_pdf.impl.render.raster_shading.tiling_lattice`: tiling cells sit at multiples of XStep and YStep in pattern space, clipped by BBox there
 - 8.7.3.3 (Uncoloured tiling patterns) `core_pdf.impl.capture.recording.uncolored_cell_state`: an uncoloured cell is painted in the scn colour, its colour operators ignored
 - 8.7.4.2 (Shading operator) `core_pdf.impl.capture.image_painting.paint_shading`: sh paints in the current user space
 - 8.7.4.3 (Shading dictionaries) `core_pdf.impl.graphics.shading.background_components`: Background holds one colour's components in the shading's colour space
