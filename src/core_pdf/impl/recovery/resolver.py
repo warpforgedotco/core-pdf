@@ -7,7 +7,7 @@ from typing import Any, overload
 
 import core_pdf.impl.spec.s_07_syntax.lexer
 import core_pdf.impl.spec.s_07_syntax.resolver
-from core_pdf.impl.base.diagnostics import MALFORMED, Diagnostics
+from core_pdf.impl.base.diagnostics import MALFORMED, Diagnostics, error_kind
 from core_pdf.impl.base.exceptions import PdfDecryptionError, PdfParseError, PdfUnsupportedError
 from core_pdf.impl.base.types import MISSING, PdfReference, PdfString
 from core_pdf.impl.base.values import (
@@ -23,6 +23,7 @@ from core_pdf.impl.recovery.xref import iter_indirect_object_headers
 from core_pdf.impl.spec.limits import DEFAULT_LIMITS, within
 from core_pdf.impl.spec.s_07_filters import pipeline
 from core_pdf.impl.spec.s_07_filters.decode_spec import StreamDecoder
+from core_pdf.impl.spec.s_07_filters.errors import FilterError
 from core_pdf.impl.spec.s_07_syntax import resources
 from core_pdf.impl.spec.s_07_syntax.resolution import resolve_reference_chain
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
@@ -146,6 +147,35 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
                     f"offset and was looked for near it: {error}",
                 )
             return recovered
+
+    def get_object_stream(
+        self, stream_number: int
+    ) -> core_pdf.impl.spec.s_07_syntax.objects.PdfObjectStream | None:
+        """The object stream of that number. One that cannot be decoded, its data damaged
+        or in a filter core does not have, leaves the objects in it unreadable: that is
+        recorded once, and what asked for one of them is told as it is of an object whose
+        own bytes are damaged, by a PdfParseError, which what reads a document reads around."""
+        with self.lock:
+            failure = self.failed_object_streams.get(stream_number)
+        try:
+            return super().get_object_stream(stream_number)
+        except PdfDecryptionError:
+            raise
+        except (FilterError, PdfParseError) as error:
+            if self.diagnostics is not None and (
+                failure is None or failure[0] is not self.decipher
+            ):
+                self.diagnostics.record(
+                    error_kind(error),
+                    "object-stream",
+                    f"object stream {stream_number} could not be read, and the objects in "
+                    f"it were left out: {error}",
+                )
+            if isinstance(error, PdfParseError):
+                raise
+            raise PdfParseError(
+                f"object stream {stream_number} could not be read: {error}"
+            ) from error
 
     def load_compressed_object(self, ref: PdfReference, entry: PdfXRefEntry) -> object:
         stream_number = entry.object_stream

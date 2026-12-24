@@ -8,7 +8,9 @@ was being read, and the page. A page with nothing wrong must record nothing, a f
 times must be one diagnostic that counts them, and two documents read in turn must each keep
 their own. A document opened with its own limits must be read under them, and a font read
 around must be recorded for every document that has it. A number too large to be one, in
-the content or in a page's box, must leave the text, valid JSON and a diagnostic.
+the content or in a page's box, must leave the text, valid JSON and a diagnostic. An object
+stream that cannot be decoded, its filter one core does not have or its data damaged, must
+leave the objects outside it read, the ones in it left out, and a diagnostic that says so.
 
 uv run --all-packages python scripts/check_diagnostics.py
 """
@@ -535,6 +537,55 @@ def check_numbers() -> list[str]:
     return failures
 
 
+def packed_document(packed: int, dictionary: bytes) -> bytes:
+    """A page of TEXT in a file with a cross-reference stream, whose object of number packed
+    (3 its page, 5 its font) is in object stream 6, which has dictionary's entries too."""
+    bodies = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R"
+        b"/Resources<</Font<</F 5 0 R>>>>>>",
+        4: stream(b"", TEXT),
+        5: FONT,
+    }
+    member = b"%d 0 " % packed
+    bodies[6] = stream(
+        b"/Type/ObjStm/N 1/First %d%b" % (len(member), dictionary), member + bodies.pop(packed)
+    )
+    data = b"%PDF-1.7\n"
+    rows = {packed: b"\x02\x00\x06\x00"}
+    for number, body in sorted(bodies.items()):
+        rows[number] = b"\x01%b\x00" % len(data).to_bytes(2)
+        data += b"%d 0 obj\n%b\nendobj\n" % (number, body)
+    rows[7] = b"\x01%b\x00" % len(data).to_bytes(2)
+    table = b"\x00\x00\x00\xff" + b"".join(rows[number] for number in sorted(rows))
+    section = stream(b"/Type/XRef/Size 8/W[1 2 1]/Root 1 0 R", table)
+    return data + b"7 0 obj\n%b\nendobj\nstartxref\n%d\n%%%%EOF\n" % (section, len(data))
+
+
+def check_object_streams() -> list[str]:
+    failures = []
+    for filtered, dictionary, kind in (
+        ("a filter core does not have", b"/Filter/NoSuchDecode", "unreadable"),
+        ("data that does not decompress", FLATE, "malformed"),
+    ):
+        for packed, held, text in ((5, "font", "Text"), (3, "page", "")):
+            name = f"an object stream of {filtered}, holding the {held}"
+            try:
+                found_text, found = read(packed_document(packed, dictionary))
+            except Exception as error:  # noqa: BLE001
+                failures.append(f"{name}: {type(error).__name__}: {error}")
+                continue
+            if found_text != text or (kind, "object-stream") not in {entry[:2] for entry in found}:
+                failures.append(
+                    f"{name}: text {found_text!r}, diagnostics {sorted(found, key=str)}"
+                )
+    text, found = read(packed_document(5, b""))
+    if text != "Text" or found:
+        failures.append(f"a sound object stream: text {text!r}, diagnostics {found}")
+    return failures
+
+
 def main() -> int:
     failures = []
     for name, (data, draw, expected) in cases().items():
@@ -549,9 +600,10 @@ def main() -> int:
     failures += (
         check_counts() + check_two_documents() + check_limits() + check_fonts() + check_numbers()
     )
+    failures += check_object_streams()
     for failure in failures:
         print(failure)
-    print(f"{len(cases()) + 5} diagnostics checks: {len(failures)} failures")
+    print(f"{len(cases()) + 6} diagnostics checks: {len(failures)} failures")
     return 1 if failures else 0
 
 

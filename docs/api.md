@@ -157,7 +157,9 @@ whole row, ASCII85 data that ends in half an end marker. `function` is a functio
 integer, zero under a negative `N`), whose outputs are zero. A CCITT image whose
 two-dimensional rows start on byte boundaries (`EncodedByteAlign` with a `K` other than 0)
 is not decoded row by row: it has an `unreadable` diagnostic of `image`, and its rows after
-the first may be wrong. The kinds:
+the first may be wrong. `object-stream` is an object stream that
+could not be decoded, whose objects are left out: a page among them is not in the document,
+and a font among them leaves its text read without it. The kinds:
 
 - `malformed`: the file breaks a rule of its format and was read as other readers read it,
   which may lose nothing (a colour set with `sc` in a space that calls for `scn`) or may
