@@ -605,7 +605,14 @@ def rc4_cascade(key: bytes, data: bytes, indexes: range) -> bytes:
 def authenticate_modern(
     config: StandardSecurityConfig, password: str | bytes
 ) -> tuple[bytes, PasswordKind] | None:
-    password_bytes = normalize_password(password, config.revision)
+    try:
+        password_bytes = normalize_password(password, config.revision)
+    except ValueError:
+        # SASLprep has no form for this string (7.6.4.3.3), so no writer that prepares its
+        # passwords made the file with it. One that does not hashed the UTF-8 as it was,
+        # which is what the same password given as bytes is, and what pypdf then tries.
+        assert isinstance(password, str)
+        password_bytes = password.encode("utf-8", "surrogatepass")[:127]
     owner_hash = config.owner_entry[:32]
     owner_validation_salt = config.owner_entry[32:40]
     owner_key_salt = config.owner_entry[40:]

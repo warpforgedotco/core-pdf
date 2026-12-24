@@ -15,6 +15,7 @@ dictionary, sealed with core's own handler and then changed. The cases:
 - RC4 keys of every length the format allows, 40 to 128 bits in steps of 8. qpdf, when
   installed, is a second reader of those files.
 - A stream of a V 4 file whose /DecodeParms array is not as long as its /Filter array.
+- A revision 6 password, given as str, with a code point SASLprep prohibits.
 
 uv run --all-packages python scripts/check_encrypted_reads.py
 """
@@ -308,12 +309,29 @@ def check_decode_parameters() -> list[str]:
     return failures
 
 
+def check_unprepared_passwords() -> list[str]:
+    failures = []
+    # A code point SASLprep has not assigned, and one it prohibits.
+    for password in ("pw\U0001f600", "a\tb"):
+        request = NewEncryption(password.encode(), b"owner", "AES-256")
+        data = document(create_security_handler(request, DOCUMENT_ID))
+        for given in (password, password.encode()):
+            found = read(data, given)[0]
+            if found != "FirstLast":
+                failures.append(f"password {given!r}: {found}")
+        refused = read(data, password + "x")[0]
+        if refused != "PdfPasswordError: Incorrect password":
+            failures.append(f"password {password + 'x'!r}: {refused}")
+    return failures
+
+
 def main() -> int:
     checks = (
         check_damaged_aes,
         check_reserved_permission_bits,
         check_rc4_key_lengths,
         check_decode_parameters,
+        check_unprepared_passwords,
     )
     failures = [failure for check in checks for failure in check()]
     print(f"{len(checks)} kinds of encrypted file: {len(failures)} failures")
