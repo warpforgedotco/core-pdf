@@ -137,8 +137,9 @@ Each `Diagnostic` has a `kind`, a `context` naming what was being read (`content
 on (from 1, `None` outside a page), and a `count` of how many times it was met. A font's
 contexts are `font-program` (its program or one of the program's tables), `font-cmap` (the
 program's character map), `glyph` (one glyph's outline), `tounicode`, `encoding` and `cmap`
-(a CMap that is either). `page-box` is a page's MediaBox or CropBox, and `text` is text
-placed where no layout can use it. The kinds:
+(a CMap that is either). `page-box` is a page's MediaBox or CropBox, `text` is text
+placed where no layout can use it, and `shading` is a shading with a colour that could not
+be found, which is painted up to that colour. The kinds:
 
 - `malformed`: the file breaks a rule of its format and was read as other readers read it,
   which may lose nothing (a colour set with `sc` in a space that calls for `scn`) or may

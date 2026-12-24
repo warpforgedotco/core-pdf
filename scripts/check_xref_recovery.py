@@ -13,6 +13,11 @@ The page's contents are a stream whose Length is a number, or refers to an objec
 after it, and its text must be found whichever it is. One file has its page in an object stream
 whose Length is a reference.
 
+A file saved twice has an object twice, the later one after the earlier (7.5.6). Its page's
+MediaBox is written in each save, as an object of its own or in an object stream, and the
+later one's size must be the page's, whichever way either is written and whatever the
+streams' numbers are.
+
 uv run --all-packages python scripts/check_xref_recovery.py
 """
 
@@ -102,6 +107,32 @@ def text_files() -> dict[str, bytes]:
     }
 
 
+def updated_files() -> dict[str, bytes]:
+    """Files without a table whose MediaBox, object 4, is written twice: [0 0 9 9], then the
+    box the page has."""
+
+    def members(number: int, body: bytes) -> bytes:
+        head = b"%d 0 " % number
+        return stream(b"/Type/ObjStm/N 1/First %d" % len(head), head + body)
+
+    def write(*saves: tuple[int, bytes]) -> bytes:
+        data = b"%PDF-1.7\n"
+        for number, body in (*enumerate(BODIES[:3], 1), *saves):
+            data += b"%d 0 obj\n%b\nendobj\n" % (number, body)
+        return data + b"trailer\n<</Root 1 0 R/Size 10>>\n%%EOF\n"
+
+    old, new = b"[0 0 9 9]", BODIES[3]
+    return {
+        "an object, then an object": write((4, old), (4, new)),
+        "an object, then an object stream": write((4, old), (6, members(4, new))),
+        "an object stream, then an object": write((5, members(4, old)), (4, new)),
+        "an object stream, then another": write((5, members(4, old)), (6, members(4, new))),
+        "an object stream, then one of a lower number": write(
+            (6, members(4, old)), (5, members(4, new))
+        ),
+    }
+
+
 def page_text(data: bytes) -> str:
     try:
         with PdfDocument.open(data) as document:
@@ -130,6 +161,11 @@ def main() -> int:
         text = page_text(data)
         if text != TEXT:
             failures.append(f"{length}: read {text!r}")
+    for saves, data in updated_files().items():
+        count += 1
+        found = page_sizes(data)
+        if found != [(120, 80)]:
+            failures.append(f"an object written twice, {saves}: {found}")
     for byte in ENDS + CONTINUES:
         count += 1
         header = parse_object_marker_prefix(b"7 0 obj" + bytes([byte]), 4)

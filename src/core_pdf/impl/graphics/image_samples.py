@@ -328,7 +328,7 @@ def convert_cie_components(
     values: numpy.ndarray, space: ColorSpace, context: ConversionContext
 ) -> numpy.ndarray | None:
     kind = space.kind
-    white = cs_param_floats(space.params, "WhitePoint", 3, [0.9642, 1, 0.8249])
+    white = cs_param_floats(space.params, "WhitePoint", 3, list(D50_WHITE))
     if kind == "Lab":
         xyz = lab_components_to_xyz(values.astype(numpy.float32), (white[0], white[1], white[2]))
     elif kind == "CalGray":
@@ -519,6 +519,10 @@ SRGB_MATRIX = (
 )
 
 
+# The white of the space d50_xyz_to_srgb converts from, and of a CIE-based space that
+# names none.
+D50_WHITE = (0.9642, 1.0, 0.8249)
+
 D50_TO_D65_MATRIX = (
     (0.955473, -0.023098, 0.063259),
     (-0.028369, 1.009995, 0.021300),
@@ -561,7 +565,14 @@ def calibrated_xyz_to_srgb(
     rendering: ColorRendering,
 ) -> numpy.ndarray[Any, Any]:
     if rendering == DEFAULT_COLOR_RENDERING:
-        return quantize(d50_xyz_to_srgb(xyz.astype(numpy.float32)))
+        values = xyz.astype(numpy.float32)
+        if white != D50_WHITE and min(white) > 0:
+            # RelativeColorimetric, the default intent, takes the space's diffuse white to
+            # the output's (8.6.5.8): each of X, Y and Z by the ratio of the two whites, as
+            # the other intents below do through a Lab profile of the space's white.
+            ratio = numpy.asarray(D50_WHITE, dtype=numpy.float64) / numpy.asarray(white)
+            values = (values * ratio).astype(numpy.float32)
+        return quantize(d50_xyz_to_srgb(values))
     values = xyz
     if use_black_point_compensation(rendering, default=True) and any(black):
         values = compensate_black_point_xyz(values, white, black, (0.0, 0.0, 0.0))

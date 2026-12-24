@@ -209,7 +209,12 @@ class XRefScanner(xref.XRefScanner):
         *,
         semantic_context: SemanticContext | None = None,
     ) -> None:
-        for key, entry in list(entries.items()):
+        # The object streams in the order they are in the file, each member taking the
+        # place of an object of its number written before its stream: a later save writes
+        # an object again after the one it replaces (7.5.6), whether either is in an
+        # object stream or not, and the scan has kept the last of those that are not.
+        written: dict[int, int] = {}
+        for key, entry in sorted(entries.items(), key=lambda item: item[1].offset):
             if len(entries) >= max_entries:
                 return
             if not entry.in_use or entry.object_stream is not None or entry.offset < 0:
@@ -237,11 +242,28 @@ class XRefScanner(xref.XRefScanner):
                 if embedded_num < 0 or embedded_num >= 10000000:
                     continue
                 embedded_key = key_for(embedded_num, 0)
-                if embedded_key in entries:
+                existing = entries.get(embedded_key)
+                if existing is not None and entry.offset <= (
+                    existing.offset
+                    if existing.object_stream is None
+                    else written.get(embedded_key, entry.offset)
+                ):
+                    continue
+                holder = parsed_streams.get(embedded_key)
+                if (
+                    existing is not None
+                    and existing.object_stream is None
+                    and holder is not None
+                    and holder[0] == existing.offset
+                    and recover_pdf_name(holder[1].dictionary.get("Type")) in {"ObjStm", "XRef"}
+                ):
+                    # No save puts a stream in an object stream (7.5.7), and one that held
+                    # objects still holds them: the number is not this member's.
                     continue
                 entries[embedded_key] = PdfXRefEntry(
                     0, 0, True, object_stream=obj_num, index_in_stream=embedded_index
                 )
+                written[embedded_key] = entry.offset
 
     @staticmethod
     def find_startxref(

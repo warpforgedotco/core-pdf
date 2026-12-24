@@ -77,7 +77,7 @@ Features a version introduced, which core reads whatever version a document decl
 | PDF 1.3 | a patch with edge flag 1, 2 or 3 repeats an edge of the previous patch | ISO 32000-2 8.7.4.5.7 (Type 6 (Coons patch mesh) shadings) | `core_pdf.impl.spec.s_08_graphics.shading_mesh.patch_arrays` |
 | PDF 1.3 | an Indexed shading's colours are converted to the base space before interpolation | ISO 32000-2 8.7.4.4 (Colour space: special considerations) | `core_pdf.impl.graphics.shading.indexed_values` |
 | PDF 1.3 | an embedded file's Subtype and Params | ISO 32000-2 7.11.4 (Embedded file streams) | `core_pdf.impl.spec.s_07_document.file_specification.embedded_file_parameters` |
-| PDF 1.3 | axial and radial shadings are computed in shading space, clipped by BBox there | ISO 32000-2 8.7.4.5.3 (Type 2 (axial) shadings) | `core_pdf.impl.render.raster_shading.paint_shading` |
+| PDF 1.3 | axial and radial shadings are computed in shading space, clipped by BBox there | ISO 32000-2 8.7.4.5.3 (Type 2 (axial) shadings) | `core_pdf.impl.render.raster_shading.paint_shading_area` |
 | PDF 1.3 | each vertex of a triangle mesh fills a whole number of bytes | ISO 32000-2 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) | `core_pdf.impl.spec.s_08_graphics.shading_mesh.vertex_fields` |
 | PDF 1.3 | mesh shadings interpolate each triangle's vertex colours, or t, by Gouraud shading | ISO 32000-2 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) | `core_pdf.impl.render.raster_shading.mesh_shading_values` |
 | PDF 1.3 | sh paints in the current user space | ISO 32000-2 8.7.4.2 (Shading operator) | `core_pdf.impl.capture.image_painting.paint_shading` |
@@ -317,7 +317,7 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - 8.7.4.4 (Colour space: special considerations) `core_pdf.impl.graphics.shading.indexed_values`: an Indexed shading's colours are converted to the base space before interpolation
 - 8.7.4.5.2 (Type 1 (function-based) shadings) `core_pdf.impl.render.raster_shading.function_shading_values`: a function-based shading paints its Function over Domain, mapped by Matrix
 - 8.7.4.5.2 (Type 1 (function-based) shadings) `core_pdf.impl.spec.s_08_graphics.shading.parse_function_shading`: a function-based shading's Domain defaults to [0 1 0 1] and its Matrix to the identity
-- 8.7.4.5.3 (Type 2 (axial) shadings) `core_pdf.impl.render.raster_shading.paint_shading`: axial and radial shadings are computed in shading space, clipped by BBox there
+- 8.7.4.5.3 (Type 2 (axial) shadings) `core_pdf.impl.render.raster_shading.paint_shading_area`: axial and radial shadings are computed in shading space, clipped by BBox there
 - 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) `core_pdf.impl.render.raster_shading.mesh_shading_values`: mesh shadings interpolate each triangle's vertex colours, or t, by Gouraud shading
 - 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) `core_pdf.impl.spec.s_08_graphics.shading_mesh.free_form_triangles`: a free-form mesh's edge flags join each vertex to the previous triangle
 - 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) `core_pdf.impl.spec.s_08_graphics.shading_mesh.vertex_fields`: each vertex of a triangle mesh fills a whole number of bytes

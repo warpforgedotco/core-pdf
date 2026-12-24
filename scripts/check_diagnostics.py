@@ -129,6 +129,29 @@ def cases() -> dict[str, tuple[bytes, bool, set[tuple[str, str, int | None]]]]:
             True,
             {("limit", "image", 1)},
         ),
+        "an image whose Matte is not a colour of its space": (
+            document(
+                [draw_image],
+                {
+                    6: stream(IMAGE + b"/SMask 7 0 R", b"\x80" * 16),
+                    7: stream(IMAGE + b"/Matte[1 1]", b"\x80" * 16),
+                },
+            ),
+            True,
+            {("malformed", "image", 1)},
+        ),
+        "a shading whose function fails": (
+            document(
+                [TEXT + b"/X Do"],
+                {
+                    6: stream(FORM + b"/Resources<</Shading<</S 8 0 R>>>>", b"/S sh"),
+                    7: stream(b"/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]", b"{ pop pop }"),
+                    8: b"<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 9 0]/Function 7 0 R>>",
+                },
+            ),
+            True,
+            {("malformed", "shading", 1)},
+        ),
         "a dash pattern too fine to draw": (
             document([TEXT + b"[0.0001 0.0001] 0 d 0 0 m 100 50 l S"]),
             True,
