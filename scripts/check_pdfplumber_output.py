@@ -12,6 +12,9 @@ of each are compared check by check:
 chars: text, fontname, size, x0, x1, top, bottom, matrix, stroking and non-stroking colors.
 deduped: the same of dedupe_chars()'s chars, in order, on the first DEDUPED_PAGES pages.
 rects, lines, curves: every key pdfplumber gives the object.
+edges: rect_edges and curve_edges, every key.
+annots, hyperlinks: every key but data, which holds the annotation's dictionary, in the
+    order pdfplumber gives the keys.
 images: bbox, srcsize, name, bits, colorspace, imagemask, mcid, tag.
 words: extract_words().
 text: extract_text().
@@ -80,7 +83,23 @@ IMAGE_KEYS = (
 )
 # (file name, check) -> why the facade does not follow pdfplumber there; it covers every
 # page of that check.
-DEPARTURES: dict[tuple[str, str], str] = {}
+# pdfplumber resolves an annotation's dictionary all the way down for its data, and runs
+# out of stack on one whose references lead back to itself: annots raises
+# MalformedPDFException("maximum recursion depth exceeded"), and hyperlinks with it. The
+# facade resolves the dictionary a level at a time and gives the annotations.
+ANNOTATIONS_REFER_BACK = "pdfplumber runs out of stack resolving the annotations' dictionaries"
+DEPARTURES: dict[tuple[str, str], str] = {
+    (name, check): ANNOTATIONS_REFER_BACK
+    for name in (
+        "pr-00530-ml-lines.pdf",
+        "federal-register-2020-17221.pdf",
+        "4715311080734720.pdf",
+        "5592736912179200.pdf",
+        "5903429863538688.pdf",
+        "tagged.pdf",
+    )
+    for check in ("annots", "hyperlinks")
+}
 
 
 def plain(value: Any) -> Any:
@@ -149,6 +168,11 @@ def images(page: Any) -> list[Any]:
     return found
 
 
+def annotations(found: list[dict[str, Any]]) -> list[Any]:
+    """Each annotation as its keys and values in pdfplumber's order, without its data."""
+    return [[(key, plain(value)) for key, value in item.items() if key != "data"] for item in found]
+
+
 CHECKS: dict[str, Callable[[Any], Any]] = {
     "chars": lambda page: pick(page.chars, CHAR_KEYS),
     "deduped": lambda page: (
@@ -157,6 +181,9 @@ CHECKS: dict[str, Callable[[Any], Any]] = {
     "rects": lambda page: pick(page.rects, None),
     "lines": lambda page: pick(page.lines, None),
     "curves": lambda page: pick(page.curves, None),
+    "edges": lambda page: (pick(page.rect_edges, None), pick(page.curve_edges, None)),
+    "annots": lambda page: annotations(page.annots),
+    "hyperlinks": lambda page: annotations(page.hyperlinks),
     "images": images,
     "words": lambda page: plain(page.extract_words()),
     "text": lambda page: page.extract_text(),

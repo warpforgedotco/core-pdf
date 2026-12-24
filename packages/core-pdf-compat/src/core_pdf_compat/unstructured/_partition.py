@@ -248,27 +248,59 @@ def file_last_modified(filename: str | PathLike[str]) -> str | None:
 def partition_pdf(
     filename: object = None,
     file: Any = None,
+    include_page_breaks: bool = False,
     strategy: object = "auto",
-    metadata_filename: str | None = None,
-    starting_page_number: int = 1,
+    infer_table_structure: bool = False,
+    ocr_languages: str | None = None,
     languages: list[str] | None = None,
     detect_language_per_element: bool = False,
     metadata_last_modified: str | None = None,
+    chunking_strategy: str | None = None,
+    hi_res_model_name: str | None = None,
+    extract_images_in_pdf: bool = False,
+    extract_image_block_types: list[str] | None = None,
+    extract_image_block_output_dir: str | None = None,
+    extract_image_block_to_payload: bool = False,
+    starting_page_number: int = 1,
+    extract_forms: bool = False,
+    form_extraction_skip_tables: bool = True,
+    password: str | None = None,
+    pdfminer_line_margin: float | None = None,
+    pdfminer_char_margin: float | None = None,
+    pdfminer_line_overlap: float | None = None,
+    pdfminer_word_margin: float | None = 0.185,
+    *,
+    metadata_filename: str | None = None,
     unique_element_ids: bool = False,
     language_fallback: LanguageFallback | None = None,
+    include_metadata: bool = True,
     **kwargs: object,
 ) -> list[Element]:
+    """unstructured's partition_pdf, with its parameters in its order.
+
+    The parameters of its models, images, forms and chunking are taken and change nothing,
+    as the facade has none of those; the four after the star are the ones unstructured's
+    decorators read from the keywords. A filename that is PDF data (bytes, or a str that
+    starts with %PDF) is the facade's own addition.
+    """
+    del infer_table_structure, ocr_languages, chunking_strategy, hi_res_model_name
+    del extract_images_in_pdf, extract_image_block_types, extract_image_block_output_dir
+    del extract_image_block_to_payload, extract_forms, form_extraction_skip_tables, kwargs
+    # unstructured's exactly_one: an empty string is no argument, and both are one too many.
+    has_filename = filename is not None and filename != ""
+    if has_filename == (file is not None and file != ""):
+        raise ValueError("Exactly one of filename and file must be specified.")
     if str(strategy) not in STRATEGIES:
         raise ValueError(f"{strategy} is not a valid strategy.")
-    if filename is None and file is None:
-        raise ValueError("Exactly one of filename and file must be specified.")
     check_languages_argument(languages)
     display_name = metadata_filename
     file_directory = None
     last_modified = metadata_last_modified
-    if filename is None:
+    if not has_filename:
         file.seek(0)
         filename = file.read()
+        # unstructured leaves the stream at its start.
+        file.seek(0)
     elif isinstance(filename, (str, PathLike)) and not str(filename).startswith("%PDF"):
         display_name = metadata_filename or Path(filename).name
         file_directory = str(Path(filename).parent)
@@ -283,10 +315,17 @@ def partition_pdf(
         and not Path(filename).exists()
     ):
         return []
-    include_page_breaks = bool(kwargs.pop("include_page_breaks", False))
-    include_metadata = bool(kwargs.pop("include_metadata", True))
-    word_margin = float(kwargs.pop("pdfminer_word_margin", 0.185) or 0.185)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    password = str(kwargs.pop("password", "") or "")
+    # unstructured's PDFMinerConfig: only the margins given reach pdfminer's LAParams.
+    margins: dict[str, Any] = {
+        name: float(value)
+        for name, value in (
+            ("line_margin", pdfminer_line_margin),
+            ("char_margin", pdfminer_char_margin),
+            ("line_overlap", pdfminer_line_overlap),
+            ("word_margin", pdfminer_word_margin),
+        )
+        if value is not None
+    }
     # unstructured 0.27.39: the fast strategy reads text only through PDFMiner, so a
     # vector-heavy PDF is still extracted and one over the decoding limits is refused rather
     # than returned empty. The other strategies skip PDFMiner on either, and their hi_res
@@ -303,7 +342,7 @@ def partition_pdf(
     try:
         document = PdfDocument.open(
             filename,  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-            password=password,
+            password=str(password or ""),
             recovery_scan_all_revisions=False,
         )
     except PdfPasswordError, PdfEmptySourceError:
@@ -312,9 +351,7 @@ def partition_pdf(
     try:
         if pdfminer_fails(document):
             return []
-        pages = extract_document_pages(
-            document, LAParams(word_margin=word_margin), policy=UNSTRUCTURED_POLICY
-        )
+        pages = extract_document_pages(document, LAParams(**margins), policy=UNSTRUCTURED_POLICY)
         source_pages = iter(document.pages)
         for page in pages:
             source_page = next(source_pages, None)

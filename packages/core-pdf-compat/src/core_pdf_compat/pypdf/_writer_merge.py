@@ -94,6 +94,9 @@ class MergeWriter:
             return pages
         if isinstance(pages, tuple) and len(pages) <= 3:
             return list(range(*pages))
+        if isinstance(pages, tuple):
+            # pypdf reads a longer tuple as the pages themselves, like a list.
+            return list(pages)
         raise TypeError('"pages" must be a tuple of (start, stop[, step]) or a list')
 
     def merge(

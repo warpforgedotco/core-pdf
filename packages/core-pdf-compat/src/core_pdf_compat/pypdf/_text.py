@@ -5,7 +5,7 @@ import re
 import string
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from importlib.util import find_spec
 from typing import Any, Literal, cast
@@ -47,7 +47,7 @@ from core_pdf_compat.pypdf._glyph_names import extra_glyphs
 from core_pdf_compat.pypdf.generic import FloatObject, IndirectObject, NumberObject, to_generic
 lazy from core_pdf_compat.pypdf._charsets import SYMBOL_ENCODING, ZAPF_DINGBATS_ENCODING
 lazy from core_pdf_compat.pypdf._core_metrics import core_font_widths
-lazy from core_pdf_compat.pypdf._generic_content import inline_image_spans
+lazy from core_pdf_compat.pypdf._generic_content import inline_image_spans, visited_operation
 lazy from core_pdf_compat.pypdf._layout import layout_text
 lazy from core_pdf_compat.pypdf.errors import LimitReachedError, PdfReadError
 lazy from core_pdf_cythonized._pypdf_text import PypdfGlyphs, PypdfTextWalker
@@ -366,8 +366,37 @@ class LegacyFont:
     simple_byte_table: tuple[tuple[tuple[str, ...], float], ...] | None = None
     parts_cache: dict[bytes, tuple[tuple[str, ...], float]] | None = None
     walker_glyphs: PypdfGlyphs | None = None
+    # Whether the font gives its space no width, so that space_width is the one
+    # extract_text was given (200 unless the caller says otherwise).
+    space_is_default: bool = False
+    # Whether the " " pypdf inserts measures as the font's space (its space is code 32).
+    synthetic_is_space: bool = False
+    spaced: dict[float, LegacyFont] | None = None
 
     __hash__ = None  # type: ignore[assignment]
+
+    def with_space_width(self, space_width: float) -> LegacyFont:
+        """The font as pypdf reads it when extract_text is given space_width: a font
+        without a width for its space takes that one. The copy measures its own text."""
+        if not self.space_is_default or space_width == self.space_width:
+            return self
+        known = self.spaced
+        if known is None:
+            known = self.spaced = {}
+        font = known.get(space_width)
+        if font is None:
+            font = known[space_width] = replace(
+                self,
+                space_width=space_width,
+                synthetic_space_width=space_width
+                if self.synthetic_is_space
+                else self.synthetic_space_width,
+                simple_byte_table=None,
+                parts_cache=None,
+                walker_glyphs=None,
+                spaced=None,
+            )
+        return font
 
     def get_simple_byte_table(
         self, table: tuple[str, ...]
@@ -666,6 +695,8 @@ class TextOptions:
     visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None
     reader: Any = None
     layout: bool = False
+    # The width pypdf gives the space of a font that has none for it.
+    space_width: float = DEFAULT_SPACE_WIDTH
 
     @property
     def has_visitor(self) -> bool:
@@ -678,6 +709,52 @@ class TextOptions:
     @property
     def is_plain(self) -> bool:
         return self == TextOptions(reader=self.reader)
+
+
+VISITORS = ("visitor_operand_before", "visitor_operand_after", "visitor_text")
+
+
+def counting_visitors(options: TextOptions) -> tuple[TextOptions, dict[str, int]]:
+    """The options with each visitor counting the calls it gets, and the counts."""
+    counts = dict.fromkeys(VISITORS, 0)
+
+    def counting(name: str, visitor: Callable[..., None]) -> Callable[..., None]:
+        def visit(*arguments: Any) -> None:
+            counts[name] += 1
+            visitor(*arguments)
+
+        return visit
+
+    visitors: dict[str, Any] = {
+        name: counting(name, visitor)
+        for name in VISITORS
+        if (visitor := getattr(options, name)) is not None
+    }
+    return replace(options, **visitors), counts
+
+
+def resuming_visitors(options: TextOptions, counts: Mapping[str, int]) -> TextOptions:
+    """The options with each visitor left uncalled for the calls an extraction that failed
+    had made to it, so that reading the page again gives a visitor each call once."""
+
+    def resuming(visitor: Callable[..., None], made: int) -> Callable[..., None]:
+        left = made
+
+        def visit(*arguments: Any) -> None:
+            nonlocal left
+            if left:
+                left -= 1
+            else:
+                visitor(*arguments)
+
+        return visit
+
+    visitors: dict[str, Any] = {
+        name: resuming(visitor, counts[name])
+        for name in VISITORS
+        if (visitor := getattr(options, name)) is not None and counts[name]
+    }
+    return replace(options, **visitors) if visitors else options
 
 
 class UnknownFont:
@@ -714,6 +791,8 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         self.memo_cm = list(IDENTITY_MATRIX)
         self.memo_tm = list(IDENTITY_MATRIX)
         self.font_name: str | None = None
+        # The font named at each q, for Q to give back.
+        self.font_names: list[str | None] = []
         self.document = page.document
         self.resources = resources if resources is not None else page.resources
         self.known_forms = known_forms if known_forms is not None else set()
@@ -756,7 +835,7 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
                 for record in known[2]:
                     logging.getLogger(record.name).handle(record)
             if known[1] is not None:
-                fonts[str(resource_name)] = known[1]
+                fonts[str(resource_name)] = known[1].with_space_width(self.options.space_width)
         return fonts
 
     def _reads_as_none(self, raw: object) -> bool:
@@ -864,6 +943,8 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
             font, decoder, cmap, space_code, reference_widths
         )
         # pypdf overrides a zero space width for plain extraction only.
+        raw_space = widths.get(space_code) if space_code is not None else None
+        space_is_default = not (raw_space if decoder.is_cid_font else int(raw_space or 0))
         natural_space_width = space_width
         if space_width == DEFAULT_SPACE_WIDTH:
             natural_space_width = default_width if fixed_pitch else float(default_width // 2)
@@ -896,6 +977,8 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
             self.difference_fallbacks(font),
             width_uses_source_code,
             self.interpretable(font, subtype),
+            space_is_default=space_is_default,
+            synthetic_is_space=space_code == 32,
         )
 
     def read_font_programs(self, font: dict[object, object], subtype: str | None) -> None:
@@ -1386,7 +1469,15 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         self.accumulated_width = 0.0
 
     def process(self, operator: str, operands: tuple[object, ...]) -> None:
+        if operator == "q":
+            self.font_names.append(self.font_name)
+        elif operator == "Q" and self.font_names:
+            # pypdf's Q restores the font dictionary its visitors are given.
+            self.font_name = self.font_names.pop()
         if self.apply_state_operator(operator, operands):
+            if operator == "cm":
+                # pypdf remembers the matrices again once cm has changed them.
+                self.remember_position()
             return
         match operator:
             case "Tf":
@@ -1483,8 +1574,7 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         before, after = self.options.visitor_operand_before, self.options.visitor_operand_after
         for operator, operands in parsed:
             if before is not None or after is not None:
-                visited_operator = operator.encode("latin-1")
-                visited_operands = [to_generic(item, self.options.reader) for item in operands]
+                visited_operator, visited_operands = visited_operation(operator, operands)
             if before is not None:
                 before(visited_operator, visited_operands, self.cm, self.tm)
             self.apply(operator, operands)
@@ -1519,11 +1609,14 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         if operator != "Do" or not operands:
             self.process(operator, operands)
             return
+        # pypdf gives the line break the matrices it gave the text before it: it remembers
+        # them again only once the form is done.
+        memo_cm, memo_tm = self.memo_cm, self.memo_tm
         self.flush()
         previous = self.output_last
         self.output_last = ensure_line_break(self.output_parts, self.output_last)
         if self.output_last != previous:
-            self.visit("\n")
+            self.visit("\n", memo_cm, memo_tm)
         self.paint_form_xobject(operands)
         self.text = ""
         self.remember_position()
@@ -1562,7 +1655,16 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         self.invocations.count += 1
         top_level = not self.known_forms
         form_resources = xobject.dictionary.get("Resources")
-        if form_resources is None:
+        resolved_resources = self.document.resolver.resolve(form_resources)
+        if not isinstance(resolved_resources, dict):
+            if resolved_resources is not None:
+                logger.warning(
+                    "Page resources are not a dictionary: %s",
+                    to_generic(resolved_resources, self.options.reader),
+                )
+            return
+        if not resolved_resources:
+            # pypdf reads no text, and visits no operator, in a form without resources.
             return
         top_level = top_level and self.options.is_plain
         cached = self.caches.forms.get(form_id) if top_level else None

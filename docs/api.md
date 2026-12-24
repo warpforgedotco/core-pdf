@@ -298,6 +298,25 @@ drawing, `save()`, and `_repr_png_()` do not require Pillow.
 PDFMiner's stale-reference and malformed-xref recovery remains facade policy, including
 its distinct page selection and lazy iterator/resource lifetime.
 
+### Where a facade does not write what its library writes
+
+A facade's call takes its library's parameters in its library's order, and gives the
+library's result or raises its error. The exceptions are these, which change nothing or
+write another form rather than a wrong one under the library's name:
+
+- `pdfminer.extract_text_to_fp`: the `text` output is pdfminer's, `rotation` included, and
+  is written as UTF-8 to a binary stream whatever the `codec`, as pdfminer writes it. The
+  `html` and `xml` outputs are short forms of the facade's own (a page's text boxes with
+  their bounding boxes), not pdfminer's markup, so `scale`, `layoutmode` and `strip_control`
+  change nothing; `hocr` is accepted too; `tag` raises `PDFValueError`.
+- `pdfplumber.open`: `strict_metadata` changes nothing, as core-pdf decodes every metadata
+  value. A keyword pdfplumber does not have raises `TypeError`, as there.
+- `unstructured.partition_pdf`: the parameters of unstructured's models, images, forms and
+  chunking are taken and change nothing, `chunking_strategy` among them: the elements are
+  not chunked. Every strategy reads the text as `fast` does;
+  on a document unstructured would hand to its `hi_res` or OCR models, which the facade has
+  none of, a strategy other than `fast` returns no elements.
+
 ### Unstructured NLP requirements
 
 The Unstructured facade needs the `unstructured` extra with spaCy, langdetect,

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from io import TextIOBase
+from io import BytesIO, StringIO, TextIOBase
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 lazy from html import escape
@@ -18,6 +18,7 @@ from ._pages import pdfminer_resolvable_pages
 from ._parsing import pdfminer_open_error
 from ._projection import PDFMINER_POLICY, ProjectionPolicy, project_page
 from .pdfdocument import PDFPasswordIncorrect
+from .pdfexceptions import PDFValueError
 from .pdfparser import PDFSyntaxError
 
 
@@ -39,8 +40,10 @@ def analyzed_pages(
     page_numbers: Iterable[int] | None,
     maxpages: int,
     params: LAParams | None,
+    rotation: int = 0,
 ) -> Iterator[LTPage]:
-    """The pages, laid out with params; with None, pdfminer runs no layout analysis."""
+    """The pages, laid out with params; with None, pdfminer runs no layout analysis.
+    rotation is added to each page's own."""
     selected = set(page_numbers) if page_numbers is not None else None
     try:
         document = PdfDocument.open(pdf_file, password=password, recovery_scan_all_revisions=False)
@@ -53,7 +56,7 @@ def analyzed_pages(
         if opening_error is not None:
             # What pdfminer's PDFDocument raises opening this file.
             raise opening_error
-        yield from extract_document_pages(document, params, selected, maxpages)
+        yield from extract_document_pages(document, params, selected, maxpages, rotation=rotation)
     finally:
         document.close()
 
@@ -65,6 +68,7 @@ def extract_document_pages(
     maxpages: int = 0,
     *,
     policy: ProjectionPolicy = PDFMINER_POLICY,
+    rotation: int = 0,
 ) -> Iterator[LTPage]:
     yielded = 0
     page_source: Iterable[tuple[int, PdfPage]]
@@ -80,7 +84,7 @@ def extract_document_pages(
             continue
         if maxpages and yielded >= maxpages:
             break
-        yield project_page(page, params, policy=policy)
+        yield project_page(page, params, policy=policy, rotation=rotation)
         yielded += 1
 
 
@@ -125,24 +129,54 @@ def extract_text_to_fp(
     maxpages: int = 0,
     page_numbers: Iterable[int] | None = None,
     password: str = "",
+    scale: float = 1.0,
+    rotation: int = 0,
+    layoutmode: str = "normal",
+    output_dir: str | None = None,
+    strip_control: bool = False,
+    debug: bool = False,
+    disable_caching: bool = False,
     **kwargs: Any,
 ) -> None:
-    output_dir = kwargs.get("output_dir")
+    """pdfminer's extract_text_to_fp, with its parameters in its order.
+
+    The text output is pdfminer's. The html, xml and hocr outputs are short forms of the
+    facade's own, not pdfminer's markup: scale, layoutmode and strip_control, which shape
+    only that markup, change nothing, and the tag output is not written.
+    """
+    del scale, layoutmode, strip_control, debug, disable_caching, kwargs
     if output_type == "text":
         # Unlike extract_text, pdfminer keeps laparams None here: no layout analysis.
         parts: list[str] = []
-        for page in analyzed_pages(inf, password, page_numbers, maxpages, laparams):
+        for page in analyzed_pages(inf, password, page_numbers, maxpages, laparams, rotation):
             render_text(page, parts)
             parts.append("\f")
         output = "".join(parts)
+        # pdfminer's TextConverter writes UTF-8 to a binary stream whatever the codec.
+        codec = "utf-8"
     elif output_type in {"xml", "html", "hocr"}:
-        output = _structured_output(inf, output_type, password, page_numbers, maxpages, laparams)
+        output = _structured_output(
+            inf, output_type, password, page_numbers, maxpages, laparams, rotation
+        )
+    elif output_type == "tag":
+        raise PDFValueError("The tag output type is not written by this facade")
     else:
-        raise ValueError(f"unsupported pdfminer output_type: {output_type}")
+        raise PDFValueError(f"Output type can be text, html, xml or tag but is {output_type}")
     if output_dir:
         write_images(inf, output_dir, password, page_numbers, maxpages)
     target: Any = outfp
-    target.write(output if isinstance(outfp, TextIOBase) else output.encode(codec))
+    target.write(output.encode(codec) if is_binary_stream(outfp) else output)
+
+
+def is_binary_stream(outfp: Any) -> bool:
+    """pdfminer's PDFConverter._is_binary_stream: by the stream's mode, then by its type."""
+    if "b" in getattr(outfp, "mode", ""):
+        return True
+    if hasattr(outfp, "mode"):
+        return False
+    if isinstance(outfp, BytesIO):
+        return True
+    return not isinstance(outfp, (StringIO, TextIOBase))
 
 
 def _page_text(page: Any) -> str:
@@ -232,8 +266,11 @@ def _structured_output(
     page_numbers: Iterable[int] | None,
     maxpages: int,
     laparams: LAParams | None,
+    rotation: int = 0,
 ) -> str:
-    pages = list(extract_pages(source, password, page_numbers, maxpages, True, laparams))
+    pages = list(
+        analyzed_pages(source, password, page_numbers, maxpages, laparams or LAParams(), rotation)
+    )
     if output_type == "hocr":
         hocr_parts = [
             f'<div class="ocr_page" id="page_{page.pageid}">{escape(_page_text(page))}</div>'

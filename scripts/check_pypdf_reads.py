@@ -6,7 +6,9 @@ Each file that real pypdf opens unencrypted is read three ways: as it is, and en
 pypdf with RC4-128 and with AES-256, then opened with the password. Every object in the xref
 and in object streams is read through both libraries and compared: its bytes as each
 library's write_to_stream writes them, a stream's decoded data, and the error class when a
-read fails. Any difference fails the check.
+read fails. An encrypted file is also opened without its password, and what the document
+then gives for LOCKED, a value or the error raised with its message, is compared. Any
+difference fails the check.
 """
 
 import collections
@@ -15,7 +17,7 @@ import io
 import logging
 import sys
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pypdf as real  # ty: ignore[unresolved-import]
@@ -44,6 +46,29 @@ def variants(data: bytes) -> Iterator[tuple[str, bytes, str | None]]:
         except Exception:  # noqa: BLE001, S112
             continue
         yield algorithm, output.getvalue(), PASSWORD
+
+
+# What a reader is asked for before its password is given.
+LOCKED: dict[str, Callable[[Any], Any]] = {
+    "the page count": lambda reader: len(reader.pages),
+    "page_labels": lambda reader: list(reader.page_labels),
+    "page_layout": lambda reader: reader.page_layout,
+    "page_mode": lambda reader: reader.page_mode,
+    "metadata": lambda reader: dict(reader.metadata or {}),
+    "outline": lambda reader: len(reader.outline),
+}
+
+
+def locked(library: Any, data: bytes) -> dict[str, str]:
+    """What each of LOCKED gives on the file opened without its password."""
+    reader = library.PdfReader(io.BytesIO(data))
+    outcomes = {}
+    for name, ask in LOCKED.items():
+        try:
+            outcomes[name] = repr(ask(reader))
+        except Exception as error:  # noqa: BLE001
+            outcomes[name] = f"{type(error).__name__}: {error}"
+    return outcomes
 
 
 def written(value: Any) -> bytes:
@@ -104,6 +129,19 @@ def main() -> int:
             counts["encrypted source, skipped"] += 1
             continue
         for name, variant, password in variants(data):
+            if password is not None:
+                asked, answered = locked(real, variant), locked(facade, variant)
+                differing_answers = [key for key in asked if asked[key] != answered[key]]
+                counts[f"{name}: without the password, answers compared"] += len(asked)
+                if differing_answers:
+                    counts[f"{name}: without the password, ANSWERS DIFFER"] += len(
+                        differing_answers
+                    )
+                    key = differing_answers[0]
+                    problems.append(
+                        f"{name} {path} {key} without the password: pypdf {asked[key][:120]}, "
+                        f"facade {answered[key][:120]}"
+                    )
             try:
                 expected = objects(real, variant, password)
             except Exception:  # noqa: BLE001

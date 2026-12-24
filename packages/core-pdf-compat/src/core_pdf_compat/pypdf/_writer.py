@@ -13,6 +13,7 @@ from typing import Any, Literal, NamedTuple, NoReturn, cast
 
 from core_pdf.impl.document.object_writer import serialize_object
 from core_pdf.impl.spec.exceptions import PdfParseError as CorePdfParseError
+lazy from core_pdf_compat.pypdf._page_labels import index2labels
 
 from ._doc_common import DocumentInformation, PdfDocCommon, _VirtualList, highest_header
 from ._encryption import Encryption
@@ -30,12 +31,15 @@ from ._page_merge import (
 )
 from ._text import (
     ALL_ORIENTATIONS,
+    DEFAULT_SPACE_WIDTH,
     TextOptions,
+    counting_visitors,
     extract_form_text,
     extract_layout_text,
     extract_legacy_text,
     irregular_contents,
     irregular_dictionaries_reported,
+    resuming_visitors,
 )
 from ._writer_clone import CloneWriter
 from ._writer_edit import EditWriter
@@ -44,6 +48,7 @@ from ._writer_merge import MergeWriter
 from ._writer_outline import OutlineWriter
 from ._writer_save import SaveWriter
 from .actions import Action
+from .constants import UserAccessPermissions
 from .errors import (
     DeprecationError,
     LimitReachedError,
@@ -306,7 +311,7 @@ class PageObject(DictionaryObject):
     ) -> str:
         if extraction_mode not in {"plain", "layout"}:
             raise ValueError(f"Invalid text extraction mode '{extraction_mode}'")
-        orientations, _ = _positional_text_arguments(args, orientations, space_width)
+        orientations, space_width = _positional_text_arguments(args, orientations, space_width)
         if extraction_mode == "layout":
             visitors = {
                 "visitor_operand_before": visitor_operand_before,
@@ -334,7 +339,12 @@ class PageObject(DictionaryObject):
         if is_null_or_none(self.get_resolved("/Contents")) and not fonts:
             return ""  # Without contents, only reading a font can still fail.
         options = TextOptions(
-            orientations, visitor_operand_before, visitor_operand_after, visitor_text
+            orientations,
+            visitor_operand_before,
+            visitor_operand_after,
+            visitor_text,
+            # pypdf's layout mode does not take it.
+            space_width=DEFAULT_SPACE_WIDTH if extraction_mode == "layout" else space_width,
         )
         layout = (
             {
@@ -353,10 +363,14 @@ class PageObject(DictionaryObject):
         except CorePdfParseError, AttributeError, TypeError, ValueError:
             pdf, source = None, None  # Core cannot walk the page tree pypdf's reader walks.
         if source is not None:
+            # A visitor has had the page's first calls by the time core fails, and reading
+            # the page again must not give it them twice.
+            attempt, made = counting_visitors(options) if options.has_visitor else (options, {})
             try:
-                return self._extract_text_from(pdf, source, options, layout, damaged)
+                return self._extract_text_from(pdf, source, attempt, layout, damaged)
             except CorePdfParseError:
-                pass
+                if made:
+                    options = resuming_visitors(options, made)
         # Core cannot parse an object pypdf's reader reads: the text comes from the objects
         # as the facade reads them.
         return self._extract_text_from(*self._text_source(True), options, layout, True)
@@ -446,10 +460,14 @@ class PageObject(DictionaryObject):
         visitor_operand_after: Any = None,
         visitor_text: Any = None,
     ) -> str:
-        del space_width
         pdf, source = self._text_source()
         options = TextOptions(
-            orientations, visitor_operand_before, visitor_operand_after, visitor_text, pdf
+            orientations,
+            visitor_operand_before,
+            visitor_operand_after,
+            visitor_text,
+            pdf,
+            space_width=space_width,
         )
         return extract_form_text(source, to_core(xform), pdf.text_caches, options)
 
@@ -1055,6 +1073,20 @@ class PdfWriter(
     @page_mode.setter
     def page_mode(self, mode: Any) -> None:
         self._set_catalog_name("/PageMode", mode, MODES, "Mode")
+
+    @property
+    def page_labels(self) -> list[str]:
+        return index2labels(self, len(self.pages))
+
+    @property
+    def user_access_permissions(self) -> UserAccessPermissions | None:
+        encryption = self._encryption
+        return None if encryption is None else UserAccessPermissions(encryption.P)
+
+    @property
+    def are_permissions_valid(self) -> bool | None:
+        # pypdf answers for a file it has decrypted, which a writer's own encryption is not.
+        return None
 
     def create_viewer_preferences(self) -> ViewerPreferences:
         preferences = ViewerPreferences()

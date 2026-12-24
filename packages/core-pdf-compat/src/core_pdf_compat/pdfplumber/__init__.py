@@ -13,6 +13,7 @@ from functools import cached_property
 from io import BytesIO
 from itertools import accumulate, groupby, pairwise
 from operator import itemgetter
+from os import PathLike
 from types import SimpleNamespace
 from typing import Any, TypeAlias, cast
 
@@ -57,7 +58,8 @@ def cluster_by(
 
     def separated(previous: Any, value: Any) -> int:
         if isinstance(value, (int, float)) and isinstance(previous, (int, float)):
-            return 1 if value - previous > tolerance else 0
+            # pdfplumber's cluster_list: joined when value <= previous + tolerance.
+            return 0 if value <= previous + tolerance else 1
         return 1 if value != previous else 0
 
     cluster_ids: dict[Any, int] = {}
@@ -88,6 +90,10 @@ def _source(value: PdfInput, password: str = "") -> PdfDocument:
             # What pdfminer's PDFDocument raises opening this file.
             raise opening_error
     except Exception as exc:
+        if isinstance(exc, OSError) and isinstance(value, (str, PathLike)):
+            # pdfplumber opens a path itself, before pdfminer reads the file: a path that
+            # is missing or cannot be read raises Python's own error.
+            raise
         raise PdfminerException(exc) from exc
     return document
 
@@ -753,99 +759,67 @@ class Page(Container):
             self._structured_page = result.pages[0]
         return self._structured_page
 
+    def _rotated_point(self, point: tuple[float, float]) -> tuple[float, float]:
+        """pdfplumber's rotate_point: a point of the page's own space, turned as the page."""
+        turns = self.rotation // 90
+        for turn in range(turns):
+            x, y = point
+            extent = self.width if turn == turns % 2 else self.height
+            point = (y, extent - x)
+        return point
+
     @property
     def annots(self) -> list[ObjectDict]:
-        native = self._adapter.page.get_annotations()
-        if native:
-            results: list[ObjectDict] = []
-            for item in native:
-                if item.rect is None:
-                    continue
-                x0, top, x1, bottom = flip_box(item.rect, self._adapter.info.height)
-                if self.rotation == 90:
-                    x0, top, x1, bottom = top, x0, bottom, x1
-                elif self.rotation == 270:
-                    x0, top, x1, bottom = bottom, x0, top, x1
-                x0, x1 = sorted((x0, x1))
-                top, bottom = sorted((top, bottom))
-                results.append(
-                    _envelope(
-                        "annot",
-                        self.page_number,
-                        (x0, top, x1, bottom),
-                        self.initial_doctop,
-                        y0=top if self.rotation in {180, 270} else item.rect[1],
-                        y1=bottom if self.rotation in {180, 270} else item.rect[3],
-                        contents=_annotation_text(
-                            item.dict.get(PdfName(b"Contents")),
-                            "contents",
-                            self.pdf.raise_unicode_errors,
-                        ),
-                        data=self.pdf.doc.bridge(item.dict),
-                        uri=None,
-                        title=_annotation_text(
-                            item.dict.get(PdfName(b"T")), "title", self.pdf.raise_unicode_errors
-                        ),
-                    )
-                )
-            if isinstance(self, CroppedPage) and self.bbox != self.root_page.bbox:
-                results = [item for item in results if intersects_bbox(item, self.bbox)]
-            return results
-        return [
-            {
-                "object_type": "annot",
-                "page_number": self.page_number,
-                "x0": item.bbox[0] if item.bbox else 0.0,
-                "top": item.bbox[1] if item.bbox else 0.0,
-                "x1": item.bbox[2] if item.bbox else 0.0,
-                "bottom": item.bbox[3] if item.bbox else 0.0,
-                "contents": item.contents,
-                "uri": item.destination if isinstance(item.destination, str) else None,
-                "data": item,
-            }
-            for item in self._structured().annotations
-        ]
+        """Follows pdfplumber's Page.annots (pdfplumber 0.11.11, Copyright (c) 2015 Jeremy
+        Singer-Vine, MIT License): each /Rect turned with the page, and /A's URI, /T and
+        /Contents decoded, in the keys and the order pdfplumber gives."""
+        resolve = self._adapter.page.document.resolver.resolve
+        root_height = self.root_page.height
+        raise_errors = self.pdf.raise_unicode_errors
+        results: list[ObjectDict] = []
+        for item in self._adapter.page.get_annotations():
+            if item.rect is None:
+                continue
+            left, low, right, high = item.rect
+            first = self._rotated_point((left, low))
+            second = self._rotated_point((right, high))
+            x0, x1 = sorted((first[0], second[0]))
+            y0, y1 = sorted((first[1], second[1]))
+            top, bottom = root_height - y1, root_height - y0
+            action = item.action or {}
+            results.append(
+                {
+                    "page_number": self.page_number,
+                    "object_type": "annot",
+                    "x0": x0,
+                    "y0": root_height - bottom,
+                    "x1": x1,
+                    "y1": root_height - top,
+                    "doctop": self.initial_doctop + top,
+                    "top": top,
+                    "bottom": bottom,
+                    "width": x1 - x0,
+                    "height": bottom - top,
+                    "uri": _annotation_text(
+                        resolve(action.get(PdfName(b"URI"))), "uri", raise_errors
+                    ),
+                    "title": _annotation_text(
+                        resolve(item.dict.get(PdfName(b"T"))), "title", raise_errors
+                    ),
+                    "contents": _annotation_text(
+                        resolve(item.dict.get(PdfName(b"Contents"))), "contents", raise_errors
+                    ),
+                    "data": self.pdf.doc.bridge(item.dict),
+                }
+            )
+        if isinstance(self, CroppedPage):
+            return self._crop_fn(results)
+        return results
 
     @property
     def hyperlinks(self) -> list[ObjectDict]:
-        native = self._adapter.page.get_links()
-        if native:
-            results: list[ObjectDict] = []
-            for item in native:
-                x0, top, x1, bottom = flip_box(item.bbox, self._adapter.info.height)
-                results.append(
-                    {
-                        "object_type": "annot",
-                        "page_number": self.page_number,
-                        "x0": x0,
-                        "top": top,
-                        "x1": x1,
-                        "bottom": bottom,
-                        "uri": item.url,
-                        "link_type": item.link_type,
-                        "data": item.dict,
-                    }
-                )
-            return [
-                item
-                for item in results
-                if item["uri"] is not None
-                and (not isinstance(self, CroppedPage) or intersects_bbox(item, self.bbox))
-            ]
-        return [
-            {
-                "object_type": "annot",
-                "page_number": self.page_number,
-                "x0": link.bbox[0] if link.bbox else 0.0,
-                "top": link.bbox[1] if link.bbox else 0.0,
-                "x1": link.bbox[2] if link.bbox else 0.0,
-                "bottom": link.bbox[3] if link.bbox else 0.0,
-                "uri": link.url,
-                "text": link.text,
-                "data": link,
-            }
-            for link in self._structured().links
-        ]
+        # pdfplumber's: the annotations whose action has a URI.
+        return [annot for annot in self.annots if annot["uri"] is not None]
 
     @property
     def structure_tree(self) -> list[ObjectDict]:
@@ -918,7 +892,7 @@ class Page(Container):
 
     @property
     def curve_edges(self) -> list[ObjectDict]:
-        return _edges_for(self.curves) or _edges_for(self.rects)
+        return _edges_for(self.curves)
 
     @property
     def _layout(self) -> Any:
@@ -1546,15 +1520,23 @@ class PDF(ClosingMixin, Container):
         cls,
         source: PdfInput,
         pages: Iterable[int] | None = None,
-        password: str = "",
-        unicode_norm: str | None = None,
         laparams: Any = None,
+        password: str | None = None,
+        strict_metadata: bool = False,
+        unicode_norm: str | None = None,
         repair: bool = False,
         gs_path: str | None = None,
         repair_setting: RepairSetting = "default",
         raise_unicode_errors: bool = True,
-        **_: Any,
     ) -> PDF:
+        """pdfplumber's PDF.open, with its parameters in its order, and none besides.
+
+        strict_metadata changes nothing: it makes pdfplumber raise on a metadata value it
+        cannot decode, where the facade reads the metadata through core-pdf, which decodes
+        every value.
+        """
+        del strict_metadata
+        password = password or ""
         if repair:
             # The repaired copy carries no encryption, so the password is not reused.
             source = repair_stream(
@@ -1626,7 +1608,7 @@ class PDF(ClosingMixin, Container):
     @property
     def curve_edges(self) -> list[ObjectDict]:
         if self._curve_edges is None:
-            self._curve_edges = _edges_for(self.curves) or self.rect_edges
+            self._curve_edges = _edges_for(self.curves)
         return self._curve_edges
 
     def __repr__(self) -> str:
@@ -1686,9 +1668,28 @@ class PDF(ClosingMixin, Container):
 open = PDF.open
 
 
+OPEN_OPTIONS = frozenset(
+    {
+        "pages",
+        "laparams",
+        "password",
+        "strict_metadata",
+        "unicode_norm",
+        "repair",
+        "gs_path",
+        "repair_setting",
+        "raise_unicode_errors",
+    }
+)
+
+
 def extract_text(source: PdfInput, **kwargs: Any) -> str:
-    with PDF.open(source, **kwargs) as pdf:
-        return "\f".join(page.extract_text(**kwargs) for page in pdf.pages) + "\f"
+    """The text of every page: PDF.open's options open the file, the rest are
+    Page.extract_text's."""
+    opening = {name: value for name, value in kwargs.items() if name in OPEN_OPTIONS}
+    reading = {name: value for name, value in kwargs.items() if name not in OPEN_OPTIONS}
+    with PDF.open(source, **opening) as pdf:
+        return "\f".join(page.extract_text(**reading) for page in pdf.pages) + "\f"
 
 
 def within_bbox(objs: Iterable[ObjectDict], bbox: BBox) -> list[ObjectDict]:

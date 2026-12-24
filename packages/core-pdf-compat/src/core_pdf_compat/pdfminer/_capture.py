@@ -143,10 +143,15 @@ def pdfminer_media_box(page: PdfPage) -> tuple[float, float, float, float]:
     return box or US_LETTER
 
 
-def pdfminer_base_ctm(page: PdfPage) -> PdfminerMatrix:
-    """The matrix pdfminer's interpreter starts a page with, from its PDFPageInterpreter."""
+def pdfminer_base_ctm(page: PdfPage, rotation: int | None = None) -> PdfminerMatrix:
+    """The matrix pdfminer's interpreter starts a page with, from its PDFPageInterpreter.
+
+    rotation: the page's, where the caller turned it further (extract_text_to_fp's
+    rotation); a turn that is not a quarter turn leaves the page as it is, as there.
+    """
     x0, y0, x1, y1 = pdfminer_media_box(page)
-    rotation = int(page.rotation) % 360
+    if rotation is None:
+        rotation = int(page.rotation) % 360
     if rotation == 90:
         return (0, -1, 1, 0, -y0, x1)
     if rotation == 180:
@@ -815,15 +820,18 @@ class PdfminerTextState(TextState):
 
 
 @pauses_collector
-def pdfminer_page_program(page: PdfPage, *, strict_cmaps: bool = True) -> PdfminerProgram:
+def pdfminer_page_program(
+    page: PdfPage, *, strict_cmaps: bool = True, rotation: int | None = None
+) -> PdfminerProgram:
     """strict_cmaps: whether glyphs of a font whose embedded CMap pdfminer cannot find
-    advance nothing, as in pdfminer; unstructured parses those CMaps itself."""
+    advance nothing, as in pdfminer; unstructured parses those CMaps itself.
+    rotation: the page's rotation, where it is not the one the page gives."""
     state = PdfminerTextState(page.document, page_clip=page.effective_page_clip())
     state.strict_cmaps = strict_cmaps
     state.layout_only = LAYOUT_ONLY
     state.lexer_factory = PdfminerContentLexer
     state.content_recovery = PdfminerRecovery()
-    state.base_ctm = pdfminer_base_ctm(page)
+    state.base_ctm = pdfminer_base_ctm(page, rotation)
     try:
         page.consume_contents(state)
         state.run_accumulator.flush()

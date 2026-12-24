@@ -104,6 +104,11 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
     # How many lines pypdf reads back from the end for startxref past a run of %%EOF markers.
     _MAX_STARTXREF_RECOVERY_LINES = 1000
 
+    def __deepcopy__(self, memo: Any) -> PdfReader:
+        # A deep copy of a page keeps its document, as a copied reference does and as the
+        # writer's pages keep theirs.
+        return self
+
     def __init__(
         self,
         stream: PdfInput,
@@ -591,6 +596,9 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         raise PdfReadError("Cannot find Root object in pdf")
 
     def _catalog_name(self, key: str) -> str | None:
+        if self._decryption_pending:
+            # pypdf reads the catalog through root_object, which refuses first.
+            raise FileNotDecryptedError("File has not been decrypted")
         if self._pdf is None:
             return None
         value = self._pdf.resolver.resolve(self._pdf.catalog().get(key))
@@ -606,6 +614,9 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
 
     @property
     def page_labels(self) -> list[str]:
+        if self._decryption_pending:
+            # pypdf counts the pages first, which refuses.
+            raise FileNotDecryptedError("File has not been decrypted")
         if self._pdf is None:
             return []
         return index2labels(self, len(self.pages))
