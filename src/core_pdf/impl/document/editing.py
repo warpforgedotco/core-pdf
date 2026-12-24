@@ -637,7 +637,8 @@ class EditableDocument:
         """Return the input's handler, or raise if its encryption cannot be carried over."""
         security = self.security
         assert security is not None
-        if "AuthCode" in self.trailer or security.config.pdf_mac_required:
+        # A zero bit 13 of /P with no AuthCode asked for no MAC, or the file had not opened.
+        if "AuthCode" in self.trailer:
             raise PdfUnsupportedError(
                 "a PDF MAC cannot be rebuilt; save with encryption='decrypt' or new encryption"
             )

@@ -9,6 +9,10 @@ library's write_to_stream writes them, a stream's decoded data, and the error cl
 read fails. An encrypted file is also opened without its password, and what the document
 then gives for LOCKED, a value or the error raised with its message, is compared. Any
 difference fails the check.
+
+One file is also encrypted by real pypdf with each of its algorithms and a permission value
+of its own, which pypdf writes as it is given, the reserved bits of /P clear. Its objects
+are compared with either password, and so is what a wrong password raises.
 """
 
 import collections
@@ -33,6 +37,8 @@ PATTERNS = (
 )
 ALGORITHMS = ("RC4-128", "AES-256")
 PASSWORD = "user"
+PERMISSION_FILE = "tests/upstream/pypdf/resources/crazyones.pdf"
+PERMISSION_ALGORITHMS = ("RC4-40", "RC4-128", "AES-128", "AES-256-R5", "AES-256")
 
 
 def variants(data: bytes) -> Iterator[tuple[str, bytes, str | None]]:
@@ -111,11 +117,52 @@ def objects(library: Any, data: bytes, password: str | None) -> dict[int, Any]:
     return found
 
 
+def wrong_password(library: Any, data: bytes) -> str:
+    try:
+        library.PdfReader(io.BytesIO(data), password="definitely wrong")
+    except Exception as error:  # noqa: BLE001
+        return f"{type(error).__name__}: {error}"
+    return "opened"
+
+
+def check_permission_values(counts: collections.Counter[str], problems: list[str]) -> None:
+    """Files whose /P is the permission value given: 4, with bits 7, 8 and 13 to 32 clear."""
+    for algorithm in PERMISSION_ALGORITHMS:
+        writer = real.PdfWriter(clone_from=PERMISSION_FILE)
+        writer.encrypt(
+            PASSWORD,
+            "owner",
+            algorithm=algorithm,
+            permissions_flag=real.constants.UserAccessPermissions.PRINT,
+        )
+        output = io.BytesIO()
+        writer.write(output)
+        data = output.getvalue()
+        name = f"{algorithm} with /P 4"
+        for password in (PASSWORD, "owner"):
+            expected = objects(real, data, password)
+            try:
+                actual = objects(facade, data, password)
+            except Exception as error:  # noqa: BLE001
+                counts[f"{name}: FACADE FAILS"] += 1
+                problems.append(f"{name}, password {password!r}: {error!r}"[:200])
+                continue
+            same = expected == actual
+            counts[f"{name}: files identical" if same else f"{name}: OBJECTS DIFFER"] += 1
+        refusal, answer = wrong_password(real, data), wrong_password(facade, data)
+        if refusal == answer:
+            counts[f"{name}: wrong password refused alike"] += 1
+        else:
+            counts[f"{name}: WRONG PASSWORD ANSWERS DIFFER"] += 1
+            problems.append(f"{name}, a wrong password: pypdf {refusal}, facade {answer}")
+
+
 def main() -> int:
     logging.disable(logging.CRITICAL)
     warnings.simplefilter("ignore")
     counts: collections.Counter[str] = collections.Counter()
     problems: list[str] = []
+    check_permission_values(counts, problems)
     paths = sorted({path for pattern in PATTERNS for path in glob.glob(pattern, recursive=True)})
     for path in paths:
         with open(path, "rb") as handle:

@@ -161,10 +161,14 @@ by accident: nobody loses protection without asking for it, and each save says w
   `bytes` with `incremental`, `encrypted`, `encryption` (the algorithm's name, or `None`) and
   `removed`, the objects the source reached and the save no longer does. A full rewrite leaves
   them out, so it lists none; an incremental update leaves them readable, so it names them.
-- **Some saves are refused.** A file with a PDF MAC (`/AuthCode`, or /P demanding one) keeps
+- **Some saves are refused.** A file with a PDF MAC (`/AuthCode`) keeps
   its encryption only if the MAC is rebuilt, and core-pdf does not make MACs, so `save()` and
   `save_incremental()` raise `PdfUnsupportedError`. `encryption="decrypt"` or `NewEncryption`
   still work, and the output has no MAC. Editing the encryption dictionary is refused too.
+  A zero bit 13 of `/P` asks for a MAC only in a file that uses ISO/TS 32004: one with a
+  `/KDFSalt`, or whose catalog declares the extension. Such a file without its MAC is not
+  opened. In any other file bit 13 is a reserved bit, which ISO 32000-2 7.6.4.2 has readers
+  ignore, so a file whose writer cleared the reserved bits opens and saves as any other.
 - **Passwords and keys are not kept in the open.** `PdfDocument` does not hold the password.
   The file key stays in the handler, as reading needs it, and is left out of `repr`, as are
   the passwords in `NewEncryption`.

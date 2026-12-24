@@ -268,6 +268,9 @@ def parse_config(
     if permissions < 0:
         permissions += 1 << 32
 
+    # Whether bit 13 is zero where ISO 32004 reads it. Only a document that uses that
+    # extension requires a MAC by it (pdf_mac.requires_pdf_mac): in any other, bit 13 is one
+    # of the reserved bits a reader ignores (ISO 32000-2 7.6.4.2), which some writers clear.
     pdf_mac_supported_version = version in (5, 6)
     pdf_mac_required = pdf_mac_supported_version and not (permissions & PDF_MAC_PERMISSION_MASK)
 
@@ -339,8 +342,6 @@ def parse_config(
         raw_kdf_salt = params.get("KDFSalt", MISSING)
         if raw_kdf_salt is not MISSING:
             kdf_salt = required_bytes(params, "KDFSalt", 32)
-        if pdf_mac_required and kdf_salt is None:
-            raise ValueError("PDF MAC requires a 32-byte KDFSalt")
     elif params.get("KDFSalt", MISSING) is not MISSING:
         raise ValueError("KDFSalt requires encryption algorithm V >= 5")
 

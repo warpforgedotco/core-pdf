@@ -9,6 +9,9 @@ dictionary, sealed with core's own handler and then changed. The cases:
   what decrypts of it, the rest of the page is read and a diagnostic says so; a string of
   whole blocks gives its plaintext, and one that cannot be ciphertext is read as written.
   The handler itself still refuses each.
+- /P with its reserved bits clear, bit 13 among them, on AES-256 files. Such a file has no
+  PDF MAC and asks for none (ISO 32000-2 7.6.4.2), so it opens, saves, and refuses a wrong
+  password as any file does. One that declares ISO/TS 32004 is refused without its MAC.
 
 uv run --all-packages python scripts/check_encrypted_reads.py
 """
@@ -19,11 +22,18 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from core_pdf import NewEncryption, PdfDocument
-from core_pdf.impl.base.exceptions import PdfDecryptionError
+from core_pdf import EditableDocument, NewEncryption, PdfDocument
+from core_pdf.impl.base.exceptions import PdfDecryptionError, PdfError, PdfPasswordError
 from core_pdf.impl.crypto.ciphers import aes_cbc_encrypt
-from core_pdf.impl.spec.s_07_security.output import create_security_handler, encryption_dictionary
-from core_pdf.impl.spec.s_07_security.standard import StandardSecurityHandler
+from core_pdf.impl.spec.s_07_security.output import (
+    create_security_handler,
+    encryption_dictionary,
+    modern_handler,
+)
+from core_pdf.impl.spec.s_07_security.standard import (
+    StandardSecurityConfig,
+    StandardSecurityHandler,
+)
 from core_pdf.impl.spec.s_07_syntax.serialize import serialize_object
 
 DOCUMENT_ID = b"0123456789abcdef"
@@ -33,6 +43,7 @@ SUBJECT = b"Subject text that is long enough"
 # The objects whose data the cases change: the first content stream, and the Info
 # dictionary, whose second string is the subject.
 CONTENT, INFO = 4, 5
+EXTENSION = b"/Extensions<</ISO_[<</BaseVersion/2.0/ExtensionLevel 32004>>]>>"
 
 type Seal = Callable[[StandardSecurityHandler, int, bytes], bytes]
 
@@ -52,7 +63,11 @@ def unpadded(handler: StandardSecurityHandler, number: int, data: bytes) -> byte
 
 
 def document(
-    handler: StandardSecurityHandler, *, stream: Seal = sealed, subject: Seal = sealed
+    handler: StandardSecurityHandler,
+    *,
+    stream: Seal = sealed,
+    subject: Seal = sealed,
+    catalog: bytes = b"",
 ) -> bytes:
     def hexadecimal(data: bytes) -> bytes:
         return b"<" + data.hex().encode() + b">"
@@ -62,7 +77,7 @@ def document(
         return b"<</Length %d>>\nstream\n%b\nendstream" % (len(data), data)
 
     objects = {
-        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        1: b"<</Type/Catalog/Pages 2 0 R%b>>" % catalog,
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
         3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents[4 0 R 8 0 R]"
         b"/Resources<</Font<</F 6 0 R>>>>>>",
@@ -89,6 +104,27 @@ def document(
         + b"trailer\n<</Root 1 0 R/Info 5 0 R/Encrypt 7 0 R/Size 9/ID[%b %b]>>\n"
         % (identifier, identifier)
         + b"startxref\n%d\n%%%%EOF\n" % len(data)
+    )
+
+
+def config(version: int, revision: int, bits: int, method: Any, permissions: int) -> Any:
+    name = "Identity" if method is None else "StdCF"
+    return StandardSecurityConfig(
+        version=version,
+        revision=revision,
+        permissions=permissions & 0xFFFFFFFF,
+        owner_entry=b"",
+        user_entry=b"",
+        length_bits=bits,
+        document_id=DOCUMENT_ID,
+        encrypt_metadata=True,
+        stream_filter=name,
+        string_filter=name,
+        embedded_file_filter=name,
+        crypt_filters={} if method is None else {"StdCF": method},
+        owner_encrypted_key=b"",
+        user_encrypted_key=b"",
+        encrypted_permissions=b"",
     )
 
 
@@ -174,8 +210,39 @@ def check_damaged_aes() -> list[str]:
     return failures
 
 
+def check_reserved_permission_bits() -> list[str]:
+    failures = []
+    for revision in (5, 6):
+        # 4 is the value pypdf writes for a permission to print alone: bits 13 to 32 clear.
+        handler = modern_handler(config(5, revision, 256, "AESV3", 4), "", "owner")
+        data = document(handler)
+        failures += [
+            f"R {revision}, /P 4, password {password!r}: {read(data, password)[0]}"
+            for password in ("", "owner")
+            if read(data, password)[0] != "FirstLast"
+        ]
+        try:
+            PdfDocument.open(data, "wrong").close()
+        except PdfError as error:
+            if type(error) is not PdfPasswordError:
+                failures.append(f"R {revision}, /P 4, a wrong password: {error!r}")
+        else:
+            failures.append(f"R {revision}, /P 4: opened with a wrong password")
+        try:
+            with PdfDocument.open(data) as opened:
+                saved = EditableDocument(opened).save()
+            if not saved.encrypted or read(bytes(saved))[0] != "FirstLast":
+                failures.append(f"R {revision}, /P 4: saved as {read(bytes(saved))[0]!r}")
+        except PdfError as error:
+            failures.append(f"R {revision}, /P 4: not saved: {error!r}")
+        stripped = read(document(handler, catalog=EXTENSION))[0]
+        if stripped != "PdfDecryptionError: Invalid PDF MAC":
+            failures.append(f"R {revision}, /P 4, ISO 32004 declared, no MAC: {stripped}")
+    return failures
+
+
 def main() -> int:
-    checks = (check_damaged_aes,)
+    checks = (check_damaged_aes, check_reserved_permission_bits)
     failures = [failure for check in checks for failure in check()]
     print(f"{len(checks)} kinds of encrypted file: {len(failures)} failures")
     for failure in failures:
