@@ -19,6 +19,9 @@ Each case is a page written here, with what must be captured from it.
   left open is given, as its replacement text, rather than lost with the span. An EMC with
   no sequence open in its own stream closes nothing, so a form cannot close a sequence of
   the page that draws it, nor leave one of its own open over what follows.
+- Forms that draw forms are read 100 deep, as far as any reader follows them (poppler
+  stops there without a word, and MuPDF gives up the page before); the forms past that
+  are left out with a diagnostic, and what the forms above them draw is kept.
 
 uv run --all-packages python scripts/check_content_streams.py
 """
@@ -284,8 +287,48 @@ def check_marked_content() -> list[str]:
     return failures
 
 
+def nested_forms(count: int) -> bytes:
+    """A page drawing a form that draws a form, count deep, each showing its depth before
+    it draws the next and "end" and its depth after."""
+    objects = {}
+    for depth in range(1, count + 1):
+        inner = b"/XObject<</X1 %d 0 R>>" % (6 + depth) if depth < count else b""
+        objects[5 + depth] = stream(
+            b"/Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>%b>>"
+            % inner,
+            b"BT /F1 4 Tf %d %d Td (%d) Tj ET%b BT /F1 4 Tf %d %d Td (end%d) Tj ET"
+            % (
+                20 + 40 * (depth // 60),
+                780 - 6 * (depth % 60),
+                depth,
+                b" /X1 Do" if depth < count else b"",
+                320 + 40 * (depth // 60),
+                780 - 6 * (depth % 60),
+                depth,
+            ),
+        )
+    return document(b"/X1 Do", DRAW_FORM, objects)
+
+
+def check_nested_forms() -> list[str]:
+    failures = []
+    for count, read in ((11, 11), (41, 41), (100, 100), (130, 100)):
+        with PdfDocument(nested_forms(count)) as pdf:
+            texts = [run.text for run in pdf.pages[0].get_page_program().runs]
+            notes = [(note.kind, note.context) for note in pdf.diagnostics]
+        wanted = [str(depth) for depth in range(1, read + 1)]
+        wanted += [f"end{depth}" for depth in range(read, 0, -1)]
+        limited = [("limit", "content-stream")] if read < count else []
+        if texts != wanted or notes != limited:
+            failures.append(
+                f"{count} nested forms: {len(texts)} runs for {len(wanted)}, ending "
+                f"{texts[-2:]}, diagnostics {notes}"
+            )
+    return failures
+
+
 def main() -> int:
-    failures = check_text_sizes() + check_operands() + check_marked_content()
+    failures = check_text_sizes() + check_operands() + check_marked_content() + check_nested_forms()
     for failure in failures:
         print(failure)
     print(f"content streams: {len(failures)} failures")

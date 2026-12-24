@@ -223,7 +223,10 @@ class CaptureStreamExecutor(ContentStreamExecutor):
     _operator_names: frozenset[bytes] | None = None
     _native_operators: tuple[object, frozenset[str], NativeOperators | None] | None = None
 
-    max_depth = 10
+    # How deep forms that draw forms are followed: ISO 32000-2 sets no limit (Annex C), and
+    # this is the deepest any reader measured goes. A stream past it costs nothing, and
+    # those within it are bounded by the page's work limit like any others.
+    max_depth = 100
 
     def reject_reentry(self, frame: ContentStreamFrame) -> bool:
         limit = self.max_depth
