@@ -102,7 +102,7 @@ def serialize_real(value: float) -> bytes:
     text = format(Decimal(repr(value)), "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
-    if not -MAX_INTEGER - 1 <= value <= MAX_INTEGER:
+    if "." not in text and not -MAX_INTEGER - 1 <= value <= MAX_INTEGER:
         text += ".0"
     return (text if text not in {"", "-", "-0"} else "0").encode("ascii")
 
