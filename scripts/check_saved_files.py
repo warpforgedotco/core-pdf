@@ -12,6 +12,9 @@ stream inside any value. Whichever way a stream comes to be inside another objec
 kind of save must write it as an object of its own and a reference: the file's own reference
 when the stream is the file's, one object when the stream is held twice.
 
+numbers: an object added to a file whose table was rebuilt, and so has no /Size, must take a
+number no object in the file has, an object stream that the trailer does not reach included.
+
 uv run --all-packages python scripts/check_saved_files.py
 """
 
@@ -25,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from core_pdf import EditableDocument, NewEncryption, PdfDocument
-from core_pdf.impl.base.types import PdfReference
+from core_pdf.impl.base.types import PdfReference, PdfString
 from core_pdf.impl.recovery.lexer import StrictPdfLexer
 from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
@@ -272,8 +275,46 @@ def check_given_streams() -> list[str]:
     return failures
 
 
+# numbers
+
+
+def object_stream_file() -> bytes:
+    """A file whose startxref finds no table, and whose page tree and page are in an object
+    stream, object 7, which nothing refers to."""
+    bodies = page_bodies()
+    heads, packed = b"", b""
+    for number in (2, 3):
+        heads += b"%d %d " % (number, len(packed))
+        packed += bodies.pop(number) + b" "
+    bodies[7] = stream(b"/Type/ObjStm/N 2/First %d" % len(heads), heads + packed)
+    data = b"%PDF-1.7\n"
+    for number, body in sorted(bodies.items()):
+        data += b"%d 0 obj\n%b\nendobj\n" % (number, body)
+    return data + b"trailer\n<</Root 1 0 R>>\nstartxref\n7\n%%EOF\n"
+
+
+def check_numbers() -> list[str]:
+    failures = []
+    source = object_stream_file()
+    if page_text(source) != TEXT:
+        return [f"numbers: the file reads as {page_text(source)!r}"]
+    for stream_section in (None, True):
+        with PdfDocument.open(source) as document:
+            used = {key >> 16 for key, entry in document.xref.items() if entry.in_use}
+            editor = EditableDocument(document)
+            added = editor.add_object({"Note": PdfString(b"added")})
+            editor.edit_object(editor.trailer["Root"])["Note"] = added
+            output = editor.save_incremental(xref_stream=stream_section)
+        name = f"numbers, xref_stream={stream_section}"
+        if added.object_number in used:
+            failures.append(f"{name}: add_object gave {added.object_number}, which is in use")
+        if page_text(output) != TEXT:
+            failures.append(f"{name}: text after the update {page_text(output)!r}")
+    return failures
+
+
 def main() -> int:
-    checks = (check_file_streams, check_upstream_image, check_given_streams)
+    checks = (check_file_streams, check_upstream_image, check_given_streams, check_numbers)
     failures = []
     for check in checks:
         try:

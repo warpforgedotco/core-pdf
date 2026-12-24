@@ -239,6 +239,9 @@ class EditableDocument:
         self.source_reachable = frozenset(numbers)
         if isinstance(self.encrypt_entry, PdfReference):
             numbers.add(self.encrypt_entry.object_number)
+        # An object the trailer does not reach is in use all the same: an object stream, an
+        # xref stream, a stream only a decode parameter names. A rebuilt xref has no /Size.
+        numbers.update(key >> 16 for key, entry in document.xref.items() if entry.in_use)
         self.next_object_number = max(declared, max(numbers, default=0) + 1)
 
     def get_object(self, reference: PdfReference) -> Any:
