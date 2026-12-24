@@ -78,6 +78,7 @@ Features a version introduced, which core reads whatever version a document decl
 | PDF 1.3 | a patch with edge flag 1, 2 or 3 repeats an edge of the previous patch | ISO 32000-2 8.7.4.5.7 (Type 6 (Coons patch mesh) shadings) | `core_pdf.impl.spec.s_08_graphics.shading_mesh.patch_arrays` |
 | PDF 1.3 | an Indexed shading's colours are converted to the base space before interpolation | ISO 32000-2 8.7.4.4 (Colour space: special considerations) | `core_pdf.impl.graphics.shading.indexed_values` |
 | PDF 1.3 | an embedded file's Subtype and Params | ISO 32000-2 7.11.4 (Embedded file streams) | `core_pdf.impl.spec.s_07_document.file_specification.embedded_file_parameters` |
+| PDF 1.3 | an image's Mask stream is an image mask whose painted samples are the image's own | ISO 32000-2 8.9.6.3 (Explicit masking) | `core_pdf.impl.graphics.images.decode_explicit_mask` |
 | PDF 1.3 | axial and radial shadings are computed in shading space, clipped by BBox there | ISO 32000-2 8.7.4.5.3 (Type 2 (axial) shadings) | `core_pdf.impl.render.raster_shading.paint_shading_area` |
 | PDF 1.3 | each vertex of a triangle mesh fills a whole number of bytes | ISO 32000-2 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) | `core_pdf.impl.spec.s_08_graphics.shading_mesh.vertex_fields` |
 | PDF 1.3 | mesh shadings interpolate each triangle's vertex colours, or t, by Gouraud shading | ISO 32000-2 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) | `core_pdf.impl.render.raster_shading.mesh_shading_values` |
@@ -328,6 +329,7 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - 8.7.4.5.8 (Type 7 (tensor-product patch mesh) shadings) `core_pdf.impl.spec.s_08_graphics.shading_mesh.coons_inner_points`: a Coons patch's inner control points follow from its boundary curves
 - 8.9.5.3 (Image interpolation) `core_pdf.impl.render.raster_images.image_interpolates`: Interpolate asks for an image drawn larger than its samples to be smoothed
 - 8.9.6.2 (Stencil masking) `core_pdf.impl.render.raster_images.image_interpolates`: an interpolated stencil mask smooths the mask's edges, not the painted colour
+- 8.9.6.3 (Explicit masking) `core_pdf.impl.graphics.images.decode_explicit_mask`: an image's Mask stream is an image mask whose painted samples are the image's own
 - 9.3.6 (Text rendering mode) `core_pdf.impl.capture.text_painting.glyph_paint`: stroked text takes the line width and the other stroke parameters in user space
 - 9.3.6 (Text rendering mode) `core_pdf.impl.capture.text_painting.glyph_paint`: text painted with a pattern colour shows the pattern through the glyphs
 - 9.6.5.1 (General) `core_pdf.impl.spec.s_09_fonts.descriptor_flags.standard_symbolic_font`: Table 112: an unembedded symbolic font defaults to its built-in encoding

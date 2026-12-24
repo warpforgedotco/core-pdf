@@ -30,6 +30,7 @@ from core_pdf.impl.render.raster_support import (
     sample_image_plane,
 )
 from core_pdf.impl.spec.citations import cites
+from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
 lazy from core_pdf_cythonized._sample_blit import sample_opaque_pixels
 
@@ -439,8 +440,16 @@ def soft_mask_interpolates(
     stretched over the same quad, by the soft mask's own Interpolate, as a separate image
     (8.9.5.3, Table 143) whatever the base image's says."""
     source = item.source
-    mask = source.soft_mask if source is not None else None
-    return mask is not None and plane_interpolates(mask.dictionary, quad, width, height, scale)
+    if source is None:
+        return False
+    mask = source.soft_mask
+    if mask is not None:
+        return plane_interpolates(mask.dictionary, quad, width, height, scale)
+    # An explicit mask is drawn as a soft mask is (images.prepare_image).
+    explicit = source.dictionary.get("Mask")
+    return type(explicit) is PdfStream and plane_interpolates(
+        explicit.dictionary, quad, width, height, scale
+    )
 
 
 def plane_interpolates(
