@@ -9,6 +9,11 @@ Each case is a page written here, with what must be captured from it.
   200 is 10 point text and is painted, as is a negative size under a matrix that turns it
   upright. Text under a tenth of a point on the page is the invisible text a scan carries:
   it is captured, unpainted, however its size is reached.
+- An operator has all its operands, up to the 33 that scn takes for a pattern over a
+  DeviceN space of 32 colorants (ISO 32000-2 Annex C): a DeviceN colour of 17 to 32 tints is
+  the colour its tint transform gives. Past 33 the operands written last are kept, which
+  are the operator's own when stray ones come before them, and a diagnostic says some
+  were left out.
 
 uv run --all-packages python scripts/check_content_streams.py
 """
@@ -18,6 +23,8 @@ from __future__ import annotations
 import sys
 
 from core_pdf import PdfDocument
+from core_pdf.impl.capture.recovery import iter_content_operations
+from core_pdf.impl.recovery.lexer import PdfLexer
 
 FONT = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>"
 
@@ -120,8 +127,68 @@ def check_text_sizes() -> list[str]:
     return failures
 
 
+def device_n(colorants: int) -> bytes:
+    """A page filling a square in a DeviceN space of that many colorants, whose tint
+    transform, object 8, gives blue for every colour."""
+    names = b" ".join(b"/S%d" % index for index in range(colorants))
+    function = stream(
+        b"/FunctionType 4/Domain[%b]/Range[0 1 0 1 0 1]" % (b"0 1 " * colorants),
+        b"{ %b 0 0 1 }" % (b"pop " * colorants),
+    )
+    tints = b" ".join([b"1 0 0", *[b"0.5"] * (colorants - 3)])
+    return document(
+        b"/CS1 cs " + tints + b" scn 0 0 100 100 re f",
+        b"/ColorSpace<</CS1[/DeviceN[%b]/DeviceRGB 8 0 R]>>" % names,
+        {8: function},
+    )
+
+
+def numbers(count: int) -> bytes:
+    return b" ".join(b"%d" % number for number in range(1, count + 1))
+
+
+def check_operands() -> list[str]:
+    failures = []
+    for colorants in (16, 17, 24, 32):
+        with PdfDocument(device_n(colorants)) as pdf:
+            fills = [drawing.fill for drawing in pdf.pages[0].get_page_program().drawings]
+            notes = [(note.kind, note.context) for note in pdf.diagnostics]
+        if fills != [(0.0, 0.0, 1.0)] or notes:
+            failures.append(f"DeviceN of {colorants} colorants: fill {fills}, diagnostics {notes}")
+    # Stray numbers before a string and its Tj: the string is shown, and past the
+    # capacity a diagnostic of kind limit says operands were left out.
+    for count, limited in ((18, False), (32, False), (33, True), (200, True)):
+        content = b"BT /F1 10 Tf 100 700 Td %b (shown) Tj ET" % numbers(count)
+        with PdfDocument(document(content)) as pdf:
+            text = pdf.extract().pages[0].text
+            notes = [(note.kind, note.context) for note in pdf.diagnostics]
+        wanted = [("limit", "content-stream")] if limited else []
+        if text != "shown" or notes != wanted:
+            failures.append(f"{count} numbers before a Tj: text {text!r}, diagnostics {notes}")
+    # The operands as they are read: all 33 of an operator, and the last 33 of more,
+    # whether the scanner pushes them or the lexer it hands a token to (a dictionary
+    # here, with an entry the scanner does not read).
+    for name, data, wanted in (
+        ("33 operands", numbers(32) + b" /P scn", (*range(1, 33), "P")),
+        ("40 operands", numbers(39) + b" /P scn", (*range(8, 40), "P")),
+        (
+            "40 operands and a dictionary",
+            numbers(39) + b" <</A 1 0 R>> BDC",
+            (*range(8, 40), "dictionary"),
+        ),
+    ):
+        operations = list(iter_content_operations(PdfLexer(data)))
+        got = tuple(
+            "dictionary" if isinstance(operand, dict) else operand
+            for operand in (operations[0][1] if operations else ())
+        )
+        if len(operations) != 1 or got != wanted:
+            failures.append(f"{name}: read as {operations}")
+    return failures
+
+
 def main() -> int:
-    failures = check_text_sizes()
+    failures = check_text_sizes() + check_operands()
     for failure in failures:
         print(failure)
     print(f"content streams: {len(failures)} failures")

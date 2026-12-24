@@ -61,7 +61,7 @@ lazy from core_pdf.impl.spec.s_11_transparency.blending_space import (
     blending_space_of,
 )
 lazy from core_pdf.impl.spec.s_11_transparency.soft_masks import SoftMask, colorimetric_luminosity
-lazy from core_pdf_cythonized._content import NativeOperators
+lazy from core_pdf_cythonized._content import OPERANDS_KEPT, NativeOperators
 lazy from core_pdf_cythonized._text_array import RunAccumulator
 
 if TYPE_CHECKING:
@@ -293,17 +293,25 @@ class CaptureStreamExecutor(ContentStreamExecutor):
             state.content_recovery,
             self.operator_names(handlers).__contains__,
         )
-        return scanner.run(
-            lexer,
-            cast("dict[str, OperationHandler]", handlers)
-            if type(handlers) is dict
-            else dict(handlers),
-            fallback,
-            state,
-            frame.depth,
-            GLYPH_PAINT_KEEPING_OPERATORS,
-            TEXT_LAYOUT_KEEPING_OPERATORS,
-        )
+        try:
+            return scanner.run(
+                lexer,
+                cast("dict[str, OperationHandler]", handlers)
+                if type(handlers) is dict
+                else dict(handlers),
+                fallback,
+                state,
+                frame.depth,
+                GLYPH_PAINT_KEEPING_OPERATORS,
+                TEXT_LAYOUT_KEEPING_OPERATORS,
+            )
+        finally:
+            if scanner.dropped or fallback.dropped:
+                report(
+                    LIMIT,
+                    "content-stream",
+                    f"operands before the last {OPERANDS_KEPT} of an operator were left out",
+                )
 
     def handle_parse_error(self, frame: ContentStreamFrame, error: PdfParseError) -> None:
         if not frame.is_form:

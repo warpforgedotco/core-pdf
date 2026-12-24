@@ -21,7 +21,7 @@ from core_pdf.impl.spec.s_07_content.operations import (
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf.impl.spec.s_07_syntax_primitives.tokens import WHITESPACE
 from core_pdf.impl.spec.types import PdfString
-lazy from core_pdf_cythonized._content import ContentScanner
+lazy from core_pdf_cythonized._content import OPERANDS_KEPT, ContentScanner
 
 
 def recover_inline_image_position(
@@ -145,7 +145,7 @@ class ContentFallback:
     when scanning should resume, or None at the end of the stream.
     """
 
-    __slots__ = ("lexer", "operands", "recovery", "is_operator")
+    __slots__ = ("lexer", "operands", "recovery", "is_operator", "dropped")
 
     def __init__(
         self,
@@ -158,6 +158,16 @@ class ContentFallback:
         self.operands = operands
         self.recovery = recovery if recovery is not None else CaptureRecovery()
         self.is_operator = is_operator
+        # How many operands push dropped from a full stack, as the scanner counts its own.
+        self.dropped = 0
+
+    def push(self, value: ContentOperand) -> None:
+        """Add an operand as the scanner does: to a full stack, in place of its oldest."""
+        operands = self.operands
+        if len(operands) >= OPERANDS_KEPT:
+            del operands[0]
+            self.dropped += 1
+        operands.append(value)
 
     def __call__(self, cursor: int) -> ContentOperation | Literal[False] | None:
         lexer = self.lexer
@@ -201,14 +211,12 @@ class ContentFallback:
         if token is None:
             return None
         if isinstance(token.value, InlineImage):
-            if len(operands) < 16:
-                operands.append(token.value)
+            self.push(token.value)
             op_name = "BI"
         elif token.is_operator and isinstance(token.value, str):
             op_name = token.value
         else:
-            if len(operands) < 16:
-                operands.append(token.value)
+            self.push(token.value)
             return False
         operation = (op_name, tuple(operands))
         operands.clear()
