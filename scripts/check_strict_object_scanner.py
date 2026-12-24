@@ -17,6 +17,10 @@ a strict read must be what the strict lexer gives: a line feed and then a carria
 in a string (two ends of line, ISO 32000-2 7.2.3, which the tolerant reader takes as one) and
 a real past the largest a file may hold (which it reads as that largest) are not.
 
+What a lexer raises on bad bytes is a PdfParseError: arrays and dictionaries nested thousands
+deep are read with the spec's lexer, the strict one and the tolerant one, and none may raise
+anything else, the RecursionError of its own descent included.
+
 uv run --all-packages python scripts/check_strict_object_scanner.py [generated objects]
 """
 
@@ -58,6 +62,13 @@ HEX = (b"<41>", b"<4142 43>", b"<414>", b"<>", b"< 4 1 >", b"<4G>", b"<41\n42>")
 KEYWORDS = (b"true", b"false", b"null", b"obj", b"R", b"endobj", b"foo", b"stream", b"Null")
 SPACES = (b" ", b"\n", b"\r\n", b"\t", b"\x0c", b"\x00", b"%comment\n", b"")
 TAILS = (b"\nendobj\n", b" endobj", b"endobj", b"\nstream\r\nxx\nendstream\nendobj", b"")
+# Arrays and dictionaries nested past what the interpreter's stack holds.
+DEEP = (
+    b"[" * 3000 + b"]" * 3000,
+    b"<</A" * 3000 + b" 1" + b">>" * 3000,
+    b"<</A[" * 3000 + b"]>>" * 3000,
+    b"[<</A" * 3000,
+)
 
 
 def canonical(value: Any) -> Any:
@@ -159,7 +170,18 @@ def main(argv: list[str]) -> int:
         noted = strict_read(data)
         if noted is not None and noted != strict:
             differences.append(f"noted as a strict read: {data[:160]!r}")
-    summary = f"{objects} objects from {len(paths)} files, {count} generated and {len(cases)} cases"
+    for body in DEEP:
+        data = b"1 0 obj\n" + body + b"\nendobj\n"
+        for lexer_type in (PdfLexer, StrictPdfLexer, TolerantPdfLexer):
+            read = outcome(lexer_type(data), 0, reference)
+            if read[0] == "raised":
+                differences.append(
+                    f"{lexer_type.__module__}.{lexer_type.__name__} on {data[:24]!r}: {read[1:]}"
+                )
+    summary = (
+        f"{objects} objects from {len(paths)} files, {count} generated and "
+        f"{len(cases) + len(DEEP)} cases"
+    )
     print(f"{summary}: {len(differences)} differ")
     for difference in differences[:5]:
         print(difference)
