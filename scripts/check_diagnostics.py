@@ -197,6 +197,25 @@ def cases() -> dict[str, tuple[bytes, bool, set[tuple[str, str, int | None]]]]:
             True,
             {("limit", "tiling-pattern", 1)},
         ),
+        "a shading whose sampled function is a sample short": (
+            document(
+                [TEXT + b"/X Do"],
+                {
+                    6: stream(
+                        b"/Type/XObject/Subtype/Form/BBox[0 0 200 100]"
+                        b"/Resources<</Shading<</S 7 0 R>>>>",
+                        b"/S sh",
+                    ),
+                    7: b"<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 200 0]/Function 8 0 R>>",
+                    8: stream(
+                        b"/FunctionType 0/Domain[0 1]/Range[0 1]/Size[4]/BitsPerSample 8",
+                        bytes((0, 100, 200)),
+                    ),
+                },
+            ),
+            True,
+            {("malformed", "shading", 1)},
+        ),
         "a cross-reference table that is not where startxref says": (
             document([TEXT], startxref=7),
             False,

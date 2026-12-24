@@ -10,6 +10,7 @@ from typing import Any
 lazy import numpy
 
 from core_pdf.impl.base.caches import IdentityCache
+from core_pdf.impl.base.diagnostics import report_error
 from core_pdf.impl.base.values import lenient_int
 from core_pdf.impl.graphics.color import color_operands_to_srgb
 from core_pdf.impl.graphics.color_spec import (
@@ -166,13 +167,15 @@ def prepare_shading(
         compiled, evaluator, color_model = cached
         try:
             spec = parse_shading(normalized, compile_function=lambda _function: compiled)
-        except ValueError:
+        except ValueError as error:
+            report_error("shading", error)
             return None
     else:
         try:
             spec = parse_shading(normalized, compile_function=compile_pdf_function)
             space = parse_color_space(spec.color_space)
-        except ValueError:
+        except ValueError as error:
+            report_error("shading", error)
             return None
         evaluator, color_model = shading_color_evaluator(spec.evaluator, space, rendering)
         if evaluators is not None:
@@ -228,7 +231,8 @@ def prepare_function_shading(
     try:
         spec = parse_function_shading(normalized, compile_function=compile_pdf_function)
         space = parse_color_space(spec.color_space)
-    except ValueError, ArithmeticError, PdfError:
+    except (ValueError, ArithmeticError, PdfError) as error:
+        report_error("shading", error)
         return None
     evaluator, color_model = shading_color_evaluator(spec.evaluator, space, rendering)
     x0, x1, y0, y1 = spec.domain
@@ -285,7 +289,8 @@ def prepare_mesh_shading(
         function = compile_pdf_function(function_object) if function_object is not None else None
         value_count = 1 if function is not None else len(space.component_ranges)
         mesh = decode_mesh(shading_type, dictionary, stream.data, value_count)
-    except ValueError, ArithmeticError, FilterError, PdfError:
+    except (ValueError, ArithmeticError, FilterError, PdfError) as error:
+        report_error("shading", error)
         return None
     triangles, patches, corners, ranges = mesh.triangles, mesh.patches, mesh.corners, mesh.ranges
     if function is None and space.kind == "Indexed" and space.base is not None:
