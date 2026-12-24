@@ -343,9 +343,23 @@ def convert_cie_components(
             numpy.float32
         )
     black = cs_param_floats(space.params, "BlackPoint", 3, [0, 0, 0])
-    return calibrated_xyz_to_srgb(
-        xyz, (white[0], white[1], white[2]), (black[0], black[1], black[2]), context.rendering
-    )
+    source = (white[0], white[1], white[2])
+    if (
+        kind != "Lab"
+        and source != D50_WHITE
+        and min(source) > 0
+        and context.rendering.intent != "AbsoluteColorimetric"
+    ):
+        # A calibrated space's colours are seen under its own white, and the output's under
+        # D50. A Lab colour is already relative to its white, so its white alone moves
+        # (calibrated_xyz_to_srgb); a CalRGB or CalGray colour is a tristimulus value, and
+        # moving it takes an adaptation of the cone responses, or its primaries change hue.
+        adaptation = white_adaptation_to_d50(source)
+        xyz = (xyz.astype(numpy.float64) @ adaptation.T).astype(numpy.float32)
+        adapted = numpy.asarray(black, dtype=numpy.float64) @ adaptation.T
+        black = [float(component) for component in adapted]
+        source = D50_WHITE
+    return calibrated_xyz_to_srgb(xyz, source, (black[0], black[1], black[2]), context.rendering)
 
 
 type ColorConverter = Callable[[numpy.ndarray, ColorSpace, ConversionContext], numpy.ndarray | None]
@@ -528,6 +542,25 @@ D50_TO_D65_MATRIX = (
     (-0.028369, 1.009995, 0.021300),
     (0.012314, -0.020507, 1.330365),
 )
+
+
+# The cone response matrix of the linear Bradford adaptation, which ICC profiles use to bring
+# a white other than D50 to the profile connection space (ICC.1:2010, annex E).
+BRADFORD_MATRIX = ((0.8951, 0.2664, -0.1614), (-0.7502, 1.7135, 0.0367), (0.0389, -0.0685, 1.0296))
+
+
+@lru_cache(maxsize=64)
+def white_adaptation_to_d50(white: tuple[float, float, float]) -> numpy.ndarray[Any, Any]:
+    """The matrix taking XYZ seen under white to XYZ seen under D50: each cone response by
+    the ratio of the two whites' responses. It takes white itself to D50, and so every grey
+    of the space to a grey."""
+    cones = numpy.asarray(BRADFORD_MATRIX, dtype=numpy.float64)
+    source = cones @ numpy.asarray(white, dtype=numpy.float64)
+    destination = cones @ numpy.asarray(D50_WHITE, dtype=numpy.float64)
+    if not numpy.isfinite(source).all() or numpy.any(source <= 0):
+        # A white no cone responds to has no adaptation: each of X, Y and Z by its ratio.
+        return numpy.diag(numpy.asarray(D50_WHITE, dtype=numpy.float64) / numpy.asarray(white))
+    return numpy.linalg.inv(cones) @ numpy.diag(destination / source) @ cones
 
 
 @cache

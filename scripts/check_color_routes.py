@@ -13,7 +13,9 @@ a colour by both and compares the pixels:
 - a colour of a CalGray, CalRGB or Lab space whose WhitePoint is D65 or D50 (8.6.5), under
   the default rendering intent, which is RelativeColorimetric, and under Perceptual: the
   two agree, and the space's white is the page's white, as a relative intent maps it,
-  whatever the WhitePoint is; and the same colour as the one sample of an image.
+  whatever the WhitePoint is; and the same colour as the one sample of an image. The CalRGB
+  spaces have the sRGB primaries as seen under their white, so a colour is the same under
+  both whites, and a primary is the page's: moving the white must not change a hue.
 
 uv run --all-packages python scripts/check_color_routes.py
 """
@@ -136,7 +138,14 @@ def check_mattes() -> list[str]:
 
 def calibrated_spaces() -> dict[str, tuple[bytes, tuple[tuple[float, ...], ...]]]:
     """Each space with the colours to draw in it, its white first."""
-    rgb = ((1.0, 1.0, 1.0), (0.5, 0.5, 0.5), (1.0, 0.0, 0.0), (0.2, 0.6, 0.9))
+    rgb = (
+        (1.0, 1.0, 1.0),
+        (0.5, 0.5, 0.5),
+        (1.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 0.0, 1.0),
+        (0.2, 0.6, 0.9),
+    )
     gray = ((1.0,), (0.5,), (0.1,))
     lab = ((100.0, 0.0, 0.0), (50.0, 0.0, 0.0), (60.0, 30.0, -20.0))
     spaces = {}
@@ -174,9 +183,18 @@ def imaged(space: bytes, colour: tuple[float, ...]) -> bytes:
 
 def check_calibrated() -> list[str]:
     failures = []
+    drawn: dict[tuple[str, tuple[float, ...]], tuple[int, int, int]] = {}
     for name, (space, colours) in calibrated_spaces().items():
+        kind, _, white = name.partition(", ")
         for index, colour in enumerate(colours):
             default, _ = pixel(filled(space, colour, b""))
+            other = drawn.setdefault((kind, colour), default)
+            if not near(default, other):
+                failures.append(f"{kind}, {colour}: {other} under D65, {default} under {white}")
+            if kind == "CalRGB" and set(colour) <= {0.0, 1.0}:
+                wanted = tuple(round(255 * component) for component in colour)
+                if not near(default, wanted):
+                    failures.append(f"{name}, {colour}: drawn {default}, {wanted} wanted")
             relative, _ = pixel(filled(space, colour, b"/RelativeColorimetric ri "))
             perceptual, _ = pixel(filled(space, colour, b"/Perceptual ri "))
             image, _ = pixel(imaged(space, colour))
