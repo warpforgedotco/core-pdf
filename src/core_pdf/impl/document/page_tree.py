@@ -146,17 +146,27 @@ class PageLookup[LookupPageT: PdfPage]:
         return self.document.named_destinations(page_lookup=self)
 
 
+# The largest integer a PDF file is to hold (ISO 32000-2 Annex C); a start past it is read
+# as none.
+MAX_PAGE_LABEL_START = (1 << 31) - 1
+
+
 def format_page_label(spec: PdfDict, page_offset: int, resolve: Callable[[object], object]) -> str:
     style = recover_pdf_name(resolve(spec.get("S")))
     prefix = parse_text_string(resolve(spec.get("P"))) or ""
     start = resolve(spec.get("St"))
     normalized: dict[str, object] = {
         "P": prefix,
-        "St": start if type(start) is int and start > 0 else 1,
+        "St": start if type(start) is int and 0 < start <= MAX_PAGE_LABEL_START else 1,
     }
     if style is not None and style in PageLabelStyle:
         normalized["S"] = PdfName.of(style)
-    return document_labels.format_page_label(normalized, page_offset, lambda value: value)
+    try:
+        return document_labels.format_page_label(normalized, page_offset, lambda value: value)
+    except ValueError:
+        # The number is past what its style writes (MAX_NUMERAL_LENGTH): in digits, then.
+        normalized["S"] = PdfName.of(PageLabelStyle.DECIMAL.value)
+        return document_labels.format_page_label(normalized, page_offset, lambda value: value)
 
 
 def build_page_tree(self: PdfDocument[PageT]) -> tuple[PageT, ...]:

@@ -254,7 +254,9 @@ def stroke_path(
         for subpath in path.subpaths:
             points: list[tuple[float, float, float, float]] = []
             self.stroke_path(
-                CapturedPath(dash_subpath(subpath, dash_pattern, points)),
+                CapturedPath(
+                    dash_subpath(subpath, dash_pattern, points, pixels_per_unit=abs(scale))
+                ),
                 line_width,
                 rgba,
                 None,
@@ -454,8 +456,18 @@ def stroke_once(
         if dash_pattern is not None and dashed:
             dashes: list[CapturedSubpath] = []
             points: list[tuple[float, float, float, float]] = []
+            # A unit of stroke space is as many pixels as the matrix stretches it to.
+            stretch = (
+                1.0
+                if matrix is None
+                else max(math.hypot(matrix[0], matrix[1]), math.hypot(matrix[2], matrix[3]))
+            )
             for subpath in subpaths:
-                dashes.extend(dash_subpath(subpath, dash_pattern, points))
+                dashes.extend(
+                    dash_subpath(
+                        subpath, dash_pattern, points, pixels_per_unit=abs(scale) * stretch
+                    )
+                )
             subpaths = dashes
             if line_cap == LineCap.PROJECTING_SQUARE:
                 squares = [value for point in points for value in point]

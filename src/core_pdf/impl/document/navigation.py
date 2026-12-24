@@ -49,9 +49,15 @@ def walk_outlines(
     level: int,
     *,
     page_lookup: PageLookup[PageT] | None = None,
+    seen: set[int] | None = None,
 ) -> list[RawOutlineItem]:
+    """The outline items from item on, with their descendants. seen holds the items read
+    so far in the whole outline: each has one place in it (12.3.3), so one that First
+    and Next both reach, or that leads back to itself, is read once."""
     if page_lookup is None:
         page_lookup = self.page_lookup
+    if seen is None:
+        seen = set()
     recovery = self.recovery
     malformed = recovery.malformed
     if level > 200:
@@ -62,7 +68,6 @@ def walk_outlines(
         return []
     result: list[RawOutlineItem] = []
     current: object | None = item
-    seen: set[int] = set()
     while current is not None:
         current = self.resolver.as_dict(current)
         if current is None:
@@ -100,7 +105,10 @@ def walk_outlines(
                 malformed("invalid outline child")
                 current = current.get("Next")
                 continue
-            result.extend(self.walk_outlines(first, level + 1, page_lookup=page_lookup))
+            if id(first) not in seen:
+                result.extend(
+                    self.walk_outlines(first, level + 1, page_lookup=page_lookup, seen=seen)
+                )
         current = current.get("Next")
     return result
 

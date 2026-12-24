@@ -296,13 +296,19 @@ class PdfPage:
         elif contents is not None:
             queue.append(contents)
         streams: list[PdfStream] = []
+        # Contents is a stream or an array of streams (7.7.3.3). An array inside it is
+        # read as its streams, once: one that holds itself, or that several arrays hold,
+        # would otherwise be read without end.
+        expanded: set[int] = {id(contents)}
         while queue:
             try:
                 stream = self.document.resolver.resolve(queue.popleft())
             except PdfParseError:
                 continue
             if isinstance(stream, (list, tuple)):
-                queue.extendleft(reversed(stream))
+                if id(stream) not in expanded:
+                    expanded.add(id(stream))
+                    queue.extendleft(reversed(stream))
                 continue
             if isinstance(stream, PdfStream):
                 streams.append(self.document.resolver.resolve_stream(stream))

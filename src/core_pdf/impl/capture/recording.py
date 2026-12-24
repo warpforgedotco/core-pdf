@@ -508,12 +508,17 @@ class TextState(RecoveringTextState):
         return True
 
     def nested_capture_state(self) -> TextState:
-        return TextState(
+        """A state for a tiling cell or a soft mask's group. What it runs counts as this
+        page's content: a state of its own would otherwise start with nothing spent."""
+        nested = TextState(
             self.document,
             hidden_layers=self.hidden_layers,
             options=self.options,
             caches=self.caches,
         )
+        nested.stream_executor.work = self.stream_executor.work
+        nested.stream_executor.invoked = True
+        return nested
 
     def named_value(self, value: object, *, allow_text: bool = False) -> str | None:
         resolver = self.name_resolver

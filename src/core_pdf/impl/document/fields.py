@@ -42,6 +42,9 @@ FieldTraversalEntry: TypeAlias = FieldTraversalNode | FieldTraversalRecord
 def field_value_text(resolver: FieldResolver, value: object) -> str:
     parts: list[str] = []
     stack: list[object] = [value]
+    # An array is read once: one that holds itself, or that several arrays hold, would
+    # otherwise be read without end.
+    expanded: set[int] = set()
     while stack:
         current = stack.pop()
         current = resolver.resolve(current)
@@ -49,7 +52,9 @@ def field_value_text(resolver: FieldResolver, value: object) -> str:
             case None:
                 continue
             case list() | tuple():
-                stack.extend(reversed(current))
+                if id(current) not in expanded:
+                    expanded.add(id(current))
+                    stack.extend(reversed(current))
                 continue
             case PdfName(value=item_text):
                 pass

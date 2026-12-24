@@ -437,6 +437,10 @@ class CmapSubtable:
         return cached
 
 
+FORMAT_4_CODES = 1 << 16
+LAST_UNICODE_CODE = 0x10FFFF
+
+
 def decode_format_0(subtable: CmapSubtable) -> tuple[Iterable[int], list[int]]:
     data = subtable.data or b""
     if len(data) + 6 != 262:
@@ -495,6 +499,10 @@ def decode_format_4(subtable: CmapSubtable) -> tuple[Iterable[int], list[int]]:
         range_offset = range_offsets[segment]
         partial = range_offset // 2 - start + segment - len(range_offsets)
         segment_codes = range(start, ends[segment] + 1)
+        # The segments do not overlap, so they hold each 16-bit code once at most; a
+        # table of segments that each span them all would be read as 65536 codes apiece.
+        if len(codes) + len(segment_codes) > FORMAT_4_CODES:
+            raise ValueError("format 4 cmap segments overlap")
         codes.extend(segment_codes)
         if range_offset == 0:
             glyph_ids.extend((code + delta) & 0xFFFF for code in segment_codes)
@@ -523,7 +531,15 @@ def decode_format_12_or_13(subtable: CmapSubtable) -> tuple[Iterable[int], list[
     constant = subtable.format == 13
     for group in range(subtable.nGroups):
         start, end, gid = groups[group * 3 : group * 3 + 3]
+        # A group is 12 bytes whatever it spans, and its end is any 32-bit number: only
+        # the codes Unicode has are read, and the groups, which do not overlap, hold each
+        # of those once at most.
+        end = min(int(end), LAST_UNICODE_CODE)
         count = 1 + end - start
+        if count <= 0:
+            continue
+        if len(codes) + count > LAST_UNICODE_CODE + 1:
+            raise ValueError("format 12 cmap groups overlap")
         codes.extend(range(start, end + 1))
         glyph_ids.extend([gid] * count if constant else range(gid, gid + count))
     return codes, glyph_ids
@@ -842,13 +858,16 @@ TABLE_READERS: dict[str, Callable[[Table, bytes, SfntFont], None]] = {
 
 # Drawing: the outline of a glyph as pen operations, components drawn in place.
 
+MAX_GLYPH_PARTS = 1 << 12
+MAX_GLYPH_POINTS = 1 << 18
+
 
 class GlyphOutlines:
     """Draws glyf outlines the way fontTools' glyph set and decomposing recording pen do:
     a top-level glyph moved by its left side bearing minus xMin, its components looked
     up by name and transformed, a component without metrics skipped."""
 
-    __slots__ = ("font", "glyf", "metrics", "vertical", "depth")
+    __slots__ = ("font", "glyf", "metrics", "vertical", "depth", "parts", "points")
 
     def __init__(self, font: SfntFont) -> None:
         self.font = font
@@ -857,6 +876,9 @@ class GlyphOutlines:
         vertical = font.optional_table("vmtx")
         self.vertical = getattr(vertical, "metrics", None) if vertical is not None else None
         self.depth = 0
+        # The glyphs drawn for the one being recorded, and their points.
+        self.parts = 0
+        self.points = 0
 
     def check_metrics(self, name: str) -> int | float:
         lsb: int | float = self.metrics[name][1]
@@ -867,12 +889,18 @@ class GlyphOutlines:
     def record(self, name: str) -> Recording:
         recording: Recording = []
         lsb = self.check_metrics(name)
+        self.parts = self.points = 0
         self.draw(name, lsb, recording, None)
         return recording
 
     def draw(
         self, name: str, lsb: int | float, recording: Recording, transform: tuple[float, ...] | None
     ) -> None:
+        # As the kernel bounds them (core_pdf_cythonized._truetype): composites that each
+        # hold the next twice would otherwise be drawn 2^depth times.
+        self.parts += 1
+        if self.parts > MAX_GLYPH_PARTS:
+            raise ValueError("composite glyph has too many components")
         glyph = glyf_glyph(self.glyf, name)
         offset = lsb - glyph.xMin if glyph.has_bounds() else 0
         depth = self.depth
@@ -887,6 +915,10 @@ class GlyphOutlines:
                         combined = compose(transform, combined)
                     self.add_component(component.name, combined, recording)
                 return
+            if glyph.numberOfContours > 0:
+                self.points += len(glyph.coordinates) // 2
+                if self.points > MAX_GLYPH_POINTS:
+                    raise ValueError("composite glyph has too many points")
             emit = recording.append if transform is None else transformed(recording, transform)
             draw_simple(glyph, offset, emit)
         finally:

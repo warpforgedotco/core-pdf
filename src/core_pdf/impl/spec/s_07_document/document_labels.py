@@ -72,9 +72,18 @@ numerals = (
 )
 
 
+# The longest numeral the roman and letter styles write. Both grow with the number, a
+# letter style by a letter every 26 pages and roman numerals by an m every thousand, and the
+# number starts at St, which the file sets: a label of 2^31 / 26 letters is 82 MB, and one
+# for each page.
+MAX_NUMERAL_LENGTH = 1024
+
+
 def format_roman(value: int) -> str:
     if value <= 0:
         return ""
+    if value >= 1000 * MAX_NUMERAL_LENGTH:
+        raise ValueError("page number is too large for roman numerals")
 
     result: list[str] = []
     for amount, numeral in numerals:
@@ -87,11 +96,14 @@ def format_roman(value: int) -> str:
 def format_alpha(value: int) -> str:
     if value <= 0:
         return ""
+    if value > 26 * MAX_NUMERAL_LENGTH:
+        raise ValueError("page number is too large for letters")
     repeat_count, remainder = divmod(value - 1, 26)
     return chr(97 + remainder) * (repeat_count + 1)
 
 
 __all__ = (
+    "MAX_NUMERAL_LENGTH",
     "PageLabelStyle",
     "ResolveFn",
     "format_alpha",

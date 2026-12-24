@@ -12,6 +12,10 @@ from cython.cimports.libc.stdlib import free, malloc, realloc
 MAX_STACK = cython.declare(cython.int, 48)
 TRANSIENT_SIZE = cython.declare(cython.int, 32)
 MAX_SUBR_DEPTH = cython.declare(cython.int, 10)
+# The operators one glyph may run, its subroutines' included. The depth limit does not bound
+# them: subroutines ten deep that each call the next four times run a million times, from
+# a few dozen bytes. A glyph of a real font runs a few hundred.
+MAX_OPERATORS = cython.declare(cython.int, 1 << 15)
 RANDOM_INITIAL_STATE = cython.declare(cython.uint, 0x1234ABCD)
 
 INF = cython.declare(cython.double, float("inf"))
@@ -20,6 +24,7 @@ INF = cython.declare(cython.double, float("inf"))
 Ctx = cython.struct(
     stack=cython.double[48],
     sp=cython.int,
+    operators=cython.int,
     transient=cython.double[32],
     stem_count=cython.int,
     width_resolved=cython.bint,
@@ -575,6 +580,9 @@ def execute(  # noqa: C901 - one dispatch loop over the Type 2 operators, as in 
                 return -1
             continue
         pos += 1
+        c.operators += 1
+        if c.operators > MAX_OPERATORS:
+            return -1
 
         if byte in {1, 3, 18, 23}:
             operand_count = c.sp
@@ -854,6 +862,7 @@ def type2_glyph_geometry(
     contour: list
 
     c.sp = 0
+    c.operators = 0
     c.stem_count = 0
     c.width_resolved = False
     c.x = 0.0

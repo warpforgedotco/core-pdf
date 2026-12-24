@@ -83,6 +83,9 @@ READER_RULES: dict[LexicalRules, LexicalRules] = {
 
 SCANNED_NAMES: dict[bytes, PdfName] = {}
 SCANNED_NAME_LIMIT = 1 << 16
+# The repairs one outermost dictionary may have: more than a damaged dictionary needs, and
+# few enough that a hostile one costs that many reads of its bytes and no more.
+MAX_DICTIONARY_REPAIRS = 64
 
 
 def scanned_name(raw: bytes) -> PdfName:
@@ -248,7 +251,14 @@ class StrictPdfLexer(ScannedLexer):
 
 
 class PdfLexer(ScannedLexer):
-    __slots__ = ("mode", "copied_data", "on_irregular_dictionary", "on_unterminated_object")
+    __slots__ = (
+        "copied_data",
+        "dictionary_nesting",
+        "dictionary_repairs",
+        "mode",
+        "on_irregular_dictionary",
+        "on_unterminated_object",
+    )
 
     scans_indirect_objects = True
 
@@ -277,6 +287,10 @@ class PdfLexer(ScannedLexer):
             semantic_context=semantic_context,
         )
         self.mode = mode
+        # How deep the dictionary being read by the lexer's own code is nested, and how
+        # many of the repairs below the outermost one has had.
+        self.dictionary_nesting = 0
+        self.dictionary_repairs = 0
 
     def close(self) -> None:
         self.copied_data = None
@@ -423,8 +437,30 @@ class PdfLexer(ScannedLexer):
         self.note_irregular_dictionary()
         return True
 
+    def parse_dictionary(self) -> PdfDict:
+        parsed = self.object_scanner().parse_dictionary(*self.scanner_args())
+        if parsed is not None:
+            dictionary, self.pos = parsed
+            return dictionary
+        # The scanner left it to the lexer's own code, which repairs what it can.
+        if self.dictionary_nesting == 0:
+            self.dictionary_repairs = 0
+        self.dictionary_nesting += 1
+        try:
+            return lexer.PdfLexer.parse_dictionary(self)
+        finally:
+            self.dictionary_nesting -= 1
+
+    def repair_dictionary(self) -> bool:
+        """Whether the dictionary being read may be repaired once more. A repair reads
+        again from inside the value that failed, so in a dictionary nested n deep with no
+        end each level would repair the levels below it twice over, 2^n reads in all: the
+        outermost dictionary has a number of repairs, however they nest."""
+        self.dictionary_repairs += 1
+        return self.dictionary_repairs <= MAX_DICTIONARY_REPAIRS
+
     def handle_dictionary_key_error(self) -> bool:
-        if not self.mode.dictionaries:
+        if not self.mode.dictionaries or not self.repair_dictionary():
             return False
         self.note_irregular_dictionary()
         data = self.raw_data
@@ -445,7 +481,7 @@ class PdfLexer(ScannedLexer):
 
     def handle_dictionary_entry_error(self, value_start: int) -> bool:
         self.pos = value_start
-        if not self.mode.dictionaries:
+        if not self.mode.dictionaries or not self.repair_dictionary():
             return False
         self.note_irregular_dictionary()
         data = self.raw_data

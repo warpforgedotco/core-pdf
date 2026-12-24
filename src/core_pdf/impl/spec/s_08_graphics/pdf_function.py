@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 from bisect import bisect_right
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 lazy import numpy
@@ -457,10 +458,41 @@ def require_function_type(dictionary: dict[Any, Any]) -> int:
     return require_pdf_integer(dictionary.get("FunctionType"), "invalid PDF function type")
 
 
+# The functions one function may be made of, itself included: a stitching function's parts,
+# and theirs. Functions may share parts, so stitching functions n deep that each name the
+# next twice are 2^n to compile, from n objects.
+MAX_FUNCTION_PARTS = 1 << 12
+
+
+class FunctionParts:
+    """The functions compiled so far for one function."""
+
+    __slots__ = ("count",)
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def add(self) -> None:
+        self.count += 1
+        if self.count > MAX_FUNCTION_PARTS:
+            raise ValueError("PDF function has too many parts")
+
+
 def compile_pdf_function(
-    function: Any, *, compile_nested: Callable[[Any], PdfFunctionEvaluator] | None = None
+    function: Any,
+    *,
+    compile_nested: Callable[[Any], PdfFunctionEvaluator] | None = None,
+    counted: FunctionParts | None = None,
 ) -> PdfFunctionEvaluator:
-    compile_child = compile_nested or compile_pdf_function
+    """The function's evaluator. compile_nested compiles its parts, and then counts them
+    itself; without one they are counted here, in counted."""
+    compile_child: Callable[[Any], PdfFunctionEvaluator]
+    if compile_nested is None:
+        own = FunctionParts() if counted is None else counted
+        own.add()
+        compile_child = partial(compile_pdf_function, counted=own)
+    else:
+        compile_child = compile_nested
     if isinstance(function, (list, tuple)):
         if function and all(isinstance(part, (dict, PdfStream)) for part in function):
             return compile_function_array(tuple(compile_child(part) for part in function))
@@ -612,7 +644,9 @@ def compile_pdf_function(
 
 
 __all__ = (
+    "MAX_FUNCTION_PARTS",
     "BatchEvaluator",
+    "FunctionParts",
     "PdfFunctionEvaluator",
     "batch_evaluator",
     "compile_function_array",

@@ -30,24 +30,43 @@ def circle_path(cx: float, cy: float, radius: float) -> CapturedPath:
     )
 
 
+# A dash pattern that repeats in less than this many device pixels is drawn solid: its dashes
+# cannot be told apart, and there are as many of them as the pattern is small.
+MIN_DASH_PERIOD_PIXELS = 0.5
+# The dashes one subpath is cut into; one that would have more, as a path running far off
+# the page has, is drawn solid.
+MAX_SUBPATH_DASHES = 1 << 18
+
+
 def dash_subpath(
     subpath: CapturedSubpath,
     dash_pattern: tuple[list[float], float],
     zero_length: list[tuple[float, float, float, float]] | None = None,
+    *,
+    pixels_per_unit: float = 0.0,
 ) -> list[CapturedSubpath]:
     """The dashes of a subpath (ISO 32000-2 8.4.3.6). A zero-length dash is a subpath of
     one point, a dot with round caps; zero_length also gets its point and the unit vector
-    of the path there, the direction projecting square caps follow."""
+    of the path there, the direction projecting square caps follow. pixels_per_unit is the
+    size in device pixels of a unit of the subpath's space. The subpath itself is returned
+    where it is to be drawn solid: the pattern has no length, repeats within
+    MIN_DASH_PERIOD_PIXELS, or would cut it into more than MAX_SUBPATH_DASHES."""
     lengths = [max(0.0, float(value)) for value in dash_pattern[0]]
     if len(lengths) % 2:
         lengths *= 2
     total = sum(lengths)
-    if not lengths or total <= 0.0:
+    # A total that is not finite has no phase to start at.
+    if not lengths or not 0.0 < total < math.inf:
+        return [subpath]
+    if total * pixels_per_unit < MIN_DASH_PERIOD_PIXELS and pixels_per_unit > 0.0:
         return [subpath]
     points = subpath.points
     if len(points) < 2:
         return []
     vertices = [*points, points[0]] if subpath.closed and points[-1] != points[0] else points
+    length = sum(math.dist(start, end) for start, end in zip(vertices, vertices[1:]))
+    if not length * len(lengths) <= MAX_SUBPATH_DASHES * 2 * total:
+        return [subpath]
     phase = float(dash_pattern[1]) % total
     index = 0
     while phase > 0.0 and phase >= lengths[index]:

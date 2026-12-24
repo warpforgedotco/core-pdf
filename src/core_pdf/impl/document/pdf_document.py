@@ -16,6 +16,7 @@ from core_pdf.impl.base.exceptions import (
     PdfDocumentClosedError,
     PdfEmptySourceError,
     PdfError,
+    PdfParseError,
 )
 from core_pdf.impl.base.types import PageScoped, PdfReference, PdfSource
 from core_pdf.impl.base.values import recover_pdf_name
@@ -209,8 +210,12 @@ class PdfDocument(Generic[PageT]):
     def catalog_dict(self, key: str) -> PdfDict | None:
         """The catalog's dictionary under key; an entry of another type is declined
         (malformed) and read as absent, so the document has no outline, say, rather
-        than no pages."""
-        value = self.resolver.resolve(self.catalog().get(key))
+        than no pages. So is every entry of a catalog that cannot be parsed, whose pages
+        were found without it."""
+        try:
+            value = self.resolver.resolve(self.catalog().get(key))
+        except PdfParseError as error:
+            return self.recovery.reject(error, "catalog-entry", None)
         if value is None or isinstance(value, dict):
             return value
         self.malformed(f"invalid {key} dictionary")

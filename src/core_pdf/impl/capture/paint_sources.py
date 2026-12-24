@@ -252,6 +252,11 @@ def capture_shading_dictionary(self: TextState, dictionary: dict) -> dict:
     return shadings.put(dictionary, captured, pins=pins)
 
 
+# How deep tiling cells may be painted with other tiling patterns, as for the groups of soft
+# masks.
+MAX_NESTED_CELLS = 10
+
+
 def capture_pattern(self: TextState, pattern: object) -> PatternPaint | None:
     if pattern is None:
         return None
@@ -307,6 +312,15 @@ def capture_pattern(self: TextState, pattern: object) -> PatternPaint | None:
             matrix=None if matrix == IDENTITY_MATRIX else matrix,
         )
     elif isinstance(pattern, model.TilingPattern):
+        # A cell painted with its own pattern, or nested past MAX_NESTED_CELLS, paints
+        # nothing there. Without this each cell's state would capture the pattern again
+        # until the interpreter's stack ran out, and twice at every level where the cell
+        # names it twice.
+        active = self.caches.capture_active_cells
+        cell_key = id(pattern.stream)
+        if cell_key in active or len(active) >= MAX_NESTED_CELLS:
+            return None
+        active.add(cell_key)
         nested = self.nested_capture_state()
         nested.set_ancestor_spaces(self.ancestor_spaces)
         nested.set_capture_cmyk(self.capture_cmyk, self.capture_cmyk_profile)
@@ -316,6 +330,7 @@ def capture_pattern(self: TextState, pattern: object) -> PatternPaint | None:
                 nested, pattern, rendering, initial_alpha_is_shape, initial_text_knockout
             )
         finally:
+            active.discard(cell_key)
             nested.release()
         if result is not None:
             # Overprinting in a cell is the page's too, for simulation to see.

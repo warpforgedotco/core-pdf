@@ -27,6 +27,12 @@ from cython.cimports.libc.stdlib import free, malloc, realloc
 __all__ = ("truetype_contours",)
 
 MAX_DEPTH = cython.declare(cython.int, 32)
+# The glyphs one glyph may be made of, itself included, and the points they may have in all.
+# The depth limit bounds neither: composites 32 deep that each hold the next twice are 2^32
+# glyphs, and a simple glyph of 65535 points is 500 bytes where its flags repeat. maxp
+# gives a composite at most 65535 of each (maxComponentElements, maxCompositePoints).
+MAX_PARTS = cython.declare(cython.Py_ssize_t, 1 << 12)
+MAX_POINTS = cython.declare(cython.Py_ssize_t, 1 << 18)
 
 
 Num = cython.struct(v=cython.double, integer=cython.bint)
@@ -149,6 +155,8 @@ Recording = cython.struct(
     start_x=cython.double,
     start_y=cython.double,
     failed=cython.bint,
+    parts=cython.Py_ssize_t,
+    source_points=cython.Py_ssize_t,
 )
 
 
@@ -377,6 +385,9 @@ def draw_simple(
             return DECLINED
         previous = value
     n: cython.Py_ssize_t = previous + 1
+    r.source_points += n
+    if r.source_points > MAX_POINTS:
+        return DECLINED
     ends: cython.p_Py_ssize_t = cython.cast(
         cython.p_Py_ssize_t, malloc(contour_count * cython.sizeof(cython.Py_ssize_t))
     )
@@ -563,6 +574,9 @@ def draw_glyph(
     depth: cython.int,
 ) -> cython.int:
     if depth > MAX_DEPTH:
+        return DECLINED
+    r.parts += 1
+    if r.parts > MAX_PARTS:
         return DECLINED
     data = cython.declare(cython.p_const_uchar)
     length = cython.declare(cython.Py_ssize_t)
@@ -808,6 +822,8 @@ def truetype_contours(
     r.open_contour = False
     r.have_current = False
     r.failed = False
+    r.parts = 0
+    r.source_points = 0
     identity = cython.declare(Transform)
     status: cython.int
     try:

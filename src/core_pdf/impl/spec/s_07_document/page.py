@@ -109,6 +109,9 @@ def iter_page_nodes(
     stack: list[tuple[object, int, tuple[PdfDict, ...], frozenset[int]]] = [
         (root, 0, (), frozenset())
     ]
+    # The intermediate nodes read so far. Each has one parent (7.7.3.2), and one listed
+    # by two would give its pages twice, and those of a chain of such nodes 2^n times.
+    expanded: set[int] = set()
     while stack:
         raw, depth, parents, ancestors = stack.pop()
         if max_depth is not None and depth > max_depth:
@@ -131,6 +134,11 @@ def iter_page_nodes(
                 else page_inherited_values((current, *parents), resolve, inherited_keys),
             )
         elif kind == "Pages":
+            if id(current) in expanded:
+                if on_invalid_child is not None and on_invalid_child(current):
+                    continue
+                raise ValueError("page tree node has two parents")
+            expanded.add(id(current))
             kids = resolve(current.get("Kids"))
             if not isinstance(kids, list):
                 raise ValueError("invalid page tree Kids array")

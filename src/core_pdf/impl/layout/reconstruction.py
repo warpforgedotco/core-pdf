@@ -29,6 +29,11 @@ def is_superscript_metrics(previous_height: float, height: float, baseline_raise
 
 
 CLOSING_BRACKETS = (")", "]", "}")
+# The last letters of the units of length is_unit_exponent_run looks for (in, cm, mm, ft, yd).
+UNIT_LETTERS = frozenset("nmtd")
+# The runs the unit-exponent test may read for one line: every short number of a line of
+# 512 runs, which is more than a line of text has.
+MAX_UNIT_EXPONENT_WORK = 1 << 18
 SUPERSCRIPT_DIGIT_TRANSLATION = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
 SUBSCRIPT_DIGIT_TRANSLATION = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
 
@@ -213,6 +218,8 @@ class GlyphLineBuilder:
         "column_gap_threshold",
         "text_runs_sorted_by_x0",
         "closing_bracket_runs_sorted_by_x0",
+        "names_unit_letters",
+        "unit_exponent_work",
     )
 
     def __init__(
@@ -230,6 +237,9 @@ class GlyphLineBuilder:
         self.runs = runs
         self.text_runs_sorted_by_x0: list[TextRun] | None = None
         self.closing_bracket_runs_sorted_by_x0: list[TextRun] | None = None
+        self.names_unit_letters: bool | None = None
+        # The runs is_unit_exponent_run has read for this line.
+        self.unit_exponent_work = 0
         self.page_label_indexes = text_rules.trailing_tiny_page_label_run_indexes(runs)
         self.is_table_like_line = is_table_like_line
         self.is_all_caps_line = is_all_caps_line
@@ -593,8 +603,27 @@ class GlyphLineBuilder:
             self.closing_bracket_runs_sorted_by_x0 = ordered
         return ordered
 
+    def may_name_unit(self) -> bool:
+        """Whether any run holds a letter a unit of length ends with, or the n of a split
+        "in": is_unit_exponent_run finds a unit left of the digits only if one does."""
+        named = self.names_unit_letters
+        if named is None:
+            named = self.names_unit_letters = any(
+                not UNIT_LETTERS.isdisjoint(candidate.stripped_text)
+                for candidate in self.text_runs_by_x0()
+            )
+        return named
+
     def is_unit_exponent_run(self, run: TextRun) -> bool:
         if not is_short_digit_run(run, max_length=2, require_baseline=False):
+            return False
+        brackets = self.closing_bracket_runs_by_x0()
+        if not brackets or not self.may_name_unit():
+            return False
+        # Each run asking reads the runs of the line, so a line of n short numbers reads
+        # n^2: past MAX_UNIT_EXPONENT_WORK no more of them are looked at.
+        self.unit_exponent_work += len(brackets) + len(self.text_runs_by_x0())
+        if self.unit_exponent_work > MAX_UNIT_EXPONENT_WORK:
             return False
         following = next(
             (

@@ -154,6 +154,10 @@ def jpx_thread_count() -> int:
     return thread_count("CORE_PDF_JPX_THREADS")
 
 
+# Group 4's end-of-block code: two end-of-line codes, 000000000001 each (ITU-T T.6 2.4.1).
+CCITT_END_OF_BLOCK = bytes.fromhex("001001")
+
+
 @cites("ITU-T T.4", rule="CCITTFaxDecode with K >= 0: Group 3 (1D and 2D) coding")
 @cites("ITU-T T.6", rule="CCITTFaxDecode with K < 0: Group 4 coding")
 def decode_ccitt_fax_array(
@@ -166,6 +170,12 @@ def decode_ccitt_fax_array(
     out: numpy.ndarray | None = None,
 ) -> numpy.ndarray[tuple[int, int], numpy.dtype[numpy.uint8]]:
     decoder_check = imagecodecs.ccittfax4_check if group4 else imagecodecs.ccittfax3_check
+    if group4 and height <= 0:
+        # With no Rows the data runs to its end-of-block code or to its end (ISO 32000-2
+        # Table 11), and imagecodecs looks for the code to find the height: where the data
+        # stops without one it never returns. One put after the data ends the search
+        # there, and is not reached by data that has its own.
+        data = bytes(data) + CCITT_END_OF_BLOCK
     try:
         if group4:
             decoded = imagecodecs.ccittfax4_decode(data, height=height, width=width, out=out)

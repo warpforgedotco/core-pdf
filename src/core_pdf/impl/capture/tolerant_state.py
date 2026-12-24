@@ -91,6 +91,7 @@ class CaptureCaches:
         "capture_soft_masks",
         "capture_mask_resources",
         "capture_active_mask_groups",
+        "capture_active_cells",
         "capture_image_sources",
         "capture_font_decoders",
         "capture_font_companions",
@@ -106,6 +107,9 @@ class CaptureCaches:
     capture_soft_masks: IdentityCache[CapturedSoftMask | None]
     capture_mask_resources: IdentityCache[PdfDict]
     capture_active_mask_groups: set[int]
+    # The streams of the tiling patterns whose cells are being captured, each by a state
+    # of its own, which the content it runs cannot be found in.
+    capture_active_cells: set[int]
     capture_image_sources: IdentityCache[CachedImageSource]
     capture_font_decoders: dict[object, list[tuple[object, object, FontService]]]
     capture_font_companions: FontCompanionsCache
@@ -132,6 +136,7 @@ class CaptureCaches:
         self.capture_soft_masks = IdentityCache(SOFT_MASK_CACHE_LIMIT)
         self.capture_mask_resources = IdentityCache()
         self.capture_active_mask_groups = set()
+        self.capture_active_cells = set()
         self.capture_image_sources = IdentityCache()
         self.capture_font_decoders = {}
         self.capture_font_companions = IdentityCache()

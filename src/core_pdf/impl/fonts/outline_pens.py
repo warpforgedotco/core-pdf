@@ -300,6 +300,9 @@ UNSUPPORTED_OPERATORS = frozenset(
 )
 
 
+MAX_CHARSTRING_OPERATORS = 1 << 15
+
+
 class Type2Outline:
     """Draws one Type 2 charstring, with fresh state, into a recording."""
 
@@ -321,6 +324,7 @@ class Type2Outline:
         "current",
         "saw_move",
         "depth",
+        "operators",
         "recording",
     )
 
@@ -353,11 +357,20 @@ class Type2Outline:
         self.current: Point = (0, 0)
         self.saw_move = False
         self.depth = 0
+        self.operators = 0
         self.recording: Recording = []
         self.execute(charstring)
         return self.recording
 
     # Execution.
+
+    def count_operator(self) -> None:
+        """Count one operator of the glyph being drawn, its subroutines' included, as the
+        kernels do (core_pdf_cythonized._type2): subroutines that each call the next
+        twice would otherwise run 2^depth times."""
+        self.operators += 1
+        if self.operators > MAX_CHARSTRING_OPERATORS:
+            raise ValueError("charstring runs too many operators")
 
     def execute(self, charstring: bytes) -> None:
         self.depth += 1
@@ -378,6 +391,7 @@ class Type2Outline:
                     if operator in UNSUPPORTED_OPERATORS:
                         raise NotImplementedError(f"Type 2 operator {operator}")
                     break
+                self.count_operator()
                 index = self.operate(name, index)
             elif b0 == 28:
                 (value,) = struct.unpack(">h", charstring[index : index + 2])
@@ -686,6 +700,7 @@ class Type1Outline(Type2Outline):
                 name = TYPE1_OPERATORS.get(operator)
                 if name is None:
                     break
+                self.count_operator()
                 self.operate_type1(name)
             elif b0 < 247:
                 self.stack.append(b0 - 139)
