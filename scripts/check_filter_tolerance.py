@@ -12,6 +12,9 @@ read, and that core lost: the page's text must be found, or the image's rows dra
 - A Flate filter with no predictor (Predictor 1, or none) whose Columns is 0: the entries
   that describe a predictor's rows say nothing then.
 - A CCITT Group 3 image whose Rows is 0 or absent: its height is the image's Height.
+- CCITT Group 3 one-dimensional rows that each start on a byte boundary (EncodedByteAlign),
+  with end-of-line codes and without. Two-dimensional rows that do (K other than 0) are not
+  decoded yet, and such an image must be reported.
 
 What breaks a rule is recorded as a diagnostic; a case names the context it expects, or None
 for a file that breaks none.
@@ -156,6 +159,11 @@ def text_cases() -> dict[str, tuple[bytes, str | None]]:
     }
 
 
+# Rows of eight samples, one-dimensional codes: four white and four black; two white and six
+# black; eight white; eight black (after a white run of none). Each fills whole bytes.
+ALIGNED_ROWS = [b"\xb6", b"\x72", b"\x98", b"\x35\x14"]
+ALIGNED_PIXELS = ["11110000", "11000000", "11111111", "00000000"]
+END_OF_LINE = b"\x00\x01"
 # Two rows of four white and four black: one-dimensional codes with no bits between them,
 # and Group 4 codes, the second row a vertical code for each of its changes.
 GROUP_3 = b"\xb7\x6c"
@@ -165,11 +173,35 @@ HALVES = ["11110000", "11110000"]
 
 def image_cases() -> dict[str, tuple[bytes, list[str], str | None]]:
     """Each page, its rows of samples, and the context of the diagnostic it records."""
+    aligned = b"".join(ALIGNED_ROWS)
+    with_ends = b"".join(END_OF_LINE + row for row in ALIGNED_ROWS)
     return {
         "Group 3 with Rows": (image_page(8, 2, b"/K 0/Columns 8/Rows 2", GROUP_3), HALVES, None),
         "Group 3 with Rows 0": (image_page(8, 2, b"/K 0/Columns 8/Rows 0", GROUP_3), HALVES, None),
         "Group 3 without Rows": (image_page(8, 2, b"/K 0/Columns 8", GROUP_3), HALVES, None),
         "Group 4 with Rows 0": (image_page(8, 2, b"/K -1/Columns 8/Rows 0", GROUP_4), HALVES, None),
+        "Group 3 rows on byte boundaries": (
+            image_page(8, 4, b"/K 0/Columns 8/Rows 4/EncodedByteAlign true", aligned),
+            ALIGNED_PIXELS,
+            None,
+        ),
+        "Group 3 rows on byte boundaries, without Rows": (
+            image_page(8, 4, b"/K 0/Columns 8/EncodedByteAlign true", aligned),
+            ALIGNED_PIXELS,
+            None,
+        ),
+        "Group 3 rows on byte boundaries after end-of-line codes": (
+            image_page(
+                8, 4, b"/K 0/Columns 8/Rows 4/EncodedByteAlign true/EndOfLine true", with_ends
+            ),
+            ALIGNED_PIXELS,
+            None,
+        ),
+        "Group 3 rows on byte boundaries after end-of-line codes it does not declare": (
+            image_page(8, 4, b"/K 0/Columns 8/Rows 4/EncodedByteAlign true", with_ends),
+            ALIGNED_PIXELS,
+            None,
+        ),
     }
 
 
@@ -215,15 +247,28 @@ def check_image(label: str, source: bytes, expected: list[str], context: str | N
     return failures
 
 
+def check_two_dimensional_alignment() -> list[str]:
+    """Group 4 rows on byte boundaries are not decoded row by row yet: the image must not
+    pass as read."""
+    source = image_page(8, 2, b"/K -1/Columns 8/Rows 2/EncodedByteAlign true", b"\x36\xc0\xc0")
+    with PdfDocument(source) as pdf:
+        drawn_rows(pdf, 8, 2)
+        kinds = sorted({(note.kind, note.context) for note in pdf.diagnostics})
+    if kinds != [("unreadable", "image")]:
+        return [f"Group 4 rows on byte boundaries: diagnostics are {kinds}"]
+    return []
+
+
 def main() -> int:
     failures = []
-    count = 0
+    count = 1
     for label, (source, context) in text_cases().items():
         count += 1
         failures += check_text(label, source, context)
     for label, (source, expected, context) in image_cases().items():
         count += 1
         failures += check_image(label, source, expected, context)
+    failures += check_two_dimensional_alignment()
     print(f"{count} streams other readers read: {len(failures)} failures")
     for failure in failures:
         print(failure)

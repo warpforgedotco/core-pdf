@@ -12,7 +12,7 @@ from typing import Any, NoReturn
 lazy import imagecodecs
 lazy import numpy
 
-from core_pdf.impl.base.diagnostics import MALFORMED, report
+from core_pdf.impl.base.diagnostics import MALFORMED, UNREADABLE, report
 from core_pdf.impl.graphics.decode_compat import (
     FilterParams,
     filter_params,
@@ -272,8 +272,11 @@ def decode_ccitt_fax_array(
     height: int,
     group4: bool,
     t4options: int = 0,
+    aligned_rows: bool = False,
     out: numpy.ndarray | None = None,
 ) -> numpy.ndarray[tuple[int, int], numpy.dtype[numpy.uint8]]:
+    """The rows the data codes, 1 for black. aligned_rows is for Group 3 one-dimensional
+    data whose rows each start on a byte boundary with no end-of-line code between them."""
     decoder_check = imagecodecs.ccittfax4_check if group4 else imagecodecs.ccittfax3_check
     # The size is what the parameters say, whatever the data holds.
     check_image_samples(width * max(height, 1), "CCITT")
@@ -286,6 +289,10 @@ def decode_ccitt_fax_array(
     try:
         if group4:
             decoded = imagecodecs.ccittfax4_decode(data, height=height, width=width, out=out)
+        elif aligned_rows:
+            # TIFF's "CCITT RLE" compression is this coding, and finds the height from the
+            # data when given none.
+            decoded = imagecodecs.ccittrle_decode(data, height=max(height, 0), width=width, out=out)
         else:
             decoded = imagecodecs.ccittfax3_decode(
                 data, height=height, width=width, t4options=t4options, out=out
@@ -542,12 +549,25 @@ def decode_jpx(data: bytes, parms: object) -> bytes:
 def decode_ccitt_fax_image(
     data: bytes | memoryview, parms: FilterParams, *, out: numpy.ndarray[Any, Any] | None = None
 ) -> numpy.ndarray[Any, Any]:
+    # EncodedByteAlign puts zero bits before each row so that it starts on a byte boundary
+    # (ISO 32000-2 Table 11). With end-of-line codes those are the fill bits of T.4, which
+    # the decoder reads. Without them only one-dimensional rows are read; no code but an
+    # end-of-line starts with a zero byte, so the data's first byte says which it is.
+    aligned_rows = parms.encoded_byte_align and parms.k == 0 and bytes(data[:1]) != b"\x00"
+    if parms.encoded_byte_align and parms.k != 0:
+        report(
+            UNREADABLE,
+            "image",
+            "CCITT rows that start on byte boundaries are decoded only when K is 0; "
+            "rows after the first may be wrong",
+        )
     array = decode_ccitt_fax_array(
         data,
         width=parms.columns if parms.has_columns else 1728,
         height=parms.rows,
         group4=parms.k < 0,
         t4options=(1 if parms.k > 0 else 0) | (4 if parms.encoded_byte_align else 0),
+        aligned_rows=aligned_rows,
         out=out,
     )
     if not parms.black_is_1:
