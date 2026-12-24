@@ -433,19 +433,29 @@ def icc_group_sames() -> list[Same]:
         b"", b"0 0 0 0.5 k 0 0 200 200 re f /On1 gs 0 0 0 0 k 0 0 1 1 re f /On0 gs " + PLACE, matted
     )
     # An Indexed image over Separation Magenta whose lookup is one entry short of hival + 1,
-    # at the missing index: likewise.
-    short = stream(
-        b"/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
-        b"/ColorSpace [/Indexed [/Separation /Magenta /DeviceCMYK "
-        b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] 1 <80>]",
-        bytes([1]),
+    # at the missing index: the entry is read as zeros (graphics.color_spec), so the image
+    # overprints as the one whose lookup has that entry does.
+    short_page, whole_page = (
+        document(
+            CMYK_GROUP,
+            b"1 0 0 0 k 0 0 200 200 re f /On0 gs " + PLACE,
+            [
+                stream(
+                    b"/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+                    b"/ColorSpace [/Indexed [/Separation /Magenta /DeviceCMYK "
+                    b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] 1 "
+                    b"<%b>]" % lookup,
+                    bytes([1]),
+                )
+            ],
+        )
+        for lookup in (b"80", b"8000")
     )
-    short_page = document(CMYK_GROUP, b"1 0 0 0 k 0 0 200 200 re f /On0 gs " + PLACE, [short])
     sames.append(
         Same(
-            "an Indexed image whose lookup is short does not overprint",
+            "an Indexed image whose lookup is short overprints as one whose lookup is whole",
             short_page,
-            turned_off(short_page),
+            whole_page,
         )
     )
     sames.append(
