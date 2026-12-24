@@ -20,7 +20,9 @@ from core_pdf.impl.graphics.stream_decoding import decode_stream_data
 from core_pdf.impl.recovery.lexer import PdfLexer
 from core_pdf.impl.recovery.policy import RecoveryMode
 from core_pdf.impl.recovery.xref import iter_indirect_object_headers
+from core_pdf.impl.spec.limits import DEFAULT_LIMITS, within
 from core_pdf.impl.spec.s_07_filters import pipeline
+from core_pdf.impl.spec.s_07_filters.decode_spec import StreamDecoder
 from core_pdf.impl.spec.s_07_syntax import resources
 from core_pdf.impl.spec.s_07_syntax.resolution import resolve_reference_chain
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
@@ -36,6 +38,7 @@ LEXER_POOL_LIMIT = 8
 class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
     __slots__ = (
         "diagnostics",
+        "limits",
         "irregular_dictionaries",
         "lexer_pool",
         "parsed_objects",
@@ -48,6 +51,8 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
         self.lexer_pool: list[PdfLexer] | None = []
         # Where an object that had to be looked for is recorded: its document's diagnostics.
         self.diagnostics: Diagnostics | None = None
+        # The limits its streams are decoded under: its document's.
+        self.limits = DEFAULT_LIMITS
         # The indirect objects whose dictionaries repeat a key or needed recovery, as their
         # lexers note them.
         self.irregular_dictionaries: set[tuple[int, int]] = set()
@@ -152,10 +157,25 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
     def resolve_stream(self, stream: PdfStream) -> PdfStream:
         stream = super().resolve_stream(stream)
         return (
-            stream.replace(decoder=decode_stream_data)
+            stream.replace(decoder=self.stream_decoder())
             if stream.decoder is pipeline.decode_stream_data
             else stream
         )
+
+    def stream_decoder(self) -> StreamDecoder:
+        """What decodes this resolver's streams: under its document's limits when they are
+        not the defaults, wherever the stream's data is asked for."""
+        return decode_stream_data if self.limits is DEFAULT_LIMITS else self.decode_stream
+
+    def decode_stream(
+        self,
+        data: bytes | memoryview,
+        dictionary: object | None,
+        *,
+        parent_dictionary: object | None = None,
+    ) -> bytes:
+        with within(self.limits):
+            return decode_stream_data(data, dictionary, parent_dictionary=parent_dictionary)
 
     def get_lexer(self) -> PdfLexer:
         with self.lock:
@@ -166,6 +186,7 @@ class ObjectResolver(core_pdf.impl.spec.s_07_syntax.resolver.ObjectResolver):
                 self.data,
                 reference_resolver=self.resolve,
                 decipher=self.decipher,
+                stream_decoder=self.stream_decoder(),
                 semantic_context=self.semantic_context,
                 mode=RecoveryMode.RESOLVING,
             )

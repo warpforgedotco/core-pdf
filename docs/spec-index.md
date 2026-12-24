@@ -261,6 +261,7 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - 14.9.5 (Expansion of abbreviations and acronyms) `core_pdf.impl.spec.s_14_structure.expansions`: the expansion text of abbreviations and acronyms
 - 14.13 (Associated files) `core_pdf.impl.spec.s_14_structure.associated_files`: associated files, the AF arrays linking files to PDF objects
 - Annex A ((informative) Operator Summary) `core_pdf.impl.spec.s_07_syntax_primitives.content_operators`: the content stream operators and their operands
+- Annex C ((informative) Advice on maximising portability) `core_pdf.impl.spec.limits`: the limits this reader keeps to, which a caller may change
 - D.2 (Latin character set and encodings) `core_pdf.impl.adobe_fonts._vendor.font_data.encoding_names`: the glyph names of the standard, Mac Roman and WinAnsi encodings
 - D.2 (Latin character set and encodings) `core_pdf.impl.adobe_fonts.encodings`: the glyph names of the standard, Mac Roman and WinAnsi encodings
 - D.2 (Latin character set and encodings) `core_pdf.impl.spec.s_09_fonts.data.base_encodings`: the standard, Mac Roman and WinAnsi encodings as text

@@ -8,6 +8,7 @@ from dataclasses import KW_ONLY, dataclass, field
 from typing import TYPE_CHECKING, ClassVar
 
 from core_pdf.impl.spec.exceptions import PdfParseError
+from core_pdf.impl.spec.limits import current_limits
 from core_pdf.impl.spec.s_07_content.model import GraphicsState
 from core_pdf.impl.spec.s_07_content.operations import iter_content_operations
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
@@ -80,10 +81,10 @@ class ContentStreamFrame:
 # form, a glyph procedure, a pattern cell or a soft mask's group every time it is entered,
 # and STREAM_ENTRY_WORK for entering it. A depth limit does not bound this: forms ten deep
 # that each paint the next thirty times are 30^10 runs, from a file of a few kilobytes.
-# The limit is a quarter of a million runs of small forms or glyph procedures, or a 1 MB
-# form 256 times: either takes this reader seconds to run and a gigabyte or more to hold.
+# The limit is the document's (Limits.max_content_work): by default a quarter of a million
+# runs of small forms or glyph procedures, or a 1 MB form 256 times, either of which takes
+# this reader seconds to run and a gigabyte or more to hold.
 # The page's own streams are not counted, being as long as the file made them.
-MAX_CONTENT_WORK = 1 << 28
 STREAM_ENTRY_WORK = 1024
 
 
@@ -92,14 +93,16 @@ class ContentWork:
     procedures those invoke, and by the states that run its pattern cells and soft masks,
     which share it."""
 
-    __slots__ = ("spent",)
+    __slots__ = ("limit", "spent")
 
     def __init__(self) -> None:
+        # The limit of the document whose page is being read: Limits.max_content_work.
+        self.limit = current_limits().max_content_work
         self.spent = 0
 
     @property
     def exhausted(self) -> bool:
-        return self.spent > MAX_CONTENT_WORK
+        return self.spent > self.limit
 
 
 class ContentStreamExecutor:
@@ -281,7 +284,6 @@ class ContentStreamExecutor:
 
 
 __all__ = (
-    "MAX_CONTENT_WORK",
     "STREAM_ENTRY_WORK",
     "ContentStreamExecutor",
     "ContentStreamFrame",

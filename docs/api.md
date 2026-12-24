@@ -137,6 +137,27 @@ distinct diagnostics are kept for a document; a last `limit` entry counts the re
 every place that reads around damage reports yet: the font readers' fallbacks for a broken
 table and the non-finite numbers a path or matrix may hold are not recorded.
 
+## Limits
+
+The sizes that matter to a reader are numbers a file states, and a small file can state
+large ones. `PdfDocument.open(source, limits=Limits(...))` sets the limits a document is
+read under; without it the defaults apply, which take any file core can hold in memory.
+
+- `max_decoded_bytes` (default 2 GiB): what one filter may decode a stream to. Past it a
+  page's own content raises `FilterLimitError`, and an image, form or font program is left
+  out and recorded.
+- `max_image_samples` (default 2^31): the samples an image may decode to, read from a JPEG,
+  JPEG 2000, CCITT or JBIG2 image's header before it is decoded. Past it the image is left
+  out and recorded.
+- `max_content_work` (default 2^28): what the forms, Type 3 glyphs and pattern cells a page
+  invokes may cost together, in bytes run plus 1,024 for each entry. Past it the streams not
+  yet entered are not run, and that is recorded.
+
+A service reading files it does not trust lowers them; a caller with very large scans or
+maps raises them. A document's streams are decoded under its limits wherever their data is
+asked for, and its pages are captured, drawn and extracted under them. The limits on a
+glyph's outline and on a font's character map follow from the font formats and are fixed.
+
 ## Associated and embedded files
 
 `Document.associated_files` lists the files that `AF` arrays (ISO 32000-2 14.13, PDF 2.0,

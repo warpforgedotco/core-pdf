@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
+from core_pdf.impl.spec.limits import current_limits
 from core_pdf.impl.spec.s_07_filters.errors import (
     FilterLimitError,
     FilterParseError,
@@ -24,11 +25,6 @@ JBIG2_IMMEDIATE_LOSSLESS_GENERIC_REGION = 39
 
 
 GENERIC_TEMPLATE_0_DEFAULT_AT = ((3, -1), (-3, -1), (2, -2), (-2, -2))
-
-# The pixels of a page, and of the regions decoded onto it together. A page's and a region's
-# size are numbers in their segments, and an arithmetic coded region of any size can be a few
-# bytes, so with no limit a short stream asks for any amount of memory and time.
-MAX_JBIG2_PIXELS = 1 << 31
 
 
 @dataclass(slots=True)
@@ -104,7 +100,8 @@ class JBIG2Image:
     def create(cls, width: int, height: int) -> JBIG2Image:
         if width <= 0 or height <= 0:
             raise FilterParseError("invalid JBIG2 image dimensions")
-        if width * height > MAX_JBIG2_PIXELS:
+        # A page's and a region's size are numbers in their segments.
+        if width * height > current_limits().max_image_samples:
             raise FilterLimitError("JBIG2 image is too large to decode")
         stride = (width + 7) // 8
         return cls(width=width, height=height, stride=stride, data=bytearray(stride * height))
@@ -285,8 +282,10 @@ class JBIG2PageDecoder:
         self.image = new_image
 
     def include_region(self, region: JBIG2Region) -> None:
+        # An arithmetic coded region of any size can be a few bytes, so the regions decoded
+        # onto a page are held to the image's limit together.
         self.region_pixels += max(region.width, 0) * max(region.height, 0)
-        if self.region_pixels > MAX_JBIG2_PIXELS:
+        if self.region_pixels > current_limits().max_image_samples:
             raise FilterLimitError("JBIG2 regions are too large to decode")
         self.max_x = max(self.max_x, region.x + region.width)
         self.max_y = max(self.max_y, region.y + region.height)

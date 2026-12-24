@@ -45,10 +45,12 @@ if TYPE_CHECKING:
         TableView,
         TextView,
     )
+    from core_pdf.impl.spec.limits import Limits
 EXPORTS = {
     "CaptureOptions": ("core_pdf.impl.capture.program", "CaptureOptions"),
     "DocumentAdapter": ("core_pdf.impl.document.pdf_document", "DocumentAdapter"),
     "Document": ("core_pdf.impl.output.model", "Document"),
+    "Limits": ("core_pdf.impl.spec.limits", "Limits"),
     "PageSelection": ("core_pdf.impl.base.pages", "PageSelection"),
     "EditableDocument": ("core_pdf.impl.document.editing", "EditableDocument"),
     "NewEncryption": ("core_pdf.impl.document.editing", "NewEncryption"),
@@ -94,6 +96,7 @@ __all__ = (
     "CaptureOptions",
     "DocumentAdapter",
     "Document",
+    "Limits",
     "PageSelection",
     "EditableDocument",
     "NewEncryption",

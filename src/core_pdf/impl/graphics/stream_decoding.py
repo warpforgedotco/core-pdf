@@ -41,6 +41,7 @@ from core_pdf.impl.jbig2.codec import (
     compose_packed_bitmap_region,
 )
 from core_pdf.impl.spec.citations import cites
+from core_pdf.impl.spec.limits import current_limits
 from core_pdf.impl.spec.s_07_filters import codecs, decode_spec, jbig2, predictors
 from core_pdf.impl.spec.s_07_filters.decode_spec import StreamDecodeSpec
 from core_pdf.impl.spec.s_07_filters.errors import (
@@ -127,11 +128,6 @@ def normalize_imagecodecs_array(
     return numpy.ascontiguousarray(array)
 
 
-# The samples an image codec may decode to. A JPEG, JPEG 2000, CCITT or JBIG2 image's size is
-# a number in its header, and the decoder allocates it whatever the data holds, so with no
-# limit a file of a few hundred bytes asks for any number of gigabytes.
-MAX_IMAGE_SAMPLES = 1 << 31
-
 JPEG_FRAME_MARKERS = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 JPEG_BARE_MARKERS = frozenset(range(0xD0, 0xDA)) | {0x01}
 JPEG_START_OF_SCAN = 0xDA
@@ -142,7 +138,10 @@ JPX_CODESTREAM_START = b"\xff\x4f\xff\x51"
 
 
 def check_image_samples(samples: int, name: str) -> None:
-    if samples > MAX_IMAGE_SAMPLES:
+    """Refuse an image of more samples than the document's max_image_samples, before it is
+    decoded: its size is a number in its header, and a decoder allocates that whatever the
+    data holds."""
+    if samples > current_limits().max_image_samples:
         raise FilterLimitError(f"{name} image is too large to decode")
 
 
@@ -678,7 +677,7 @@ def apply_lzw(data: bytes | memoryview, parms: object) -> bytes:
         except Exception as exc:
             raise ValueError("invalid LZW stream") from exc
     try:
-        return codecs.apply_lzw(data, params, max_output_length=codecs.MAX_DECODED_BYTES)
+        return codecs.apply_lzw(data, params, max_output_length=current_limits().max_decoded_bytes)
     except codecs.LzwOutputLimitError as exc:
         raise FilterLimitError("LZWDecode stream decodes to too much data") from exc
     except codecs.IncompleteLzwError as exc:
@@ -687,8 +686,8 @@ def apply_lzw(data: bytes | memoryview, parms: object) -> bytes:
 
 def bounded_lzw(data: bytes | memoryview) -> bytes:
     """imagecodecs' LZW decoding, refusing data that decodes to more than
-    codecs.MAX_DECODED_BYTES rather than allocating it."""
-    limit = codecs.MAX_DECODED_BYTES
+    the document's max_decoded_bytes rather than allocating it."""
+    limit = current_limits().max_decoded_bytes
     if len(data) * codecs.LZW_MAX_EXPANSION <= limit:
         return bytes(imagecodecs.lzw_decode(data))
     # imagecodecs sizes its output by decoding all of the data first, and given a size
@@ -777,7 +776,7 @@ def inflated_prefix(data: bytes) -> bytes:
 def recover_flate(data: bytes, wbits: int = zlib.MAX_WBITS) -> bytes | None:
     try:
         decoder = zlib.decompressobj(wbits)
-        decoded = decoder.decompress(data, codecs.MAX_DECODED_BYTES)
+        decoded = decoder.decompress(data, current_limits().max_decoded_bytes)
         if decoder.unconsumed_tail:
             raise FilterLimitError("FlateDecode stream decodes to too much data")
         decoded += decoder.flush()

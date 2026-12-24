@@ -8,6 +8,7 @@ import binascii
 import struct
 import zlib
 
+from core_pdf.impl.spec.limits import current_limits
 from core_pdf.impl.spec.s_07_filters.decode_spec import FilterParams
 from core_pdf.impl.spec.s_07_filters.errors import FilterLimitError, FilterParseError
 from core_pdf.impl.spec.s_07_syntax_primitives.tokens import WHITESPACE
@@ -45,10 +46,6 @@ def apply_ascii_hex(data: bytes, parms: object) -> bytes:
     return binascii.unhexlify(filtered)
 
 
-# The bytes one filter may decode a stream to. Flate gives up to 1032 bytes for one and LZW
-# more, and filters nest, so with no limit a file of a few kilobytes asks for any amount of
-# memory.
-MAX_DECODED_BYTES: int = 1 << 31
 # The most deflate gives for a byte of data: 258 bytes for a code of two bits.
 FLATE_MAX_EXPANSION = 1032
 # The most LZW gives for a byte of data, rounded up: the longest string a table of 4096
@@ -57,15 +54,16 @@ LZW_MAX_EXPANSION = 4096
 
 
 def bounded_inflate(data: bytes | memoryview, wbits: int = zlib.MAX_WBITS) -> bytes:
-    """zlib.decompress(data, wbits), refusing data that decodes to more than
-    MAX_DECODED_BYTES rather than allocating it."""
-    if len(data) * FLATE_MAX_EXPANSION <= MAX_DECODED_BYTES:
+    """zlib.decompress(data, wbits), refusing data that decodes to more than the document's
+    max_decoded_bytes rather than allocating it."""
+    limit = current_limits().max_decoded_bytes
+    if len(data) * FLATE_MAX_EXPANSION <= limit:
         return zlib.decompress(data, wbits)
     decoder = zlib.decompressobj(wbits)
-    decoded = decoder.decompress(data, MAX_DECODED_BYTES)
+    decoded = decoder.decompress(data, limit)
     if decoder.eof:
         return decoded
-    if decoder.unconsumed_tail or len(decoded) >= MAX_DECODED_BYTES:
+    if decoder.unconsumed_tail or len(decoded) >= limit:
         raise FilterLimitError("FlateDecode stream decodes to too much data")
     raise zlib.error("incomplete or truncated stream")
 
@@ -293,7 +291,6 @@ __all__ = (
     "bounded_inflate",
     "FLATE_MAX_EXPANSION",
     "LZW_MAX_EXPANSION",
-    "MAX_DECODED_BYTES",
     "apply_run_length",
     "BitReader",
     "apply_lzw",

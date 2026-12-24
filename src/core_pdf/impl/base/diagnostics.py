@@ -23,6 +23,7 @@ from functools import wraps
 from typing import Literal
 
 from core_pdf.impl.spec.exceptions import PdfUnsupportedError
+from core_pdf.impl.spec.limits import DEFAULT_LIMITS, Limits, within
 from core_pdf.impl.spec.s_07_filters.errors import FilterLimitError, FilterUnsupportedError
 
 type DiagnosticKind = Literal["malformed", "limit", "unreadable"]
@@ -58,23 +59,28 @@ class Diagnostic:
 
 
 class Recording:
-    """The time a page of a document is being read: report() records on that document."""
+    """The time a page of a document is being read: report() records on that document, and
+    what is decoded is decoded under the document's limits."""
 
-    __slots__ = ("diagnostics", "page", "token")
+    __slots__ = ("diagnostics", "limits", "page", "token")
 
     def __init__(self, diagnostics: Diagnostics, page: int | None) -> None:
         self.diagnostics = diagnostics
         self.page = page
+        # The document's limits hold for the same time: what is read is read under them.
+        self.limits = within(diagnostics.limits)
         self.token: Token[Recording | None] | None = None
 
     def __enter__(self) -> Recording:
         self.token = RECORDING.set(self)
+        self.limits.__enter__()
         return self
 
     def __exit__(self, *args: object) -> None:
         token = self.token
         if token is not None:
             self.token = None
+            self.limits.__exit__()
             RECORDING.reset(token)
 
 
@@ -82,9 +88,11 @@ RECORDING: ContextVar[Recording | None] = ContextVar("core_pdf_recording", defau
 
 
 class Diagnostics:
-    __slots__ = ("counts", "dropped", "recorded")
+    __slots__ = ("counts", "dropped", "limits", "recorded")
 
-    def __init__(self) -> None:
+    def __init__(self, limits: Limits = DEFAULT_LIMITS) -> None:
+        # The limits of the document these are the diagnostics of.
+        self.limits = limits
         self.counts: dict[tuple[DiagnosticKind, str, str, int | None], int] = {}
         self.dropped = 0
         # Every diagnostic recorded, repeats and dropped ones included.

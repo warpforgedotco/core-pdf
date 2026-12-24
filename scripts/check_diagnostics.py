@@ -6,7 +6,7 @@ Each case is a page of text with something wrong on it, or in the file around it
 must still be found, and PdfDocument.diagnostics must say what was declined: its kind, what
 was being read, and the page. A page with nothing wrong must record nothing, a fault met many
 times must be one diagnostic that counts them, and two documents read in turn must each keep
-their own.
+their own. A document opened with its own limits must be read under them.
 
 uv run --all-packages python scripts/check_diagnostics.py
 """
@@ -16,9 +16,9 @@ from __future__ import annotations
 import sys
 import zlib
 
-from core_pdf import PdfDocument
+from core_pdf import Limits, PdfDocument
 from core_pdf.impl.base.diagnostics import MAX_DIAGNOSTICS, Diagnostics
-from core_pdf.impl.spec.s_07_filters import codecs
+from core_pdf.impl.spec.s_07_filters.errors import FilterLimitError
 
 TEXT = b"BT /F 12 Tf 20 70 Td (Text) Tj ET\n"
 FONT = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"
@@ -177,20 +177,51 @@ def check_two_documents() -> list[str]:
     return []
 
 
-def check_decoded_limit() -> list[str]:
-    """A stream past the decoded size limit: an image is left out and recorded, a page's own
-    content raises. The limit is lowered for the check, to data that reaches it."""
-    data = zlib.compress(b"\0" * (1 << 22), 9)
-    image = stream(IMAGE + FLATE, data)
-    limit = codecs.MAX_DECODED_BYTES
-    codecs.MAX_DECODED_BYTES = 1 << 20
+def check_limits() -> list[str]:
+    """A document opened with its own limits is read under them, and one opened beside it
+    under the defaults: an image past the decoded size limit is left out and recorded, a
+    page's own content past it raises, and nested content past the work limit is not run."""
+    failures = []
+    image = stream(IMAGE + FLATE, zlib.compress(b"\0" * (1 << 22), 9))
+    data = document([TEXT + b"q 9 0 0 9 5 5 cm /X Do Q"], {6: image})
+    small = Limits(max_decoded_bytes=1 << 20)
+    with PdfDocument.open(data, limits=small) as limited, PdfDocument.open(data) as default:
+        for opened in (limited, default, limited):
+            opened.pages[0].render().rasterize()
+        found = {(entry.kind, entry.context, entry.page) for entry in limited.diagnostics}
+        if found != {("limit", "image", 1)} or default.diagnostics:
+            failures.append(
+                f"an image past a lowered decoded size limit: {found}, and "
+                f"{len(default.diagnostics)} diagnostics under the defaults"
+            )
+    content = stream(FLATE, zlib.compress(TEXT * (1 << 16), 9))
+    with PdfDocument.open(document([TEXT], {11: content}), limits=small) as opened:
+        try:
+            opened.pages[0].extract()
+        except FilterLimitError:
+            pass
+        else:
+            failures.append("a page's content past a lowered decoded size limit did not raise")
+    # Its box takes in the text, which FORM's does not.
+    form = stream(
+        b"/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<</Font<</F 5 0 R>>>>", TEXT
+    )
+    data = document([b"/X Do " * 50], {6: form})
+    with (
+        PdfDocument.open(data, limits=Limits(max_content_work=10 * 1024)) as limited,
+        PdfDocument.open(data) as default,
+    ):
+        runs = len(default.pages[0].chars), len(limited.pages[0].chars)
+        found = {(entry.kind, entry.context) for entry in limited.diagnostics}
+        if runs[0] != 50 or not 0 < runs[1] < 50 or found != {("limit", "content-stream")}:
+            failures.append(f"a form run 50 times: {runs} runs of text, diagnostics {found}")
     try:
-        text, found = read(document([TEXT + b"q 9 0 0 9 5 5 cm /X Do Q"], {6: image}), draw=True)
-    finally:
-        codecs.MAX_DECODED_BYTES = limit
-    if text != "Text" or found != {("limit", "image", 1)}:
-        return [f"an image past the decoded size limit: text {text!r}, diagnostics {found}"]
-    return []
+        Limits(max_image_samples=0)
+    except ValueError:
+        pass
+    else:
+        failures.append("a limit of zero was accepted")
+    return failures
 
 
 def main() -> int:
@@ -204,7 +235,7 @@ def main() -> int:
                 f"{name}: diagnostics {sorted(found, key=str)}, "
                 f"expected {sorted(expected, key=str)}"
             )
-    failures += check_counts() + check_two_documents() + check_decoded_limit()
+    failures += check_counts() + check_two_documents() + check_limits()
     for failure in failures:
         print(failure)
     print(f"{len(cases()) + 3} diagnostics checks: {len(failures)} failures")

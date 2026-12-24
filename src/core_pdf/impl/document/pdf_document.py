@@ -27,6 +27,7 @@ from core_pdf.impl.document.standards import discover_profile_claims
 from core_pdf.impl.fonts.fallback import RasterFontRepository
 from core_pdf.impl.recovery.policy import Recovery
 from core_pdf.impl.recovery.resolver import ObjectResolver
+from core_pdf.impl.spec.limits import DEFAULT_LIMITS, Limits
 from core_pdf.impl.spec.s_07_security.standard import StandardSecurityHandler
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
 from core_pdf.impl.spec.s_07_syntax.xref import PdfXRefEntry
@@ -91,6 +92,7 @@ class PdfDocument(Generic[PageT]):
         "pending_parsed_objects",
         "_recovery",
         "_diagnostics",
+        "limits",
     )
     source: PdfSource
     raw_data: bytes | mmap.mmap
@@ -116,6 +118,7 @@ class PdfDocument(Generic[PageT]):
     pending_parsed_objects: tuple[SemanticContext | None, dict[int, object]] | None
     _recovery: Recovery
     _diagnostics: Diagnostics
+    limits: Limits
 
     def __init__(
         self,
@@ -124,10 +127,12 @@ class PdfDocument(Generic[PageT]):
         *,
         recovery_scan_all_revisions: bool = True,
         raster_font_provider: RasterFontProviderLike | None = None,
+        limits: Limits | None = None,
     ) -> None:
         self._closed = False
         self.closing = False
-        self._diagnostics = Diagnostics()
+        self.limits = DEFAULT_LIMITS if limits is None or limits == DEFAULT_LIMITS else limits
+        self._diagnostics = Diagnostics(self.limits)
         self._recovery = Recovery(True, self._diagnostics)
         self.operation_lock = threading.RLock()
         self.operation_cancelled = threading.Event()
@@ -171,12 +176,18 @@ class PdfDocument(Generic[PageT]):
         *,
         recovery_scan_all_revisions: bool = True,
         raster_font_provider: RasterFontProviderLike | None = None,
+        limits: Limits | None = None,
     ) -> Self:
+        """Open a PDF. limits: the limits the document is read under (how much a stream may
+        decode to, how large an image may be, how much content a page may run), for a
+        caller that takes larger files than the defaults allow or wants less of its memory
+        at stake; None reads it under the defaults."""
         return cls(
             source,
             password=password,
             recovery_scan_all_revisions=recovery_scan_all_revisions,
             raster_font_provider=raster_font_provider,
+            limits=limits,
         )
 
     def resolve(self, ref: object) -> object:
