@@ -12,6 +12,11 @@ string or an array of its export value and the text displayed (12.7.5.4), and th
 displayed is what a field lists. A widget whose /P names no page of the document is on the
 page whose /Annots holds it.
 
+attributes: a structure element's A is an attribute object, a dictionary or a stream, or an
+array of them, each optionally followed by a revision number, and any of them may be given
+by reference (14.7.6). Every form must give the attributes, and of several objects the one
+with the highest revision.
+
 uv run --all-packages python scripts/check_document_reads.py
 """
 
@@ -196,8 +201,63 @@ def check_fields() -> list[str]:
     return failures
 
 
+# attributes
+
+
+def check_attributes() -> list[str]:
+    failures = []
+    table = b"<</O/Table/RowSpan 2>>"
+    layout = b"<</O/Layout/Width 5>>"
+    first = {"O": "Table", "RowSpan": 2}
+    cases = {
+        "a dictionary": (table, first),
+        "a reference to a dictionary": (b"8 0 R", first),
+        "a reference to a stream": (b"9 0 R", {"O": "Table", "RowSpan": 3}),
+        "an array of one": (b"[" + table + b"]", first),
+        "an array of a reference": (b"[8 0 R]", first),
+        "an array by reference": (b"10 0 R", first),
+        "an array of two": (b"[" + table + layout + b"]", first),
+        "an array of one and its revision": (b"[" + table + b" 0]", first),
+        "revisions, the highest last": (
+            b"[" + table + b" 1 " + layout + b" 2]",
+            {"O": "Layout", "Width": 5},
+        ),
+        "revisions, the highest first": (b"[" + table + b" 4 " + layout + b" 2]", first),
+        "a revision and none": (b"[" + table + layout + b" 1]", {"O": "Layout", "Width": 5}),
+    }
+    for name, (attributes, expected) in cases.items():
+        data = document(
+            {
+                6: b"<</Type/StructTreeRoot/K[7 0 R]/ParentTree<</Nums[0[7 0 R]]>>>>",
+                7: b"<</Type/StructElem/S/TD/P 6 0 R/Pg 3 0 R/K 0/A %b>>" % attributes,
+                8: table,
+                9: stream(b"/O/Table/RowSpan 3", b""),
+                10: b"[8 0 R]",
+            },
+            catalog=b"/StructTreeRoot 6 0 R/MarkInfo<</Marked true>>",
+            page=b"/StructParents 0",
+            content=b"/TD<</MCID 0>>BDC BT /F 12 Tf 20 40 Td (Cell) Tj ET EMC",
+        )
+
+        def read(data: bytes = data) -> object:
+            with PdfDocument.open(data) as opened:
+                element: Any = opened.pages[0].structure[0]
+                found = element.attributes
+                return None if found is None else {key: plain(item) for key, item in found.items()}
+
+        found = outcome(read)
+        if found != expected:
+            failures.append(f"attributes, {name}: {found!r}, expected {expected!r}")
+    return failures
+
+
+def plain(value: object) -> object:
+    """A name as its text, to compare with."""
+    return getattr(value, "value", value)
+
+
 def main() -> int:
-    checks = (check_no_pages, check_fields)
+    checks = (check_no_pages, check_fields, check_attributes)
     failures = []
     for check in checks:
         try:

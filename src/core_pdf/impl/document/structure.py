@@ -9,6 +9,7 @@ from core_pdf.impl.base.types import MISSING, PdfReference
 from core_pdf.impl.base.values import coerce_value, recover_pdf_name
 from core_pdf.impl.recovery.trees import iter_number_tree_items
 from core_pdf.impl.spec.exceptions import PdfError
+from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import PdfArray, PdfDict, PdfObject
 from core_pdf.impl.spec.s_14_structure.dictionaries import (
     attribute_entries,
@@ -103,8 +104,20 @@ def structure_key_name(key: Any) -> str:
     return recover_pdf_name(key) or str(key)
 
 
-def structure_attributes(attrs: PdfDict) -> StructureAttributes:
-    return {structure_key_name(key): coerce_value(val) for key, val in attrs.items()}
+# The entries every stream dictionary may have (ISO 32000-2 7.3.8.2), which say how the
+# stream is stored and are no attributes of an attribute object that is a stream.
+STREAM_ENTRIES = frozenset(
+    {"Length", "Filter", "DecodeParms", "F", "FFilter", "FDecodeParms", "DL"}
+)
+
+
+def structure_attributes(attrs: PdfDict | PdfStream) -> StructureAttributes:
+    """An attribute object's entries: a dictionary's, or those a stream's dictionary has
+    besides the ones every stream has."""
+    if not isinstance(attrs, PdfStream):
+        return {structure_key_name(key): coerce_value(val) for key, val in attrs.items()}
+    named = ((structure_key_name(key), val) for key, val in attrs.dictionary.items())
+    return {name: coerce_value(val) for name, val in named if name not in STREAM_ENTRIES}
 
 
 class StructureNode:
@@ -266,34 +279,31 @@ class StructureElement(StructureNode):
 
     @property
     def attributes(self) -> StructureAttributes | None:
+        """The entries of the element's attribute object (A), or of the one with the highest
+        revision number when it has several, the first of those that share it.
+
+        ISO 32000-2 14.7.6: A is an attribute object, a dictionary or a stream, or an array
+        of them, each of which may be followed by its revision number and is otherwise of
+        revision 0. Any of them may be given by reference.
+        """
         if self.attributes_value is not MISSING:
             return self.attributes_value
-        attrs = self.props.get("A")
-        if isinstance(attrs, dict):
-            self.attributes_value = structure_attributes(attrs)
-            return self.attributes_value
-        if isinstance(attrs, list):
-            if len(attrs) % 2 != 0:
-                raise ValueError("invalid structure attribute array")
-            latest: StructureAttributes | None = None
+        attrs = self.document.resolver.resolve(self.props.get("A"))
+        latest: StructureAttributes | None = None
+        if isinstance(attrs, (dict, PdfStream)):
+            latest = structure_attributes(attrs)
+        elif isinstance(attrs, list):
             latest_revision = -1
             for entry in attribute_entries(
                 attrs,
                 resolve=self.document.resolver.resolve,
                 resolve_revision=self.document.resolver.resolve_int,
             ):
-                if not isinstance(entry.value, dict):
-                    raise ValueError("invalid structure attribute entry")
-                if not entry.explicit_revision:
-                    raise ValueError("invalid structure attribute revision")
-                attrdict, revision = entry.value, entry.revision
-                if latest is None or revision > latest_revision:
-                    latest = structure_attributes(attrdict)
-                    latest_revision = revision
-            self.attributes_value = latest
-            return latest
-        self.attributes_value = None
-        return None
+                if latest is None or entry.revision > latest_revision:
+                    latest = structure_attributes(entry.value)
+                    latest_revision = entry.revision
+        self.attributes_value = latest
+        return latest
 
     @property
     def class_name(self) -> str | None:
