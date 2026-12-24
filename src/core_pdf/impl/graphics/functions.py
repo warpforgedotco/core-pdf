@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from core_pdf.impl.base.diagnostics import LIMIT, report
+from core_pdf.impl.base.diagnostics import LIMIT, MALFORMED, report
 from core_pdf.impl.base.values import lenient_float, lenient_int
 from core_pdf.impl.spec.exceptions import PdfParseError, PdfUnsupportedError
 from core_pdf.impl.spec.s_07_filters.errors import FilterError
@@ -25,6 +25,39 @@ def number_array(value: Any, *, python_syntax: bool = True) -> tuple[float, ...]
             return ()
         output.append(parsed)
     return tuple(output)
+
+
+def output_range(value: object, count: int) -> tuple[float, ...] | None:
+    """The Range of an exponential or stitching function of count outputs as the pairs
+    that clip them, or None when it has none. A Range with too few pairs, or a number that
+    is not finite, does not describe the outputs: it is reported and not used. An upper
+    bound below its lower one is the lower one, as for a sampled function."""
+    if value is None:
+        return None
+    values = number_array(value)
+    if len(values) < 2 * count or not all(math.isfinite(number) for number in values):
+        report(MALFORMED, "function", "a function's Range does not fit its outputs")
+        return None
+    return tuple(
+        bound
+        for lower, upper in zip(values[: 2 * count : 2], values[1 : 2 * count : 2], strict=True)
+        for bound in (lower, max(lower, upper))
+    )
+
+
+def with_stitching_range(
+    evaluate: PdfFunctionEvaluator, value: object, domain: object
+) -> PdfFunctionEvaluator:
+    """A stitching function's evaluator, clipping to its Range (ISO 32000-2 7.10.1). Its
+    parts say how many outputs it has, so it is asked for those of its Domain's start."""
+    if value is None:
+        return evaluate
+    try:
+        count = len(evaluate(number_array(domain)[0]))
+    except TypeError, ValueError, ArithmeticError, IndexError:
+        return evaluate
+    ranges = output_range(value, count)
+    return evaluate if ranges is None else pdf_function.with_pdf_function_range(evaluate, ranges)
 
 
 def compile_unordered_stitching(
@@ -97,8 +130,7 @@ def compile_pdf_function(
     dictionary = dict(source_dictionary)
     kind = lenient_int(dictionary.get("FunctionType"), -1)
     dictionary["FunctionType"] = kind
-    if kind in {2, 3}:
-        dictionary.pop("Range", None)
+    output_bounds = dictionary.pop("Range", None) if kind in {2, 3} else None
     for name in ("Domain", "Range", "Decode"):
         values = number_array(dictionary.get(name))
         if values:
@@ -153,6 +185,25 @@ def compile_pdf_function(
         c0.extend([c0[-1]] * (count - len(c0)))
         c1.extend([c1[-1]] * (count - len(c1)))
         dictionary.update(C0=c0, C1=c1)
+        clip = output_range(output_bounds, count)
+        if clip is not None:
+            dictionary["Range"] = clip
+        exponent = dictionary["N"]
+        inputs = dictionary["Domain"]
+        if (
+            exponent is not None
+            and len(inputs) == 2
+            and (
+                (inputs[0] < 0 and not exponent.is_integer())
+                or (exponent < 0 and inputs[0] <= 0 <= inputs[1])
+            )
+        ):
+            report(
+                MALFORMED,
+                "function",
+                "an exponential function's Domain has inputs its exponent gives no value, "
+                "and their outputs are zero",
+            )
     if kind == 3:
         functions = dictionary.get("Functions")
         if isinstance(functions, (list, tuple)) and functions:
@@ -176,8 +227,12 @@ def compile_pdf_function(
                     for lower, upper in zip((domain[0], *bounds), bounds)
                 )
             ):
-                return compile_unordered_stitching(
-                    functions, (domain[0], domain[1]), bounds, encode, counted
+                return with_stitching_range(
+                    compile_unordered_stitching(
+                        functions, (domain[0], domain[1]), bounds, encode, counted
+                    ),
+                    output_bounds,
+                    domain,
                 )
     prepared = (
         function.replace(dictionary=dictionary, spec=function.spec)
@@ -198,6 +253,9 @@ def compile_pdf_function(
             label = "sampled" if kind == 0 else "calculator"
             raise ValueError(f"invalid {label} PDF function") from error
         prepared = prepared.replace(raw_data=decoded, spec=None, decoder=None)
-    return pdf_function.compile_pdf_function(
+    compiled = pdf_function.compile_pdf_function(
         prepared, compile_nested=lambda part: compile_pdf_function(part, counted)
     )
+    if kind == 3:
+        return with_stitching_range(compiled, output_bounds, dictionary.get("Domain"))
+    return compiled

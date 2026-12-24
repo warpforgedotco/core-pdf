@@ -151,9 +151,13 @@ blocks, and a string too short or too uneven to be ciphertext is read as it is w
 AES-GCM data that fails its tag is not read: the error is raised. `stream` is stream data
 that breaks a rule of its filter and is read as other readers read it: LZW data with no
 clear code at its start or when its table is full, predictor data with bytes after its last
-whole row, ASCII85 data that ends in half an end marker. A CCITT image whose two-dimensional rows start on byte boundaries
-(`EncodedByteAlign` with a `K` other than 0) is not decoded row by row: it has an
-`unreadable` diagnostic of `image`, and its rows after the first may be wrong. The kinds:
+whole row, ASCII85 data that ends in half an end marker. `function` is a function with a
+`Range` of too few pairs for its outputs, which is not used, or an exponential function whose
+`Domain` has inputs its exponent gives no value (a negative one under an `N` that is no
+integer, zero under a negative `N`), whose outputs are zero. A CCITT image whose
+two-dimensional rows start on byte boundaries (`EncodedByteAlign` with a `K` other than 0)
+is not decoded row by row: it has an `unreadable` diagnostic of `image`, and its rows after
+the first may be wrong. The kinds:
 
 - `malformed`: the file breaks a rule of its format and was read as other readers read it,
   which may lose nothing (a colour set with `sc` in a space that calls for `scn`) or may
