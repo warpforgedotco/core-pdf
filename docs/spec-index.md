@@ -417,10 +417,12 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 **ISO 10918-1**: JPEG (DCT) image compression (ISO/IEC 10918-1:1994)
 
 - `core_pdf.impl.graphics.stream_decoding.decode_jpeg_image`: DCTDecode: JPEG images, decoded with imagecodecs
+- B.2.2 `core_pdf.impl.graphics.stream_decoding.jpeg_frame_samples`: a frame header gives the lines, samples per line and components
 
 **ISO 15444-1**: JPEG 2000 image coding (ISO/IEC 15444-1:2019)
 
 - `core_pdf.impl.graphics.stream_decoding.decode_jpx_image`: JPXDecode: JPEG 2000 images, decoded with imagecodecs
+- A.5.1 `core_pdf.impl.graphics.stream_decoding.jpx_image_samples`: the SIZ marker segment gives the image area and components
 
 **RFC 1950**: ZLIB compressed data format (RFC 1950)
 

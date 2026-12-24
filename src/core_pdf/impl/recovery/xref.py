@@ -14,6 +14,7 @@ from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.graphics.stream_decoding import decode_stream_data
 from core_pdf.impl.recovery.lexer import PdfLexer, matches_keyword_with_one_substitution
 from core_pdf.impl.recovery.policy import RecoveryMode
+from core_pdf.impl.spec.s_07_filters.codecs import bounded_inflate
 from core_pdf.impl.spec.s_07_syntax import xref
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
@@ -353,9 +354,10 @@ class XRefScanner(xref.XRefScanner):
         filter_name = recover_pdf_name(dict_obj.get("Filter"))
         if filter_name == "FlateDecode":
             try:
-                decoded_data = zlib.decompress(raw_data)
+                decoded_data = bounded_inflate(raw_data)
             except zlib.error:
                 try:
+                    # The call above refused data that decodes to too much.
                     decoder = zlib.decompressobj()
                     decoded_data = decoder.decompress(raw_data) + decoder.flush()
                 except zlib.error as exc:

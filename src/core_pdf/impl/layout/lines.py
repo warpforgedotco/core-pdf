@@ -86,16 +86,19 @@ class LayoutLine:
     def words(self, reconstructed: LayoutLineText, source: str) -> tuple[TextWord, ...]:
         """The words of the reconstructed line, each boxed and labelled with source."""
         words: list[TextWord] = []
-        word = ""
+        # The word being read, as its pieces: adding each to one string copies the word
+        # every time, which for a line that is one word of n glyphs is n^2 characters.
+        word: list[str] = []
         word_x0 = word_y0 = word_x1 = word_y1 = 0.0
         append_word = words.append
 
         def flush_word() -> None:
-            nonlocal word, word_x0, word_y0, word_x1, word_y1
             if not word:
                 return
-            append_word(TextWord(word, (word_x0, word_y0, word_x1, word_y1), 0, 0, 0, None, source))
-            word = ""
+            append_word(
+                TextWord("".join(word), (word_x0, word_y0, word_x1, word_y1), 0, 0, 0, None, source)
+            )
+            word.clear()
 
         def merge_box(bx0: float, by0: float, bx1: float, by1: float) -> None:
             nonlocal word_x0, word_y0, word_x1, word_y1
@@ -123,7 +126,7 @@ class LayoutLine:
                         flush_word()
                         continue
                     merge_box(*layout_line_segment_char_bbox(segment, index, text_length))
-                    word += char
+                    word.append(char)
                 continue
             vertical, low, step, fixed_low, fixed_high = step_box
             for match in TEXT_RUNS.finditer(text):
@@ -137,7 +140,7 @@ class LayoutLine:
                     merge_box(fixed_low, first_low, fixed_high, last_high)
                 else:
                     merge_box(first_low, fixed_low, last_high, fixed_high)
-                word += chunk
+                word.append(chunk)
 
         flush_word()
         return tuple(words)

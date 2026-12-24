@@ -212,7 +212,7 @@ def named_destinations(
 ) -> dict[str, RawNamedDestination]:
     lookup = self.page_lookup if page_lookup is None else page_lookup
     targets: dict[str, object] = {}
-    dests = self.resolver.dict_at(self.catalog(), "Dests")
+    dests = self.catalog_dict("Dests")
     if dests is not None:
         for name, val in dests.items():
             resolved_name = self.resolver.resolve_name(name)
@@ -220,7 +220,7 @@ def named_destinations(
                 self.malformed("invalid named destination key")
                 continue
             targets[resolved_name] = self.resolver.resolve(val)
-    names = self.resolver.dict_at(self.catalog(), "Names")
+    names = self.catalog_dict("Names")
     if names is not None:
         dests_tree = self.resolver.dict_at(names, "Dests")
         if dests_tree is not None:

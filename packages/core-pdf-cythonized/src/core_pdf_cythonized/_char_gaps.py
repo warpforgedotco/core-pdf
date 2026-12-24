@@ -71,6 +71,10 @@ class CharGapRules:
     has_tracked_word_gap: cython.bint
     tracked_word_gap: cython.double
     explicit_spaces_control_glyph_gaps: cython.bint
+    # The run last asked about and whether its text holds a space: the pairs of one run
+    # ask in turn, and looking through its text for each is its length squared.
+    spaced_run: object
+    spaced: cython.bint
 
     def __init__(
         self,
@@ -99,6 +103,8 @@ class CharGapRules:
         self.is_all_caps_line = is_all_caps_line
         self.is_tracked_glyph_line = is_tracked_glyph_line
         self.explicit_spaces_control_glyph_gaps = explicit_spaces_control_glyph_gaps
+        self.spaced_run = None
+        self.spaced = False
 
     def separator(
         self,
@@ -136,8 +142,12 @@ class CharGapRules:
         if prev_char in "⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉" and char in ")]},.;:":
             return ""
         same_run: cython.bint = prev_run is run
-        if same_run and both_glyphs and " " in run.text:
-            return ""
+        if same_run and both_glyphs:
+            if run is not self.spaced_run:
+                self.spaced = " " in run.text
+                self.spaced_run = run
+            if self.spaced:
+                return ""
 
         if not (
             exact_item(prev_box, 0, cython.address(prev_x0))

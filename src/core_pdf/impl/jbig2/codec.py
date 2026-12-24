@@ -21,6 +21,11 @@ JBIG2_IMMEDIATE_LOSSLESS_GENERIC_REGION = 39
 
 GENERIC_TEMPLATE_0_DEFAULT_AT = ((3, -1), (-3, -1), (2, -2), (-2, -2))
 
+# The pixels of a page, and of the regions decoded onto it together. A page's and a region's
+# size are numbers in their segments, and an arithmetic coded region of any size can be a few
+# bytes, so with no limit a short stream asks for any amount of memory and time.
+MAX_JBIG2_PIXELS = 1 << 31
+
 
 @dataclass(slots=True)
 class JBIG2Segment:
@@ -95,6 +100,8 @@ class JBIG2Image:
     def create(cls, width: int, height: int) -> JBIG2Image:
         if width <= 0 or height <= 0:
             raise FilterParseError("invalid JBIG2 image dimensions")
+        if width * height > MAX_JBIG2_PIXELS:
+            raise FilterUnsupportedError("JBIG2 image is too large to decode")
         stride = (width + 7) // 8
         return cls(width=width, height=height, stride=stride, data=bytearray(stride * height))
 
@@ -256,6 +263,7 @@ class JBIG2PageDecoder:
         self.image: JBIG2Image | None = None
         self.max_x = 0
         self.max_y = 0
+        self.region_pixels = 0
 
     def ensure_image(self, width: int, height: int) -> None:
         if width <= 0 or height <= 0:
@@ -273,6 +281,9 @@ class JBIG2PageDecoder:
         self.image = new_image
 
     def include_region(self, region: JBIG2Region) -> None:
+        self.region_pixels += max(region.width, 0) * max(region.height, 0)
+        if self.region_pixels > MAX_JBIG2_PIXELS:
+            raise FilterUnsupportedError("JBIG2 regions are too large to decode")
         self.max_x = max(self.max_x, region.x + region.width)
         self.max_y = max(self.max_y, region.y + region.height)
         self.ensure_image(self.max_x, self.max_y)
