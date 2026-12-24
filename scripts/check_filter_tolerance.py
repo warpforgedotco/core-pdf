@@ -2,8 +2,8 @@
 
 """Check that a stream is read when its coding breaks a rule other readers read past.
 
-Each case is a page whose content stream is coded in a way MuPDF, poppler or qpdf read, and
-that core lost: the page's text must be found.
+Each case is a page whose content stream or image is coded in a way MuPDF, poppler or qpdf
+read, and that core lost: the page's text must be found, or the image's rows drawn.
 
 - LZW data that does not start with a clear code, or sends none when its table is full. The
   fast decoder refuses both, and the decoder in spec/s_07_filters reads them.
@@ -11,6 +11,7 @@ that core lost: the page's text must be found.
 - ASCII85 data that ends with "~" and no ">".
 - A Flate filter with no predictor (Predictor 1, or none) whose Columns is 0: the entries
   that describe a predictor's rows say nothing then.
+- A CCITT Group 3 image whose Rows is 0 or absent: its height is the image's Height.
 
 What breaks a rule is recorded as a diagnostic; a case names the context it expects, or None
 for a file that breaks none.
@@ -22,6 +23,8 @@ from __future__ import annotations
 
 import base64
 import zlib
+
+import numpy
 
 from core_pdf import PdfDocument
 
@@ -53,14 +56,15 @@ def stream(dictionary: bytes, data: bytes) -> bytes:
     return b"<<%b/Length %d>>\nstream\n%b\nendstream" % (dictionary, len(data), data)
 
 
-def document(width: int, height: int, contents: bytes) -> bytes:
+def document(width: int, height: int, contents: bytes, image: bytes = b"null") -> bytes:
     objects = [
         b"<</Type/Catalog/Pages 2 0 R>>",
         b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
         b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %d %d]/Contents 4 0 R"
-        b"/Resources<</Font<</F 5 0 R>>>>>>" % (width, height),
+        b"/Resources<</Font<</F 5 0 R>>/XObject<</I 6 0 R>>>>>>" % (width, height),
         contents,
         b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+        image,
     ]
     data = b"%PDF-1.7\n"
     offsets = []
@@ -76,6 +80,17 @@ def document(width: int, height: int, contents: bytes) -> bytes:
 
 def text_page(dictionary: bytes, data: bytes) -> bytes:
     return document(200, 100, stream(dictionary, data))
+
+
+def image_page(width: int, height: int, parms: bytes, data: bytes) -> bytes:
+    """A page a CCITT image of one bit a sample covers, a point to a sample."""
+    image = stream(
+        b"/Type/XObject/Subtype/Image/Width %d/Height %d/ColorSpace/DeviceGray"
+        b"/BitsPerComponent 1/Filter/CCITTFaxDecode/DecodeParms<<%b>>" % (width, height, parms),
+        data,
+    )
+    paint = b"1 0 0 rg 0 0 %d %d re f q %d 0 0 %d 0 0 cm /I Do Q" % (width, height, width, height)
+    return document(width, height, stream(b"", paint), image)
 
 
 def png_rows(data: bytes) -> bytes:
@@ -141,6 +156,23 @@ def text_cases() -> dict[str, tuple[bytes, str | None]]:
     }
 
 
+# Two rows of four white and four black: one-dimensional codes with no bits between them,
+# and Group 4 codes, the second row a vertical code for each of its changes.
+GROUP_3 = b"\xb7\x6c"
+GROUP_4 = b"\x36\xf0"
+HALVES = ["11110000", "11110000"]
+
+
+def image_cases() -> dict[str, tuple[bytes, list[str], str | None]]:
+    """Each page, its rows of samples, and the context of the diagnostic it records."""
+    return {
+        "Group 3 with Rows": (image_page(8, 2, b"/K 0/Columns 8/Rows 2", GROUP_3), HALVES, None),
+        "Group 3 with Rows 0": (image_page(8, 2, b"/K 0/Columns 8/Rows 0", GROUP_3), HALVES, None),
+        "Group 3 without Rows": (image_page(8, 2, b"/K 0/Columns 8", GROUP_3), HALVES, None),
+        "Group 4 with Rows 0": (image_page(8, 2, b"/K -1/Columns 8/Rows 0", GROUP_4), HALVES, None),
+    }
+
+
 def contexts(pdf: PdfDocument) -> list[str]:
     return sorted({diagnostic.context for diagnostic in pdf.diagnostics})
 
@@ -157,12 +189,41 @@ def check_text(label: str, source: bytes, context: str | None) -> list[str]:
     return failures
 
 
+def drawn_rows(pdf: PdfDocument, width: int, height: int) -> list[str]:
+    """The page's samples, a character each: 1 white, 0 black, and R the red under an image
+    that was not drawn."""
+    image = pdf.pages[0].render().rasterize()
+    pixels = numpy.frombuffer(bytes(image.pixels), dtype=numpy.uint8)
+    pixels = pixels.reshape(image.height, image.width, -1)
+    down, across = image.height // height, image.width // width
+    white = 128
+    return [
+        "".join("0" if red < white else "1" if green >= white else "R" for red, green in row)
+        for row in pixels[down // 2 :: down, across // 2 :: across, :2].tolist()
+    ]
+
+
+def check_image(label: str, source: bytes, expected: list[str], context: str | None) -> list[str]:
+    with PdfDocument(source) as pdf:
+        rows = drawn_rows(pdf, len(expected[0]), len(expected))
+        found = contexts(pdf)
+    failures = []
+    if rows != expected:
+        failures.append(f"{label}: rows are {rows}, not {expected}")
+    if found != ([] if context is None else [context]):
+        failures.append(f"{label}: diagnostics of {found}, not of {context}")
+    return failures
+
+
 def main() -> int:
     failures = []
     count = 0
     for label, (source, context) in text_cases().items():
         count += 1
         failures += check_text(label, source, context)
+    for label, (source, expected, context) in image_cases().items():
+        count += 1
+        failures += check_image(label, source, expected, context)
     print(f"{count} streams other readers read: {len(failures)} failures")
     for failure in failures:
         print(failure)

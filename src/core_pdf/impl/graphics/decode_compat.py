@@ -72,6 +72,9 @@ def filter_params(parms: object) -> FilterParams:
 
 
 def with_ccitt_image_rows(parms: object, dictionary: object) -> object:
+    """parms with the image's Height for its Rows, where it gives none: a Rows that is
+    absent or 0 leaves the height to the data's end (ISO 32000-2 Table 11), and an image
+    says what its height is."""
     if type(parms) is FilterParams:
         return parms
     height = dictionary.get("Height") if isinstance(dictionary, dict) else None
@@ -81,7 +84,8 @@ def with_ccitt_image_rows(parms: object, dictionary: object) -> object:
         return {"Rows": height}
     if not isinstance(parms, dict):
         return parms
-    if not is_pdf_null(parms.get("Rows")):
+    rows = parms.get("Rows")
+    if not is_pdf_null(rows) and lenient_int(rows, None) != 0:
         return parms
     updated = dict(parms)
     updated["Rows"] = height
