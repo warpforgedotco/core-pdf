@@ -51,8 +51,8 @@ class RecoveryMode:
     dictionary_structure: bool
     # Whether an indirect object's dictionary, array or stream is kept when something other
     # than endobj follows it. On where a cross-reference table has named the object, so
-    # that one stray token does not lose it; off where objects are candidates being told
-    # apart, as in the scan that rebuilds a table, which takes those that end cleanly.
+    # that one stray token does not lose it, and in the scan that rebuilds a table, which
+    # keeps one whose header starts a line; off where a section or a trailer is read.
     unterminated: bool = False
 
     STRICT: ClassVar[RecoveryMode]

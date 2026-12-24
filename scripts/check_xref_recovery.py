@@ -18,6 +18,11 @@ MediaBox is written in each save, as an object of its own or in an object stream
 later one's size must be the page's, whichever way either is written and whatever the
 streams' numbers are.
 
+An object is still one when something other than ``endobj`` follows its dictionary, array or
+stream: a stray delimiter, a word, a number, a second ``endstream``. The files above are
+written with each of those after every object too. qpdf and poppler rebuild a table from the
+headers that start a line, so such an object elsewhere in a line is not taken.
+
 A ``startxref`` that names no offset (no number, a negative one, or the word found only in a
 page's text) leaves a file without sections, to be read by scanning as one without the word is.
 
@@ -46,6 +51,15 @@ BODIES = (
 )
 SEPARATORS = (b"\n", b"\r\n", b" ", b"", b"%a comment\n")
 ENDINGS = (b"\nendobj\n", b"endobj\n")
+# What may stand between an object's value and its endobj, or in place of it.
+STRAYS = (
+    b">>\nendobj\n",
+    b" >\nendobj\n",
+    b" junk\nendobj\n",
+    b" 0\nendobj\n",
+    b" ]\nendobj\n",
+    b"\n",
+)
 TEXT = "Found again"
 TRAILER = b"trailer\n<</Root 1 0 R/Size 5>>\n"
 # Bytes that end the keyword, and some that go on with it.
@@ -277,12 +291,21 @@ def main() -> int:
     failures = []
     count = 0
     for separator in SEPARATORS:
-        for ending in ENDINGS:
+        for ending in ENDINGS + STRAYS:
             for table, data in files(separator, ending).items():
                 count += 1
                 found = page_sizes(data)
                 if found != [(120, 80)]:
                     failures.append(f"{table}, obj{separator!r}, {ending!r}: {found}")
+    plain = files(b"\n", b"\nendobj\n")["no table"]
+    for where, later, size in (
+        ("starts a line", b"4 0 obj\n[0 0 9 9] junk\n", (9, 9)),
+        ("is inside a line", b"junk 4 0 obj [0 0 9 9] junk\n", (120, 80)),
+    ):
+        count += 1
+        found = page_sizes(plain + later)
+        if found != [size]:
+            failures.append(f"a later object without endobj whose header {where}: {found}")
     for startxref, data in unstated_files().items():
         count += 1
         found = page_sizes(data)

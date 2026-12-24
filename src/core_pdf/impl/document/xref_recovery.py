@@ -32,6 +32,7 @@ from core_pdf.impl.document.source import (
 )
 from core_pdf.impl.document.standards import find_pdf_header
 from core_pdf.impl.recovery.lexer import PdfLexer, reader_rules_for
+from core_pdf.impl.recovery.policy import RecoveryMode
 from core_pdf.impl.recovery.resolver import ObjectResolver
 from core_pdf.impl.recovery.xref import StrictXRefScanner, XRefScanner, iter_indirect_object_headers
 from core_pdf.impl.spec.exceptions import reading_input
@@ -420,7 +421,8 @@ def infer_catalog_root(self: PdfDocument[Any]) -> PdfReference | None:
     data = self.raw_data
     object_cache: ResolvedObjectCache = {}
     resolver = ObjectResolver(self.raw_data, self.xref, semantic_context=self.xref_context)
-    lexer = PdfLexer(data, semantic_context=self.xref_context)
+    # It reads the objects as the scan that found them did, one not ended by endobj too.
+    lexer = PdfLexer(data, semantic_context=self.xref_context, mode=RecoveryMode.RESOLVING)
     entries_by_ref = {
         (k >> 16, k & 0xFFFF): entry for k, entry in self.xref.items() if entry.in_use
     }
