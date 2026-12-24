@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_filters.decode_spec import normalize_stream_decode_spec
 from core_pdf.impl.spec.s_07_filters.registry import FILTER_DESCRIPTOR_BY_NAME
@@ -117,13 +118,54 @@ def skip_inline_image_separator(lexer: PdfLexer) -> bool:
     return True
 
 
-def filtered_inline_image_data_end(dictionary: PdfDict, data: bytes, start: int) -> int | None:
+# The filters whose data is text, with a marker that ends it.
+TEXT_FILTERS = frozenset(("ascii85", "ascii_hex"))
+
+
+def inline_image_first_filter(dictionary: PdfDict) -> str | None:
+    """The decoder of the filter the data as written is in, or None for no filter."""
     filters = normalize_stream_decode_spec(dictionary).steps
     if not filters:
         return None
-
     descriptor = FILTER_DESCRIPTOR_BY_NAME.get(filters[0].name)
-    first_filter = None if descriptor is None else descriptor.decoder
+    return None if descriptor is None else descriptor.decoder
+
+
+@cites(
+    "ISO 32000-2",
+    "8.9.7",
+    introduced="2.0",
+    rule="An inline image's L or Length is the length of its data between ID and EI.",
+)
+def inline_image_counted_length(dictionary: PdfDict) -> int | None:
+    """The length the image gives for its data, or None when it gives none."""
+    for key in ("L", "Length"):
+        value = dictionary.get(key)
+        if type(value) is int and value >= 0:
+            return value
+    return None
+
+
+def inline_image_end_at(lexer: PdfLexer, position: int) -> int | None:
+    """The position after the EI that follows position and any white space, or None when
+    something else does."""
+    raw_data = lexer.raw_data
+    data_len = lexer.data_len
+    whitespace = lexer.lexical_rules.whitespace
+    while position < data_len and raw_data[position] in whitespace:
+        position += 1
+    after = position + 2
+    if raw_data[position:after] == b"EI" and (
+        after == data_len or lexer.lexical_rules.separator_table[raw_data[after]]
+    ):
+        return after
+    return None
+
+
+def filtered_inline_image_data_end(dictionary: PdfDict, data: bytes, start: int) -> int | None:
+    first_filter = inline_image_first_filter(dictionary)
+    if first_filter is None:
+        return None
 
     if first_filter == "ascii85":
         marker = data.find(b"~>", start)
@@ -168,13 +210,34 @@ def parse_inline_image_dictionary(lexer: PdfLexer) -> PdfDict:
 
 
 def parse_inline_image_data(lexer: PdfLexer, dictionary: PdfDict) -> InlineImage:
-    if not skip_inline_image_separator(lexer):
-        raise PdfParseError("expected inline image data separator")
+    separated = skip_inline_image_separator(lexer)
     start = lexer.pos
     normalized = normalize_inline_image_dictionary(dictionary)
+    # Data that is text may follow ID at once: only other data needs the white space.
+    if not separated and inline_image_first_filter(normalized) not in TEXT_FILTERS:
+        raise PdfParseError("expected inline image data separator")
     raw_data = lexer.raw_data
     source_buffer = lexer.source_buffer
     source_bytes: bytes | None = source_buffer if type(source_buffer) is bytes else None
+
+    # The length the image gives is believed when an EI follows the data it counts.
+    counted = inline_image_counted_length(normalized)
+    if counted is not None:
+        counted_start = start
+        if inline_image_first_filter(normalized) in TEXT_FILTERS:
+            whitespace = lexer.lexical_rules.whitespace
+            while counted_start < lexer.data_len and raw_data[counted_start] in whitespace:
+                counted_start += 1
+        counted_end = counted_start + counted
+        after = inline_image_end_at(lexer, counted_end) if counted_end <= lexer.data_len else None
+        if after is not None:
+            image_data = (
+                source_bytes[counted_start:counted_end]
+                if source_bytes is not None
+                else bytes(raw_data[counted_start:counted_end])
+            )
+            lexer.pos = after
+            return InlineImage(normalized, image_data)
 
     exact_length = inline_image_unfiltered_data_length(normalized)
     if exact_length is not None and start + exact_length <= lexer.data_len:
@@ -217,17 +280,22 @@ def scan_inline_image_data(lexer: PdfLexer, dictionary: PdfDict, start: int) -> 
 
     hinted_end = filtered_inline_image_data_end(dictionary, search_data, data_start)
     pos = hinted_end if hinted_end is not None else data_start
+    # The marker that ends data that is text ends the image's data, so the EI may follow
+    # it at once; after any other data it follows white space.
+    text_end = hinted_end if inline_image_first_filter(dictionary) in TEXT_FILTERS else None
+    whitespace = lexer.lexical_rules.whitespace
     while True:
         marker = search_data.find(b"EI", pos)
         if marker < 0:
             raise PdfParseError("unterminated inline image data")
         after = marker + 2
-        prev_ok = marker == data_start or search_data[marker - 1] in lexer.lexical_rules.whitespace
+        spaced = marker > data_start and search_data[marker - 1] in whitespace
+        prev_ok = spaced or marker in (data_start, text_end)
         next_ok = (
             after >= len(search_data) or lexer.lexical_rules.separator_table[search_data[after]]
         )
         if prev_ok and next_ok:
-            data_end = marker - 1 if marker > data_start else marker
+            data_end = marker - 1 if spaced else marker
             image_data = search_data[data_start:data_end]
             lexer.pos = position_offset + after
             return InlineImage(dictionary, image_data)

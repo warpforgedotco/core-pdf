@@ -22,6 +22,10 @@ Each case is a page written here, with what must be captured from it.
 - Forms that draw forms are read 100 deep, as far as any reader follows them (poppler
   stops there without a word, and MuPDF gives up the page before); the forms past that
   are left out with a diagnostic, and what the forms above them draw is kept.
+- An inline image's data ends where the image says (ISO 32000-2 8.9.7): after the bytes
+  its L or Length counts, whatever they hold, or at the end-of-data marker of an
+  ASCII85Decode or ASCIIHexDecode filter, which EI may follow at once, as the data may
+  follow ID. An image whose data cannot be found is left out, and what follows it is read.
 
 uv run --all-packages python scripts/check_content_streams.py
 """
@@ -29,6 +33,7 @@ uv run --all-packages python scripts/check_content_streams.py
 from __future__ import annotations
 
 import sys
+import zlib
 
 from core_pdf import PdfDocument
 from core_pdf.impl.capture.recovery import iter_content_operations
@@ -327,8 +332,77 @@ def check_nested_forms() -> list[str]:
     return failures
 
 
+# Four grey samples that read " EI ", deflated without compression so that the bytes are
+# in the data as they are.
+STORED = zlib.compress(b" EI ", 0)
+GREY = b"BI /W 2 /H 2 /BPC 8 /CS /G "
+AFTER_IMAGE = b" BT /F1 10 Tf 100 600 Td (after) Tj ET"
+
+# Each case: its name, the content before the text "after", each inline image's data,
+# and the diagnostics.
+INLINE_IMAGES: tuple[tuple[str, bytes, list[bytes], list[tuple[str, str]]], ...] = (
+    (
+        "L counts data that holds an EI",
+        GREY + b"/F /Fl /L %d ID " % len(STORED) + STORED + b"\nEI",
+        [STORED],
+        [],
+    ),
+    (
+        "Length counts data that holds an EI",
+        GREY + b"/F /Fl /Length %d ID " % len(STORED) + STORED + b"\nEI",
+        [STORED],
+        [],
+    ),
+    ("L counts the data and EI follows at once", GREY + b"/L 4 ID abcdEI", [b"abcd"], []),
+    ("L that does not end at an EI is not believed", GREY + b"/L 400 ID abcd\nEI", [b"abcd"], []),
+    (
+        "EI at once after the ASCII85 end marker",
+        b"BI /W 1 /H 1 /BPC 8 /CS /G /F /A85 ID !!~>EI",
+        [b"!!~>"],
+        [],
+    ),
+    (
+        "EI at once after the ASCIIHex end marker",
+        b"BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 41>EI",
+        [b"41>"],
+        [],
+    ),
+    (
+        "ASCIIHex data at once after ID",
+        b"BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID41>\nEI",
+        [b"41>"],
+        [],
+    ),
+    (
+        "no white space after ID or before EI",
+        b"BI /W 1 /H 1 /BPC 8 /CS /G IDxEI",
+        [],
+        [("malformed", "content-stream")],
+    ),
+)
+
+
+def check_inline_images() -> list[str]:
+    failures = []
+    for name, content, images, notes in INLINE_IMAGES:
+        with PdfDocument(document(content + AFTER_IMAGE)) as pdf:
+            program = pdf.pages[0].get_page_program()
+            got_notes = [(note.kind, note.context) for note in pdf.diagnostics]
+        got_images = [bytes(image.data) for image in program.inline_images]
+        texts = [run.text for run in program.runs]
+        if got_images != images or texts != ["after"] or got_notes != notes:
+            failures.append(f"{name}: images {got_images}, text {texts}, diagnostics {got_notes}")
+    return failures
+
+
 def main() -> int:
-    failures = check_text_sizes() + check_operands() + check_marked_content() + check_nested_forms()
+    failures = (
+        check_text_sizes()
+        + check_operands()
+        + check_marked_content()
+        + check_nested_forms()
+        + check_inline_images()
+    )
     for failure in failures:
         print(failure)
     print(f"content streams: {len(failures)} failures")
