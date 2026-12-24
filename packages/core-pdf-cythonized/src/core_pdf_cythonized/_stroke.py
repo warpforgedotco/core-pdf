@@ -2031,6 +2031,9 @@ def collect_segment(
     dx: cython.double = x1 - x0
     dy: cython.double = y1 - y0
     length: cython.double = pow(dx * dx + dy * dy, p.exponent)
+    if length == 0.0:
+        # Too short for its squared length to be a number above zero: no rectangle.
+        return 0
     normal_x: cython.double = -dy / length * half
     normal_y: cython.double = dx / length * half
     xs = cython.declare(cython.double[4])
@@ -2328,6 +2331,35 @@ def short_span(
 @cython.cfunc
 @cython.nogil
 @cython.exceptval(-1, check=False)
+def point(
+    p: cython.pointer[Paint],
+    w: cython.pointer[Walk],
+    calls: typing.Optional[Callbacks],
+    x: cython.double,
+    y: cython.double,
+) -> cython.int:
+    """A subpath of one point: a dot with round caps, and nothing otherwise, as its caps have
+    no direction (ISO 32000-2 8.5.3.2)."""
+    if w.line_cap != CAP_ROUND:
+        return 0
+    if w.collect:
+        if collect_disc(p, w, x, y, w.half) < 0:
+            with cython.gil:
+                failed(p, calls)
+    elif w.cover != cython.NULL:
+        if cover_disc(p, w.cover, x, y, w.half) < 0 or cover_nearest(p, w.cover, x, y) < 0:
+            with cython.gil:
+                failed(p, calls)
+    else:
+        with cython.gil:
+            flush(p, calls)
+            calls.dot(x, y)
+    return 0
+
+
+@cython.cfunc
+@cython.nogil
+@cython.exceptval(-1, check=False)
 def walk(
     p: cython.pointer[Paint], w: cython.pointer[Walk], calls: typing.Optional[Callbacks]
 ) -> cython.int:
@@ -2386,23 +2418,7 @@ def walk_range(
             found = True
             line(p, w, calls, w.xs[index], w.ys[index], w.xs[index + 1], w.ys[index + 1])
         if not found:
-            # A subpath of one point: a dot with round caps, and nothing otherwise, as its
-            # caps have no direction (ISO 32000-2 8.5.3.2).
-            if w.line_cap == CAP_ROUND and w.collect:
-                if collect_disc(p, w, x0, y0, w.half) < 0:
-                    with cython.gil:
-                        failed(p, calls)
-            elif w.line_cap == CAP_ROUND and w.cover != cython.NULL:
-                if (
-                    cover_disc(p, w.cover, x0, y0, w.half) < 0
-                    or cover_nearest(p, w.cover, x0, y0) < 0
-                ):
-                    with cython.gil:
-                        failed(p, calls)
-            elif w.line_cap == CAP_ROUND:
-                with cython.gil:
-                    flush(p, calls)
-                    calls.dot(x0, y0)
+            point(p, w, calls, x0, y0)
             continue
         if closed and (x0 != x1 or y0 != y1):
             line(p, w, calls, x1, y1, x0, y0)
@@ -2413,6 +2429,10 @@ def walk_range(
             if dx == 0.0 and dy == 0.0:
                 continue
             length = pow(dx * dx + dy * dy, p.exponent)
+            if length == 0.0:
+                # Too short for its squared length to be a number above zero: it has no
+                # direction either, and is passed over as a segment of no length is.
+                continue
             ux = dx / length
             uy = dy / length
             reaches = axis_reaches(dx, dy, w.half)
@@ -2437,18 +2457,23 @@ def walk_range(
             last_x = ux
             last_y = uy
             last_reaches = reaches
+        if not found:
+            # Segments, none long enough to have a direction: as a subpath of one point.
+            point(p, w, calls, x0, y0)
+            continue
         if closed:
             if x0 != x1 or y0 != y1:
                 dx = x0 - x1
                 dy = y0 - y1
                 length = pow(dx * dx + dy * dy, p.exponent)
-                ux = dx / length
-                uy = dy / length
-                reaches = axis_reaches(dx, dy, w.half)
-                join(p, w, calls, x1, y1, last_x, last_y, ux, uy, last_reaches and reaches)
-                last_x = ux
-                last_y = uy
-                last_reaches = reaches
+                if length != 0.0:
+                    ux = dx / length
+                    uy = dy / length
+                    reaches = axis_reaches(dx, dy, w.half)
+                    join(p, w, calls, x1, y1, last_x, last_y, ux, uy, last_reaches and reaches)
+                    last_x = ux
+                    last_y = uy
+                    last_reaches = reaches
             join(
                 p,
                 w,

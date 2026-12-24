@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Check that a path is the subpaths its operators build.
+"""Check that a path is the subpaths its operators build, down to the ones of no size.
 
 After h the current point is the first point of the subpath it closed, and re leaves it at
 the rectangle's first corner: an l, c, v or y that follows without an m begins a new subpath
@@ -9,11 +9,24 @@ a clip, and the same path with the m written out: the two must be the same pixel
 more of them than the closed subpath alone. The flattening kernel and CapturedPath, which
 builds the same subpaths in Python, must give the same spans.
 
+A segment too short to have a direction is passed over when a stroke's joins and caps are
+worked out, as one of no length is, and a subpath of nothing but such segments is a
+subpath of one point: a dot with round caps, nothing with the others (8.5.3.2). The
+coordinates of a content stream can be as small as a real can hold, so a segment's squared
+length can be zero while its length is not. Each case strokes a path with such a segment,
+at its start, at its end, closing it and alone, with every cap and join, opaque, at a
+constant alpha, in Multiply, under a triangular clip, under a skewing CTM, with a shading
+pattern and as a hairline: none may raise, and each must paint the pixels the path without
+the segment paints. A subpath that is all such segments must paint the pixels a subpath of
+one point does, to within DOT_SLACK of their alpha: core has more than one route to a dot,
+and they antialias its edge a little differently.
+
 uv run --all-packages python scripts/check_path_construction.py
 """
 
 from __future__ import annotations
 
+import itertools
 import sys
 from array import array
 from math import hypot
@@ -27,7 +40,11 @@ from core_pdf_cythonized._paths import flatten_path_commands
 
 type Alpha = numpy.ndarray[Any, numpy.dtype[numpy.int64]]
 
-RESOURCES = b""
+RESOURCES = (
+    b"/ExtGState<</Half<</CA 0.5/ca 0.5>>/Multiply<</BM/Multiply/CA 0.7/ca 0.7>>>>"
+    b"/Pattern<</Axial<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB"
+    b"/Coords[0 0 100 100]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>>>>>>>"
+)
 
 
 def document(content: bytes, box: bytes = b"0 0 100 100") -> bytes:
@@ -174,11 +191,77 @@ def check_spans() -> list[str]:
     return failures
 
 
+# A length whose square is no number above zero, written as a content stream writes it.
+TINY = b"0." + b"0" * 200 + b"1"
+# Each: a path with such a segment, and the path it must paint as. The last four are all
+# such segments, and paint as a subpath of one point.
+SHORT: dict[str, tuple[bytes, bytes]] = {
+    "at the start, along an axis": (b"0 0 m %b 0 l 50 50 l" % TINY, b"0 0 m 50 50 l"),
+    "at the start": (b"0 0 m %b %b l 50 50 l" % (TINY, TINY), b"0 0 m 50 50 l"),
+    "at the end": (b"50 50 m %b %b l 0 0 l" % (TINY, TINY), b"50 50 m 0 0 l"),
+    "between two segments": (
+        b"-20 40 m 0 0 l %b %b l 50 50 l" % (TINY, TINY),
+        b"-20 40 m 0 0 l 50 50 l",
+    ),
+    "closing the subpath": (
+        b"0 0 m 50 0 l 50 50 l %b %b l h" % (TINY, TINY),
+        b"0 0 m 50 0 l 50 50 l h",
+    ),
+    "closing the subpath, along an axis": (
+        b"0 0 m 50 0 l 50 50 l 0 %b l h" % TINY,
+        b"0 0 m 50 0 l 50 50 l h",
+    ),
+    "alone": (b"0 0 m %b %b l" % (TINY, TINY), b"0 0 m 0 0 l"),
+    "alone, along an axis": (b"0 0 m %b 0 l" % TINY, b"0 0 m 0 0 l"),
+    "alone, closed": (b"0 0 m %b %b l h" % (TINY, TINY), b"0 0 m 0 0 l h"),
+    "a triangle of them": (b"0 0 m %b 0 l 0 %b l h" % (TINY, TINY), b"0 0 m 0 0 l 0 0 l h"),
+}
+DOTS = 4
+# How far the alpha two routes give a dot may be apart, as a share of the dot's.
+DOT_SLACK = 0.1
+STATES = {
+    "opaque": b"",
+    "at alpha 0.5": b"/Half gs ",
+    "in Multiply": b"/Multiply gs ",
+    "under a triangular clip": b"-30 -30 m 70 -30 l -30 70 l h W n ",
+    "under a skewing CTM": b"1 0 0.5 2 0 0 cm ",
+    "with a shading pattern": b"/Pattern CS /Axial SCN ",
+    "a hairline": b"0 w ",
+}
+SHORT_BOX = b"-30 -30 70 70"
+
+
+def check_short() -> tuple[int, list[str]]:
+    failures = []
+    count = 0
+    dots = list(SHORT)[-DOTS:]
+    cases = itertools.product(SHORT.items(), STATES.items(), range(3), range(3))
+    for (place, (short, plain)), (state, setup), cap, join in cases:
+        count += 1
+        name = f"a segment too short to square {place}, {state}, cap {cap}, join {join}"
+        start = b"0 0 1 RG 4 w %d J %d j " % (cap, join) + setup
+        wanted, wanted_alpha = page_alpha(start + plain + b" S", SHORT_BOX)
+        try:
+            pixels, alpha = page_alpha(start + short + b" S", SHORT_BOX)
+        except Exception as error:  # noqa: BLE001
+            failures.append(f"{name}: {type(error).__name__}: {error}")
+            continue
+        if place not in dots:
+            if pixels != wanted:
+                failures.append(f"{name}: not the pixels of the path without it")
+        elif not numpy.array_equal(alpha > 0, wanted_alpha > 0):
+            failures.append(f"{name}: not the pixels of a subpath of one point")
+        elif abs(int(alpha.sum()) - int(wanted_alpha.sum())) > DOT_SLACK * int(wanted_alpha.sum()):
+            failures.append(f"{name}: alpha {alpha.sum()}, {wanted_alpha.sum()} for one point")
+    return count, failures
+
+
 def main() -> int:
-    failures = check_continued() + check_spans()
+    strokes, short = check_short()
+    failures = check_continued() + check_spans() + short
     for failure in failures:
         print(failure)
-    cases = len(CONTINUED) + 3
+    cases = len(CONTINUED) + 3 + strokes
     print(f"path construction: {cases} cases, {len(failures)} failures")
     return 1 if failures else 0
 
