@@ -226,8 +226,9 @@ def check_limits() -> list[str]:
     return failures
 
 
-def truetype_font() -> bytes:
-    """A TrueType font of three square glyphs, the last two for A and B."""
+def truetype_font(*, short_metrics: bool = False) -> bytes:
+    """A TrueType font of three square glyphs, the last two for A and B, with the bearings
+    of its metrics table left out when asked (as subset fonts in real files leave them)."""
     glyph = struct.pack(
         ">5h2H4B8h", 1, 50, 0, 550, 500, 3, 0, 1, 1, 1, 1, 50, 500, 0, -500, 0, 0, 500, 0
     )
@@ -238,7 +239,7 @@ def truetype_font() -> bytes:
     cmap += b"".join(struct.pack(">H", delta & 0xFFFF) for _, _, delta in segments)
     cmap += b"\0\0" * len(segments)
     cmap = struct.pack(">2H2HL3H", 0, 1, 3, 1, 12, 4, len(cmap) + 6, 0) + cmap
-    metrics = struct.pack(">Hh", 600, 50) + struct.pack(">2h", 50, 50)
+    metrics = struct.pack(">Hh", 600, 50) + (b"" if short_metrics else struct.pack(">2h", 50, 50))
     tables = {
         "cmap": cmap,
         "glyf": glyph * 3,
@@ -305,13 +306,25 @@ def drawn(data: bytes) -> tuple[int, set[tuple[str, str]]]:
 
 
 def check_fonts() -> list[str]:
-    """A font that is read around records why: a program that is not one, a ToUnicode CMap
-    with a range that cannot be read or is too wide, a CMap core does not have. A ToUnicode
-    CMap is kept for later documents, which must be told the same."""
+    """A font that is read around records why: a program that is not one, a metrics table
+    short of its bearings (whose glyphs are drawn all the same), a ToUnicode CMap with a
+    range that cannot be read or is too wide, a CMap core does not have. A font program
+    and a ToUnicode CMap are kept for later documents, which must be told the same."""
     failures = []
-    sound = drawn(font_document(truetype_font()))
+    sound, short = (
+        drawn(font_document(truetype_font())),
+        drawn(font_document(truetype_font(short_metrics=True))),
+    )
     if not sound[0] or sound[1]:
         failures.append(f"a sound TrueType font: {sound[0]} dark pixels, diagnostics {sound[1]}")
+    if short[0] != sound[0] or short[1] != {("malformed", "font-program")}:
+        failures.append(
+            f"a metrics table without its bearings: {short[0]} dark pixels for {sound[0]}, "
+            f"diagnostics {short[1]}"
+        )
+    again = drawn(font_document(truetype_font(short_metrics=True)))
+    if again != short:
+        failures.append(f"the same font in a second document: {again}, at first {short}")
     broken = drawn(font_document(b"\0\1\0\0" + b"not a font" * 20))
     if broken[1] != {("malformed", "font-program")}:
         failures.append(f"a font program that is not one: diagnostics {broken[1]}")

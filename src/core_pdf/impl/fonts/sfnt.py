@@ -27,7 +27,7 @@ from core_pdf.impl.adobe_fonts._vendor.font_data.glyph_names import (
     MACINTOSH_GLYPH_NAMES,
     NEW_FONT_GLYPH_NAMES,
 )
-from core_pdf.impl.base.diagnostics import LIMIT, DiagnosticKind, report
+from core_pdf.impl.base.diagnostics import LIMIT, MALFORMED, DiagnosticKind, report
 
 SFNT_VERSIONS = frozenset((b"\x00\x01\x00\x00", b"OTTO", b"true"))
 DIRECTORY = struct.Struct(">4sHHHH")
@@ -292,17 +292,27 @@ def metrics_reader(header_tag: str) -> Callable[[Table, bytes, SfntFont], None]:
         metric_count = min(metric_count, glyph_count)
         bearing_count = glyph_count - metric_count
         size = 4 * metric_count + 2 * bearing_count
+        # A table shorter than its header says is common in subset fonts, which leave out
+        # the bearings after the last full metric. As FreeType reads one: the metrics
+        # that are there, the last advance for a glyph after them, and no bearing for a
+        # glyph whose bearing is missing.
         if len(data) < size:
-            raise ValueError(f"not enough metrics table data: expected {size} bytes")
-        metrics = struct.unpack(">" + "Hh" * metric_count, data[: 4 * metric_count])
-        bearings = big_endian("h", data[4 * metric_count : size])
+            font.note(MALFORMED, "font-program", SHORT_METRICS)
+        read_count = min(metric_count, len(data) // 4)
+        metrics = struct.unpack(">" + "Hh" * read_count, data[: 4 * read_count])
+        bearings = big_endian("h", data[4 * metric_count : min(size, len(data) & ~1)])
         table.metrics = by_name = {}
         order = font.glyph_order
-        for index in range(metric_count):
+        for index in range(read_count):
             by_name[order[index]] = metrics[index * 2 : index * 2 + 2]
-        last_advance = metrics[-2]
+        last_advance = metrics[-2] if read_count == metric_count and metrics else 0
+        for index in range(read_count, metric_count):
+            by_name[order[index]] = (0, 0)
         for index in range(bearing_count):
-            by_name[order[index + metric_count]] = (last_advance, bearings[index])
+            by_name[order[index + metric_count]] = (
+                last_advance,
+                bearings[index] if index < len(bearings) else 0,
+            )
 
     return read_metrics
 
@@ -479,6 +489,7 @@ class CmapSubtable:
 
 
 FORMAT_4_CODES = 1 << 16
+SHORT_METRICS = "a font's metrics table is short: the glyphs past its end have no bearing"
 OVERSIZED_GLYPH = "a composite glyph has too many parts and was not drawn"
 OVERLAPPING_CMAP = "a font's character map maps more codes than there are and was not used"
 LAST_UNICODE_CODE = 0x10FFFF
