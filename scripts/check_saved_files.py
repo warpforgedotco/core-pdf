@@ -18,6 +18,9 @@ number no object in the file has, an object stream that the trailer does not rea
 trailers: an update that changes only the trailer must still write a cross-reference
 subsection (7.5.4), and an entry it removes must be gone when the file is opened again.
 
+reals: a real must be written as a token that reads back as a real: one too large for an
+integer keeps a fraction digit, and none is larger than the largest a file may hold.
+
 uv run --all-packages python scripts/check_saved_files.py
 """
 
@@ -32,6 +35,7 @@ from typing import Any
 
 from core_pdf import EditableDocument, NewEncryption, PdfDocument
 from core_pdf.impl.base.types import PdfReference, PdfString
+from core_pdf.impl.document.object_writer import serialize_object
 from core_pdf.impl.recovery.lexer import StrictPdfLexer
 from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
@@ -39,6 +43,7 @@ from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 FONT = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"
 TEXT = "Kept"
 JBIG2_FILE = Path("tests/upstream/pdfminer.six/samples/contrib/pdf-with-jbig2.pdf")
+MAX_REAL = 3.4028234663852886e38
 
 
 def stream(dictionary: bytes, data: bytes) -> bytes:
@@ -346,6 +351,45 @@ def check_trailers() -> list[str]:
     return failures
 
 
+# reals
+
+
+def check_reals() -> list[str]:
+    failures = []
+    expected = {
+        3.0: b"3",
+        -0.0: b"0",
+        0.5: b"0.5",
+        2147483647.0: b"2147483647",
+        -2147483648.0: b"-2147483648",
+        2147483648.0: b"2147483648.0",
+        -2147483649.0: b"-2147483649.0",
+        1e20: b"100000000000000000000.0",
+        MAX_REAL: b"340282346638528860000000000000000000000.0",
+        1e308: b"340282346638528860000000000000000000000.0",
+        -1e308: b"-340282346638528860000000000000000000000.0",
+    }
+    for value, token in expected.items():
+        if serialize_object(value) != token:
+            failures.append(f"reals: {value!r} written as {serialize_object(value)!r}")
+    values = list(expected)
+    with PdfDocument.open(table_file(page_bodies())) as document:
+        editor = EditableDocument(document)
+        added = editor.add_object(values)
+        editor.edit_object(editor.trailer["Root"])["Reals"] = added
+        output = editor.save()
+    failures += [f"reals: {fault}" for fault in faults(output)]
+    with PdfDocument.open(bytes(output)) as document:
+        found = read(document, added)
+    wanted = [max(-MAX_REAL, min(MAX_REAL, value)) for value in values]
+    if found != wanted:
+        failures.append(f"reals: read back as {found}")
+    for value, back in zip(values, found, strict=False):
+        if abs(value) > 2**31 and not isinstance(back, float):
+            failures.append(f"reals: {value!r} read back as the integer {back!r}")
+    return failures
+
+
 def main() -> int:
     checks = (
         check_file_streams,
@@ -353,6 +397,7 @@ def main() -> int:
         check_given_streams,
         check_numbers,
         check_trailers,
+        check_reals,
     )
     failures = []
     for check in checks:

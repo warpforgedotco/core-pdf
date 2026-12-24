@@ -53,6 +53,10 @@ object and a reference: the file's own reference while the stream is still what 
 there, otherwise a new number. `scripts/check_saved_files.py` checks this and the other rules
 here on what a save writes.
 
+A real is written without an exponent, keeps a fraction digit when it is past the 32-bit
+integers, so that it reads back as a real, and is never larger than the largest real a file
+may hold.
+
 ### Cross-reference sections
 
 Writers use a classic xref table unless told otherwise. `save(xref_stream=True)` writes an xref

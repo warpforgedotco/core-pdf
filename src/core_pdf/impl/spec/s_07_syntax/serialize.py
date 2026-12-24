@@ -12,6 +12,7 @@ from typing import Any
 
 from core_pdf.impl.spec.s_07_filters.codecs import encode_flate
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
+from core_pdf.impl.spec.s_07_syntax_primitives.numbers import clamped_real
 from core_pdf.impl.spec.types import PdfName, PdfReference, PdfString
 
 # 7.2.3: white-space and delimiter characters. 7.3.5: these, and bytes outside the
@@ -79,14 +80,30 @@ def serialize_string(string: PdfString, layout: ObjectLayout = ObjectLayout.COMP
     return bytes(output)
 
 
+# The integers a PDF file is to hold (ISO 32000-1 Annex C, table C.1): 32 bits, signed.
+MAX_INTEGER = 2**31 - 1
+
+
 def serialize_real(value: float) -> bytes:
+    """A real as the shortest decimal that reads back as it: `3` for 3.0, as a whole number
+    reads the same as an integer token.
+
+    A whole number past the integers a file may hold keeps a fraction digit, since readers
+    take a token of digits alone for an integer, and an integer that large overflows in
+    them (qpdf reads the object as null, MuPDF reads another number). A value past the
+    largest real a file may hold is written as that real, which is what the lexer reads a
+    larger one as.
+    """
     if not math.isfinite(value):
         raise ValueError("PDF real numbers must be finite")
+    value = clamped_real(value)
     # 7.3.3: exponent notation is not allowed. repr gives the shortest text that reads back
     # as exactly this value, so no precision is lost.
     text = format(Decimal(repr(value)), "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
+    if not -MAX_INTEGER - 1 <= value <= MAX_INTEGER:
+        text += ".0"
     return (text if text not in {"", "-", "-0"} else "0").encode("ascii")
 
 
