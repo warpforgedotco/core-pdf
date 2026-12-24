@@ -328,6 +328,7 @@ jobs:
           $run/check_page_space.py
           $run/check_color_routes.py
           $run/check_blend_modes.py
+          $run/check_kernel_arguments.py
           $run/check_shading.py
           $run/check_patterns.py
           $run/check_pattern_text.py

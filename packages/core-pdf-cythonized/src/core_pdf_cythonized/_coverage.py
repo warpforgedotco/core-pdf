@@ -2608,6 +2608,8 @@ def fill_glyph_run(
     pixel boxes drawn in, or None.
     """
     count: cython.Py_ssize_t = len(glyphs) >> 2
+    if start < 0 or start > count:
+        raise ValueError("start is outside the run")
     index: cython.Py_ssize_t = start
     known: cython.Py_ssize_t = 0
     slot: cython.Py_ssize_t

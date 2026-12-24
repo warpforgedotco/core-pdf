@@ -129,6 +129,8 @@ def stroke_segment_samples(
     allowed: typing.Optional[cython.const[cython.uchar][::1]] = None,
     counts: typing.Optional[cython.uchar[:, ::1]] = None,
 ):
+    if pixels.shape[2] != 4:
+        raise ValueError("pixels must be RGBA")
     if (
         ix0 < origin_x
         or iy0 < origin_y

@@ -245,6 +245,8 @@ def shading_blend(
 ):
     height: cython.Py_ssize_t = painted.shape[0]
     width: cython.Py_ssize_t = painted.shape[1]
+    if pixels.shape[2] != 4:
+        raise ValueError("pixels must be RGBA")
     if iy0 < 0 or ix0 < 0 or iy0 + height > pixels.shape[0] or ix0 + width > pixels.shape[1]:
         raise ValueError("box runs past the pixels")
     if colors.shape[1] != 4:

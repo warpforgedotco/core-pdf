@@ -146,6 +146,18 @@ def composite_knockout_group(destination, backdrop, element, group_alpha, elemen
 
     rows: cython.Py_ssize_t = dst.shape[0]
     cols: cython.Py_ssize_t = dst.shape[1]
+    if dst.shape[2] != 4:
+        raise ValueError("destination must have four channels")
+    if bak.shape[0] != rows or bak.shape[1] != cols or bak.shape[2] != 4:
+        raise ValueError("backdrop differs from the destination in shape")
+    if ele.shape[0] != rows or ele.shape[1] != cols or ele.shape[2] != 4:
+        raise ValueError("element differs from the destination in shape")
+    if group.shape[0] != rows or group.shape[1] != cols:
+        raise ValueError("group_alpha differs from the destination in shape")
+    if ealpha.shape[0] != rows or ealpha.shape[1] != cols:
+        raise ValueError("element_alpha differs from the destination in shape")
+    if cover.shape[0] != rows or cover.shape[1] != cols:
+        raise ValueError("shape differs from the destination in shape")
     i: cython.Py_ssize_t
     j: cython.Py_ssize_t
     k: cython.Py_ssize_t
@@ -222,6 +234,9 @@ def composite_elementary_knockout(
     has_parent_shape: cython.bint = parent_shape is not None
     if has_parent_shape and (parent_shape.shape[0] != rows or parent_shape.shape[1] != cols):
         raise ValueError("parent_shape differs from source_alpha in shape")
+    if rendered.strides[2] != 1 or backdrop.strides[2] != 1:
+        # A pixel's four bytes are read through one pointer to its first.
+        raise ValueError("rendered and backdrop must hold a pixel's channels side by side")
     if rows == 0 or cols == 0:
         return
     quantized: cython.p_uchar = cython.cast(cython.p_uchar, PyMem_Malloc(rows * cols))
