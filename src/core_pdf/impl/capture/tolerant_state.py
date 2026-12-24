@@ -16,27 +16,85 @@ from core_pdf.impl.capture.records import CapturedSoftMask
 from core_pdf.impl.capture.recovery import CaptureRecovery
 from core_pdf.impl.fonts.helpers import recover_strip_subset_tag
 from core_pdf.impl.graphics.color_spec import parse_color_space
+from core_pdf.impl.spec.exceptions import PdfError, PdfParseError
 from core_pdf.impl.spec.s_07_content.interpreter import ContentInterpreter
 from core_pdf.impl.spec.s_07_content.model import ContentSink
 from core_pdf.impl.spec.s_07_content.operations import ContentOperands, OperationHandler
 from core_pdf.impl.spec.s_07_content.streams import ContentStreamFrame
+from core_pdf.impl.spec.s_07_filters.errors import FilterError
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
+from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict, PdfValueResolver
+from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
 from core_pdf.impl.spec.s_08_graphics.color_rendering import BlackPointCompensation
 from core_pdf.impl.spec.s_08_graphics.color_spec import ColorSpace
 from core_pdf.impl.spec.s_08_graphics.default_spaces import DEFAULT_SPACE_KEYS, DefaultSpaces
 from core_pdf.impl.spec.s_08_graphics.matrix import IDENTITY_MATRIX, Matrix
 from core_pdf.impl.spec.s_09_fonts.service import FontProvider, FontService
 from core_pdf.impl.spec.standards import SemanticContext
-from core_pdf.impl.spec.types import PdfReference, PdfString
+from core_pdf.impl.spec.types import PdfName, PdfReference, PdfString
 lazy from core_pdf.impl.graphics.functions import compile_pdf_function
-lazy from core_pdf.impl.spec.s_11_transparency.soft_masks import SoftMask, parse_soft_mask
+lazy from core_pdf.impl.spec.s_11_transparency.soft_masks import (
+    SoftMask,
+    parse_soft_mask,
+    resolve_soft_mask_color_space,
+)
 
 if TYPE_CHECKING:
     from core_pdf.impl.capture.recording_support import CachedImageSource
 
 FontCompanions = dict[str, tuple[tuple[int, int], ...]]
 FontCompanionsCache = IdentityCache[FontCompanions]
+
+
+def repaired_soft_mask(value: object, resolver: PdfValueResolver) -> PdfDict | None:
+    """A soft-mask dictionary the strict reading (ISO 32000-2 11.6.5.1) declines, read as
+    MuPDF reads it, or None for one this changes nothing of. A G that is a form but no
+    transparency group is taken as one. A Luminosity mask whose group names no CS, or one a
+    mask cannot composite in, composites in DeviceGray over black, whatever its BC says: BC
+    is a colour of the space that is missing. A BC of another number of components than the
+    group's space has gives the components it has, the others being 0, and a BC that is no
+    array of numbers is left out, for the space's black."""
+    value = resolver.resolve(value)
+    if not isinstance(value, dict):
+        return None
+    group = resolver.resolve(value.get("G"))
+    if not isinstance(group, PdfStream):
+        return None
+    attributes = resolver.resolve(group.dictionary.get("Group"))
+    repaired_attributes = dict(attributes) if isinstance(attributes, dict) else {}
+    changed = False
+    if resolver.resolve_name(repaired_attributes.get("S")) != "Transparency":
+        repaired_attributes["S"] = PdfName.of("Transparency")
+        changed = True
+    repaired = dict(value)
+    if resolver.resolve_name(value.get("S")) == "Luminosity":
+        backdrop = resolver.resolve(value.get("BC"))
+        try:
+            space = resolve_soft_mask_color_space(repaired_attributes.get("CS"), resolver)
+        except TypeError, ValueError, PdfError, FilterError:
+            repaired_attributes["CS"] = PdfName.of("DeviceGray")
+            repaired.pop("BC", None)
+            changed = True
+        else:
+            count = len(space.component_ranges)
+            components = (
+                [resolver.resolve(component) for component in backdrop]
+                if isinstance(backdrop, (list, tuple))
+                else None
+            )
+            if backdrop is not None and (
+                components is None or not all(is_pdf_number(item) for item in components)
+            ):
+                del repaired["BC"]
+                changed = True
+            elif components is not None and len(components) != count:
+                repaired["BC"] = components[:count] + [0.0] * (count - len(components))
+                changed = True
+    if not changed:
+        return None
+    repaired["G"] = group.replace(dictionary={**group.dictionary, "Group": repaired_attributes})
+    return repaired
 
 
 def font_companions(
@@ -180,7 +238,18 @@ class RecoveringTextState(ContentInterpreter):
         cached = cache.get_key(value, key, MISSING)
         if not isinstance(cached, MissingObject):
             return cached
-        mask = parse_soft_mask(value, self.resolver, ctm=ctm, compile_function=compile_pdf_function)
+        try:
+            mask = parse_soft_mask(
+                value, self.resolver, ctm=ctm, compile_function=compile_pdf_function
+            )
+        except (TypeError, ValueError, PdfParseError) as error:
+            repaired = repaired_soft_mask(value, self.resolver)
+            if repaired is None:
+                raise
+            mask = parse_soft_mask(
+                repaired, self.resolver, ctm=ctm, compile_function=compile_pdf_function
+            )
+            report_error("extended-graphics-state", error)
         if mask is not None:
             mask = self.remapped_soft_mask(mask)
         return cache.put_key(value, key, mask, (resources,))
