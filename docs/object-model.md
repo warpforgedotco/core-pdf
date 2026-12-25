@@ -100,7 +100,7 @@ incremental and names the six objects in `SavedPdf.removed`; `PdfWriter` also na
 marker and names its algorithm in `SavedPdf.encryption`. The check also fails if a writer
 module holds PDF structure as bytes.
 
-`scripts/check_pypdf_bytes.py` writes each upstream PDF through the real pypdf 7.0.0 and the
+`scripts/check_pypdf_bytes.py` writes each upstream PDF through the real pypdf 7.4.2 and the
 facade the same way and compares the bytes: an incremental update with a new title, a
 `clone_from` and an `append`. All three are identical on all 173 files pypdf can write, and CI
 fails on any difference.
@@ -226,16 +226,16 @@ All six are done. Numbers are from main, and CI reruns each of these checks on e
 
 | Suite | Passed | Skipped |
 | ----- | ------ | ------- |
-| pypdf | 1,829 of 2,294 | 465 |
+| pypdf | 2,313 of 2,871 | 558 |
 | pdfplumber | 169 | 0 |
 | pdfminer | 126 | 0 |
 | unstructured | 105 | 0 |
 | llama_index | 27 | 0 |
 | x-ray | 14 | 1 |
 
-Counts are from CI's Linux runners; on macOS two more pypdf tests skip. Real pypdf 7.0.0
-passes 2,303 of 2,310 and skips 7. None fail on the facade. Of its 465 skips, 458 reach a
-private pypdf module and 7 are also skipped on the real library, as
+Counts are from CI's Linux runners; on macOS two more pypdf tests skip. Real pypdf 7.4.2
+passes 2,881 of 2,887 and skips 6. None fail on the facade. Of its 558 skips, 552 reach a
+private pypdf module and 6 are also skipped on the real library, as
 `scripts/audit_upstream_skips.py pypdf` reports. The count includes pypdf's tests that
 download their files (marked `enable_socket`); the harness fetches those files first, and CI
 caches them.
@@ -255,13 +255,13 @@ with its reason:
 
 | Script | Library | Result |
 | ------ | ------- | ------ |
-| `check_pypdf_bytes.py` | pypdf 7.0.0 | Written bytes identical on every file pypdf writes, in each mode |
-| `check_pypdf_reads.py` | pypdf 7.0.0 | Every object read identical, plain, RC4 and AES |
-| `check_pypdf_text.py` | pypdf 7.0.0 | `extract_text` identical on every page compared (3,868 on CI), plain and layout |
+| `check_pypdf_bytes.py` | pypdf 7.4.2 | Written bytes identical on every file pypdf writes, in each mode |
+| `check_pypdf_reads.py` | pypdf 7.4.2 | Every object read identical, plain, RC4 and AES |
+| `check_pypdf_text.py` | pypdf 7.4.2 | `extract_text` identical on every page compared (3,870 on CI), plain and layout |
 | `check_pdfminer_output.py` | pdfminer.six 20260107 | All 326 files: text identical on 321, layout on 320; the rest have the same boxes in an order pdfminer leaves to a tie-break |
 | `check_pdfplumber_output.py` | pdfplumber 0.11.11 | All 326 files the same, errors included: 1,105 pages on each check |
 | `check_unstructured_output.py` | unstructured 0.27.40 | 317 files identical, six of them link pages the check writes; 15 over 30 pages skipped |
-| `check_llamaindex_output.py` | llama-index-readers-file 0.8.0, pypdf 6.21.4 | Identical apart from 11 listed files, where pypdf 7.0.0's text differs |
+| `check_llamaindex_output.py` | llama-index-readers-file 0.8.0, pypdf 6.21.4 | Identical apart from 56 listed files, where pypdf 7.4.2's text differs from 6.21.4's |
 | `check_xray_output.py` | x-ray 0.4.0 | 210 identical, 5 with the same error; 1 file PyMuPDF crashes on is not compared |
 
 Each script lists its remaining differences with the reason; the upstream suites pin the same

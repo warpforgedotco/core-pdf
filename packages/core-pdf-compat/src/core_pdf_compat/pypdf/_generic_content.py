@@ -23,6 +23,7 @@ from core_pdf.impl.spec.s_07_content.operations import (
 )
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf_compat.pypdf._configuration import get_configuration
+from core_pdf_compat.pypdf._deprecation import deprecate_no_replacement
 from core_pdf_compat.pypdf._generic_read import read_array
 from core_pdf_compat.pypdf._image_inline import read_inline_image_data
 from core_pdf_compat.pypdf.errors import LimitReachedError, PdfReadError
@@ -181,7 +182,12 @@ def _at_inline_image(lexer: PdfLexer) -> bool:
 
 
 def _inline_image_parts(
-    lexer: PdfLexer, stream: IO[bytes], offset: int, work: _ParsingWork | None = None
+    lexer: PdfLexer,
+    stream: IO[bytes],
+    offset: int,
+    work: _ParsingWork | None = None,
+    *,
+    data_length: int,
 ) -> tuple[Any, DictionaryObject, bytes]:
     try:
         settings = parse_inline_image_dictionary(lexer)
@@ -192,19 +198,26 @@ def _inline_image_parts(
     generic = _generic_operand(settings)
     # pypdf reads ID and the byte after it.
     stream.seek(offset + lexer.pos + 1)
-    data = read_inline_image_data(stream, generic)
+    data = read_inline_image_data(stream, generic, data_length)
     lexer.pos = stream.tell() - offset
     return settings, generic, data
 
 
 def _inline_image(
-    lexer: PdfLexer, stream: IO[bytes], offset: int = 0, work: _ParsingWork | None = None
+    lexer: PdfLexer,
+    stream: IO[bytes],
+    offset: int = 0,
+    work: _ParsingWork | None = None,
+    *,
+    data_length: int,
 ) -> dict[str, Any]:
     """Read an image from just after its BI. ``stream`` holds the lexer's data from ``offset``.
 
     core-pdf reads the dictionary; the data ends where pypdf's search ends it.
+    ``data_length`` is the length of the data the content stream holds, which pypdf
+    compares an unfiltered image's samples with.
     """
-    _, settings, data = _inline_image_parts(lexer, stream, offset, work)
+    _, settings, data = _inline_image_parts(lexer, stream, offset, work, data_length=data_length)
     return {"settings": settings, "data": data}
 
 
@@ -292,10 +305,12 @@ def _scanned_operations(
             continue
         start = lexer.pos
         if _at_inline_image(lexer):
+            if operands:
+                raise PdfParseError(BI_AFTER_OPERANDS)
             lexer.advance(2)
             if work is not None:
                 work.top_level(2)
-            image = _inline_image_parts(lexer, stream, 0, work)
+            image = _inline_image_parts(lexer, stream, 0, work, data_length=len(data))
             yield "BI", (start, lexer.pos, *image)
             continue
         try:
@@ -395,6 +410,9 @@ def image_operations(content: ContentStream) -> Iterator[tuple[Any, bytes]]:
         raise PdfReadError(str(error)) from error
 
 
+BI_AFTER_OPERANDS = "Inline image operator BI must not be preceded by operands."
+
+
 class ContentStream(DecodedStreamObject):
     """Holds raw data or parsed operations, and rebuilds whichever one is asked for.
 
@@ -412,12 +430,19 @@ class ContentStream(DecodedStreamObject):
         if stream is None:
             return
         stream = stream.get_object()
-        self._data = self._joined(stream) if isinstance(stream, ArrayObject) else stream.get_data()
+        self._data = (
+            self._joined(stream)
+            if isinstance(stream, ArrayObject)
+            else stream._get_data_without_caching()
+        )
 
     def write_to_stream(self, stream: Any, encryption_key: object = None) -> None:
         # pypdf 7.0.0 dropped the parameter everywhere else; ContentStream still takes and
-        # ignores it.
-        del encryption_key
+        # ignores it, and since 7.2.0 warns that it will go.
+        if encryption_key is not None:
+            deprecate_no_replacement(
+                "The encryption_key parameter of ContentStream.write_to_stream()", "8.0.0"
+            )
         super().write_to_stream(stream)
 
     @staticmethod
@@ -432,7 +457,7 @@ class ContentStream(DecodedStreamObject):
             if isinstance(resolved, NullObject):
                 continue
             if isinstance(resolved, StreamObject):
-                data += resolved.get_data()
+                data += resolved._get_data_without_caching()
                 limit = get_configuration().array_based_stream_maximum_output_length
                 if len(data) > limit:
                     raise LimitReachedError(
@@ -456,9 +481,12 @@ class ContentStream(DecodedStreamObject):
             while True:
                 lexer.skip_ignored()
                 if _at_inline_image(lexer):
+                    if operands:
+                        raise PdfReadError(BI_AFTER_OPERANDS)
                     lexer.advance(2)
                     work.top_level(2)
-                    self._operations.append((_inline_image(lexer, stream, 0, work), INLINE_IMAGE))
+                    image = _inline_image(lexer, stream, 0, work, data_length=len(self._data))
+                    self._operations.append((image, INLINE_IMAGE))
                     continue
                 token = parse_content_token(lexer)
                 if token is None:
@@ -484,7 +512,7 @@ class ContentStream(DecodedStreamObject):
         start = stream.tell()
         lexer = PdfLexer(stream.read())
         try:
-            image = _inline_image(lexer, stream, start)
+            image = _inline_image(lexer, stream, start, data_length=len(self._data))
         finally:
             lexer.close()
         return image

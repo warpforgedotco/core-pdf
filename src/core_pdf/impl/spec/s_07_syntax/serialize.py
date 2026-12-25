@@ -229,7 +229,7 @@ def _spaced_xref_stream(
         else:
             index += [item, 1]
     rows = b"".join(
-        b"\x01" + offset.to_bytes(4, "big") + generation.to_bytes(1, "big")
+        b"\x01" + offset.to_bytes(4, "big") + generation.to_bytes(2, "big")
         for _, (offset, generation) in items
     )
     entries: dict[object, object] = {
@@ -241,7 +241,8 @@ def _spaced_xref_stream(
         "Root": entries.pop("Root"),
         "Filter": PdfName.of("FlateDecode"),
         "Index": index,
-        "W": [1, 4, 1],
+        # Two bytes of generation, as pypdf 7.4.2 writes: a generation goes up to 65,535.
+        "W": [1, 4, 2],
     }
     for key in SPACED_XREF_TRAILER_ORDER:
         if key in entries:

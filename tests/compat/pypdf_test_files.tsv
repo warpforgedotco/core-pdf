@@ -22,7 +22,6 @@
 2788_example_malformed.pdf	https://github.com/user-attachments/files/16491619/2788_example_malformed.pdf
 4bits_image.pdf	https://github.com/user-attachments/files/27491104/test_4bit.pdf
 4bits_rle.pdf	https://github.com/user-attachments/files/27605288/test_4bit_rle.pdf
-4bits_rle.png	https://github.com/user-attachments/files/27605287/4bit_rle_ref.png.txt
 7552c42e9280b4476e59e77acc0bc812.pdf	https://github.com/user-attachments/files/22596566/7552c42e9280b4476e59e77acc0bc812.pdf
 924666.pdf	https://github.com/user-attachments/files/18381699/tika-924666.pdf
 971703.pdf	https://github.com/user-attachments/files/18382039/971703.pdf
@@ -92,6 +91,7 @@ gh-issue-997.pdf	https://github.com/py-pdf/pypdf/files/8908874/Exhibit_A-2_930_E
 graph_letter.pdf	https://github.com/py-pdf/pypdf/files/10671366/graph_letter.pdf
 gray_cmyk.pdf	https://github.com/py-pdf/pypdf/files/12080338/example_121.pdf
 grimm10	https://github.com/py-pdf/pypdf/files/11336817/grimm10.pdf
+hayro-nested-object-streams.pdf	https://raw.githubusercontent.com/LaurenzV/hayro/5e3da0af829f1b508379e789e7e7e7657f47032d/tests/pdfs/load/nested_object_streams.pdf
 index2label_kids.pdf	https://github.com/py-pdf/pypdf/files/14858124/Terminologie_Epochen.Schwerpunkte.Umsetzungen.pdf
 index2label_kids_recursive.pdf	https://github.com/py-pdf/pypdf/files/14842446/tt1.pdf
 inline4.png	https://github.com/py-pdf/pypdf/assets/4083478/28e8b87c-be2c-40d9-9c86-15c7819021bf
@@ -265,8 +265,10 @@ multipledefs.pdf	https://github.com/py-pdf/pypdf/files/9176644/multipledefs.pdf
 named-reference.pdf	https://github.com/user-attachments/files/20455804/MinimalJob.pdf
 o1whh9b3.pdf	https://github.com/py-pdf/pypdf/files/11578953/USC.EMBA.-.Pre-Season.and.Theme.I.pdf
 paid.pdf	https://github.com/py-pdf/pypdf/files/12050253/tt.pdf
+pdf-bad-color-space.pdf	https://raw.githubusercontent.com/Unstructured-IO/unstructured/main/example-docs/pdf/pdf-bad-color-space.pdf
+pdf20-utf8-test.pdf	https://raw.githubusercontent.com/pdf-association/pdf20examples/c20f2c17bfcc4baab7cfe62e70fae64caf14d5fa/pdf20-utf8-test.pdf
 pdf_font_garbled.pdf	https://github.com/py-pdf/pypdf/files/11219022/pdf_font_garbled.pdf
-pdf_font_garbled_image30.png	https://github.com/user-attachments/assets/3bf25760-2113-4e25-b4c2-fc1d3a84a263
+pdf_font_garbled_image30_unpremultiplied.png	https://github.com/user-attachments/assets/4292a195-9c28-44cf-bd83-2d5522cfbde6
 pypdf-5536984.pdf	https://github.com/py-pdf/pypdf/files/5536984/test.pdf
 pypdf_with_arr_deviceRGB.pdf	https://github.com/py-pdf/pypdf/files/12177287/tt.pdf
 read_from_stream__length_2gb.pdf	https://github.com/user-attachments/files/25842437/read_from_stream__length_2gb.pdf

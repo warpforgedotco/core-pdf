@@ -1,4 +1,4 @@
-# Follows pypdf 7.0.0's form filling and appearance streams, Copyright (c) 2006-2008, Mathieu
+# Follows pypdf 7.4.2's form filling and appearance streams, Copyright (c) 2006-2008, Mathieu
 # Fenniak, under its BSD-style license.
 """The parts of PdfWriter that fill forms, with the appearance streams of text fields.
 
@@ -28,10 +28,12 @@ from .generic import (
     FloatObject,
     IndirectObject,
     NameObject,
+    NullObject,
     NumberObject,
     RectangleObject,
     StreamObject,
     TextStringObject,
+    is_null_or_none,
 )
 
 logger = logging.getLogger(__name__)
@@ -215,7 +217,9 @@ def _wrap(
                 words.append(word)
         if words or not paragraph.strip():
             lines.append(_Line(used, " ".join(words)))
-    needed = size + (len(lines) - 1) * leading * size
+    # The leading comes from the lowest and highest points of the font's bounding box, so it
+    # also covers the descenders of the last line.
+    needed = len(lines) * leading * size
     if needed > height and size - FONT_SIZE_STEP >= MINIMUM_FONT_SIZE:
         return _wrap(font, size - FONT_SIZE_STEP, leading, width, height, text)
     return lines, round(size, 1)
@@ -290,19 +294,26 @@ def _appearance_data(
         y_offset = height + margin - font.bbox[3] * size / GLYPH_UNITS
     else:
         y_offset = margin + (height - font.ascent * size / GLYPH_UNITS) / 2
-    appearance = f"{font_name} {size} Tf {font_color.as_operator()}"
-    output = bytearray(
-        f"q\n/Tx BMC \nq\n{2 * side} {margin} {round(width - 2 * side, 3)} "
-        f"{round(height - margin, 3)} re\nW\nBT\n{appearance}\n".encode()
-    )
+    # The name is escaped again, as its /Resources key is, so that one holding white space or
+    # a delimiter stays a single Tf operand.
+    escaped_name = NameObject(font_name).renumber().decode()
+    appearance = f"{escaped_name} {size} Tf {font_color.as_operator()}"
+    # Clip to the area inside the border. A path-painting operator has to end the path W
+    # makes the clipping path; n ends it without painting it.
+    clip = (
+        f"q\n/Tx BMC \nq\n{margin} {margin} {round(box_width - 2 * margin, 3)} "
+        f"{round(box_height - 2 * margin, 3)} re\nW\nn\n"
+    ).encode()
+    # Path operators are not allowed inside a text object, so the highlights of the selected
+    # options are drawn before it.
+    highlights = bytearray()
+    output = bytearray(f"BT\n{appearance}\n".encode())
     selected = "".join(selection or ())
     position: float = 0
     for number, (line_width, line) in enumerate(lines):
         if selected and line in selected:
             bottom = round(y_offset - number * size * leading - 1, 3)
-            output += (
-                f"1 {bottom} {box_width - 2} {size + 2} re\n0.5 0.5 0.5 rg s\n{appearance}\n"
-            ).encode()
+            highlights += f"1 {bottom} {box_width - 2} {size + 2} re\n".encode()
         if layout.is_comb and layout.max_length:
             cell = box_width / layout.max_length
             start = number * cell + (cell - line_width) / 2
@@ -319,7 +330,9 @@ def _appearance_data(
         output += f"{round(start - position, 3)} {round(down, 3)} Td\n".encode()
         position = start
         output += b"(" + _escape(line.encode(font.encoding, "replace")) + b") Tj\n"
-    return bytes(output + b"ET\nQ\nEMC\nQ\n")
+    if highlights:
+        highlights += b"0.5 0.5 0.5 rg\nf\n"
+    return clip + bytes(highlights) + bytes(output + b"ET\nQ\nEMC\nQ\n")
 
 
 def _find_font(
@@ -384,14 +397,18 @@ def text_appearance(
         default_appearance = TextStringObject("/Helv 0 Tf 0 g")
 
     flags = field.get_resolved(FA.Ff, 0)
+    field_type = field.get_resolved(FA.FT, "/Tx")
     selection: list[str] = []
-    if field.get_resolved(FA.FT, "/Tx") == "/Ch" and flags & FA.FfBits.Combo == 0:
+    if field_type == "/Ch" and flags & FA.FfBits.Combo == 0:
         options = annotation.get_inherited(FA.Opt, [])
         text = "\n".join(_option_text(item) for item in options)
         value = field.get_resolved("/V", [])
         selection = list(value) if isinstance(value, list) else [value]
     else:
         text = field.get_resolved("/V", "")
+    if field_type == "/Tx" and flags & FA.FfBits.Password:
+        # A password field shows one asterisk per character (ISO 32000-2 table 228).
+        text = "*" * len(str(text))
 
     # /DA holds at least "font size Tf" (ISO 32000-2 12.7.4.3), and maybe a color.
     da_font_name, font_size, font_color = _parse_default_appearance(default_appearance)
@@ -578,9 +595,10 @@ class FormWriter:
         auto_regenerate: bool | None = True,
         flatten: bool = False,
     ) -> None:
-        if "/AcroForm" not in self._root_object:
+        # pypdf 7.2.0: a null entry, or a reference to nothing, reads as a missing one.
+        form = self._root_object.get("/AcroForm", NullObject()).get_object()
+        if is_null_or_none(form):
             raise PyPdfError("No /AcroForm dictionary in PDF of PdfWriter Object")
-        form = self._root_object["/AcroForm"]
         if "/Fields" not in form:
             raise PyPdfError("No /Fields dictionary in PDF of PdfWriter Object")
         if isinstance(auto_regenerate, bool):
@@ -589,13 +607,14 @@ class FormWriter:
             page = list(self.pages)
         if isinstance(page, list):
             for item in page:
-                if "/Annots" in item:
+                if not is_null_or_none(item.get("/Annots", NullObject()).get_object()):
                     self.update_page_form_field_values(item, fields, flags, None, flatten=flatten)
             return
-        if "/Annots" not in page:
+        annotations = page.get("/Annots", NullObject()).get_object()
+        if is_null_or_none(annotations):
             logger.warning("No fields to update on this page")
             return
-        for item in page["/Annots"]:
+        for item in annotations:
             annotation = item.get_object()
             if annotation.get_resolved("/Subtype", "") != "/Widget":
                 continue
@@ -626,22 +645,37 @@ class FormWriter:
             del parent["/I"]
         if flags:
             annotation[NameObject(FA.Ff)] = NumberObject(flags)
-        if not (value is None and flatten):
+        # Flattening without a value keeps the field's value and stamps what it shows.
+        flatten_only = value is None and flatten
+        if not flatten_only:
             if isinstance(value, list):
                 parent[NameObject(FA.V)] = ArrayObject(TextStringObject(v) for v in value)
             elif isinstance(value, tuple):
-                annotation[NameObject(FA.V)] = TextStringObject(value[0])
+                parent[NameObject(FA.V)] = TextStringObject(value[0])
             else:
                 parent[NameObject(FA.V)] = TextStringObject(value)
         appearance: Any = None
         if kind == "/Btn":
-            state = NameObject(value)
-            normal = annotation["/AP"]["/N"]
-            if state not in normal:
-                state = NameObject("/Off")
-            appearance = normal.get(state)
-            annotation[NameObject("/AS")] = state
-            annotation[NameObject(FA.V)] = state
+            current = annotation.get("/AS", parent.get(FA.V, "/Off")) if flatten_only else value
+            state = NameObject(current)
+            if "/AP" in annotation:
+                normal = annotation["/AP"]["/N"]
+                if state not in normal:
+                    state = NameObject("/Off")
+                appearance = normal.get(state)
+                if not flatten_only:
+                    annotation[NameObject("/AS")] = state
+                    annotation[NameObject(FA.V)] = state
+            else:
+                # Nothing to choose an appearance from: only the value is set, and a
+                # viewer draws it, as with /NeedAppearances.
+                logger.warning(
+                    "No /AP dictionary in annotation; the appearance will not be updated"
+                )
+                if not flatten_only:
+                    annotation[NameObject(FA.V)] = state
+                    # A stale /AS selects nothing without /AP.
+                    annotation.pop(NameObject("/AS"), None)
         elif kind in {"/Tx", "/Ch"}:
             extra = (value[1], value[2]) if isinstance(value, tuple) else ()
             appearance = text_appearance(self, page, flatten, form, parent, annotation, *extra)
@@ -669,16 +703,19 @@ class FormWriter:
         if page is None:
             return [field for item in self.pages for field in self.reattach_fields(item)]
         catalog = self._root_object
-        if "/AcroForm" not in catalog:
-            catalog[NameObject("/AcroForm")] = DictionaryObject()
-        form = catalog["/AcroForm"]
-        if "/Fields" not in form:
-            form[NameObject("/Fields")] = ArrayObject()
-        fields = form["/Fields"]
+        # Missing, null, or a reference to an object that does not exist.
+        form = catalog.get("/AcroForm", NullObject()).get_object()
+        if is_null_or_none(form):
+            form = DictionaryObject()
+            catalog[NameObject("/AcroForm")] = form
+        fields = form.get("/Fields", NullObject()).get_object()
+        if is_null_or_none(fields):
+            fields = ArrayObject()
+            form[NameObject("/Fields")] = fields
         output: list[DictionaryObject] = []
-        if "/Annots" not in page:
+        annotations = page.get("/Annots", NullObject()).get_object()
+        if is_null_or_none(annotations):
             return output
-        annotations = page["/Annots"]
         for index, item in enumerate(list(annotations)):
             annotation = item.get_object()
             if annotation.get_resolved("/Subtype", "") != "/Widget" or "/FT" not in annotation:

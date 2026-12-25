@@ -48,20 +48,20 @@ class EncryptAlgorithm(tuple, Enum):
 class AlgV5:
     @staticmethod
     def generate_values(
-        R: int,  # noqa: N803
+        revision: int,
         user_password: bytes,
         owner_password: bytes,
         key: bytes,
-        p: int,
-        metadata_encrypted: bool,
+        permissions: int,
+        encrypt_metadata: bool,
     ) -> dict[str, bytes]:
         return modern_values(
-            R,
+            revision,
             user_password[:127],
             owner_password[:127],
             key,
-            p & 0xFFFFFFFF,
-            encrypt_metadata=metadata_encrypted,
+            permissions & 0xFFFFFFFF,
+            encrypt_metadata=encrypt_metadata,
         )
 
 
@@ -115,7 +115,7 @@ class Encryption:
         return encryption_dictionary(self.handler.config)
 
 
-# Ported from pypdf 7.0.0's Encryption.read and its helpers, under pypdf's BSD-style
+# Ported from pypdf 7.4.2's Encryption.read and its helpers, under pypdf's BSD-style
 # license. core-pdf decrypts; these are the checks pypdf makes of the /Encrypt dictionary
 # when a reader opens, with its errors and warnings.
 def _get_entry(

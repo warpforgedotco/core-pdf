@@ -1,4 +1,4 @@
-# Ported from pypdf 7.0.0, Copyright (c) 2006, Mathieu Fenniak, under its BSD-style license.
+# Ported from pypdf 7.4.2, Copyright (c) 2006, Mathieu Fenniak, under its BSD-style license.
 """pypdf's object reading: one object at a time from a stream, with pypdf's strictness.
 
 A file goes through core-pdf's parser instead. These back the public read_from_stream
@@ -246,7 +246,13 @@ def read_array(
                 continue
             stream.seek(-len(rest), 1)
         stream.seek(-1, 1)
-        array.append(read_object(stream, pdf, forced_encoding, parsing_budget=parsing_budget))
+        try:
+            item = read_object(stream, pdf, forced_encoding, parsing_budget=parsing_budget)
+        except LimitReachedError:
+            raise
+        except (MemoryError, RecursionError) as error:
+            raise PdfReadError("Error reading PDF file.") from error
+        array.append(item)
 
 
 def _is_strict(pdf: Any) -> bool:

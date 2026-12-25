@@ -1,4 +1,4 @@
-# Follows pypdf 7.0.0's XMP handling, Copyright (c) 2006-2008, Mathieu Fenniak,
+# Follows pypdf 7.4.2's XMP handling, Copyright (c) 2006-2008, Mathieu Fenniak,
 # under its BSD-style license.
 """pypdf's XMP metadata: an XML packet read and edited as a DOM."""
 
@@ -41,7 +41,7 @@ _NAMESPACE_PREFIX_MAP = {
 }
 
 iso8601 = re.compile(
-    """
+    r"""
         (?P<year>[0-9]{4})
         (-
             (?P<month>[0-9]{2})
@@ -50,8 +50,8 @@ iso8601 = re.compile(
                 (T
                     (?P<hour>[0-9]{2}):
                     (?P<minute>[0-9]{2})
-                    (:(?P<second>[0-9]{2}(.[0-9]+)?))?
-                    (?P<tzd>Z|[-+][0-9]{2}:[0-9]{2})
+                    (:(?P<second>[0-9]{2}(\.[0-9]+)?))?
+                    (?P<tzd>Z|[-+][0-9]{2}:[0-9]{2})?
                 )?
             )?
         )?
@@ -80,7 +80,7 @@ def _identity(value: Any) -> Any:
 
 
 def _converter_date(value: str) -> datetime.datetime:
-    matches = iso8601.match(value)
+    matches = iso8601.fullmatch(value.strip())
     if matches is None:
         raise ValueError(f"Invalid date format: {value}")
     second = decimal.Decimal(matches.group("second") or "0")
@@ -125,16 +125,24 @@ class _XmpBuilder(ExpatBuilderNS):
     def __init__(self, options: Any = None) -> None:
         super().__init__(options=options)
         self._element_count = 0
+        self._depth = 0
         self._configuration = get_configuration()
 
     def _deny_entity(self, entity_name: str, *_: object) -> None:
         raise ExpatError(f"Forbidden entities: {entity_name!r}")
 
     def start_element_handler(self, name: str, attributes: list[str]) -> None:
+        self._depth += 1
+        if self._depth > (depth := self._configuration.xmp_maximum_nesting_depth):
+            raise LimitReachedError(f"XMP metadata exceeds nesting depth limit of {depth}.")
         self._element_count += 1
         if self._element_count > (limit := self._configuration.xmp_maximum_element_count):
             raise LimitReachedError(f"XMP metadata exceeds limit of {limit} elements.")
         super().start_element_handler(name=name, attributes=attributes)
+
+    def end_element_handler(self, name: str) -> None:
+        super().end_element_handler(name=name)
+        self._depth -= 1
 
     def install(self, parser: Any) -> None:
         super().install(parser)
@@ -167,14 +175,16 @@ class XmpInformation(PdfObject):
     def __init__(self, stream: ContentStream) -> None:
         self.stream = stream
         try:
-            data = self.stream.get_data()
+            data = self.stream._get_data_without_caching()
             limit = get_configuration().xmp_maximum_input_length
             if (length := len(data)) > limit:
                 raise LimitReachedError(f"XMP stream size {length} exceeds limit of {limit}.")
             document: Document = _XmpBuilder().parseString(data)
-        except (AttributeError, ExpatError) as error:
+            roots = document.getElementsByTagNameNS(RDF_NAMESPACE, "RDF")
+        except LimitReachedError:
+            raise
+        except (AttributeError, ExpatError, RecursionError) as error:
             raise PdfReadError(f"XML in XmpInformation was invalid: {error}") from error
-        roots = document.getElementsByTagNameNS(RDF_NAMESPACE, "RDF")
         if not roots:
             raise PdfReadError("XML in XmpInformation was invalid: Missing rdf:RDF root element")
         self.rdf_root: XmlElement = roots[0]
@@ -223,12 +233,11 @@ class XmpInformation(PdfObject):
         return node.nodeValue if node.nodeType == node.ATTRIBUTE_NODE else self._get_text(node)
 
     def _cached(self, namespace: str, name: str, compute: Callable[[], Any]) -> Any:
-        cached = self.cache.get(namespace, {}).get(name)
-        if cached:
-            return cached
-        value = compute()
-        self.cache.setdefault(namespace, {})[name] = value
-        return value
+        # pypdf 7.2.0: a value is cached by its key, so None and an empty list are too.
+        names = self.cache.setdefault(namespace, {})
+        if name not in names:
+            names[name] = compute()
+        return names[name]
 
     def _get_single_value(
         self, namespace: str, name: str, converter: Callable[[str], Any] = _identity

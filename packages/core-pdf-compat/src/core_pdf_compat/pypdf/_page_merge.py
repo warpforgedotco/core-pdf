@@ -4,12 +4,16 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable, Iterable
+from io import BytesIO
 from typing import Any
 
 from core_pdf.impl.spec.s_08_graphics.matrix import multiply_affine
 
+from ._configuration import get_configuration
+from .errors import LimitReachedError
 from .generic import (
     ArrayObject,
     ContentStream,
@@ -22,7 +26,11 @@ from .generic import (
     is_null_or_none,
 )
 
+logger = logging.getLogger(__name__)
+
 Matrix = tuple[float, float, float, float, float, float]
+
+BOX_VALUES = 4
 
 RESOURCE_KINDS = (
     "/ExtGState",
@@ -103,6 +111,18 @@ def _box(page: DictionaryObject, *keys: str) -> RectangleObject:
     raise ValueError("The page has no /MediaBox")
 
 
+def _own_resources(page: Any) -> DictionaryObject | None:
+    """The /Resources a page holds itself, not those it inherits: None without any, and
+    for a value that is no dictionary, which is reported."""
+    resources = page.get_resolved("/Resources")
+    if is_null_or_none(resources):
+        return None
+    if not isinstance(resources, DictionaryObject):
+        logger.warning("Page resources are not a dictionary: %s", resources)
+        return None
+    return resources
+
+
 def _corners(box: RectangleObject) -> list[tuple[float, float]]:
     left, bottom, right, top = map(float, box)
     return [(left, bottom), (left, top), (right, top), (right, bottom)]
@@ -123,7 +143,18 @@ def _transformed(box: RectangleObject, ctm: Matrix | None) -> list[tuple[float, 
 
 
 def add_cm(content: ContentStream, ctm: Matrix) -> ContentStream:
-    content.operations.insert(0, ([FloatObject(value) for value in ctm], b"cm"))
+    """Put the matrix in front of the content. Content not parsed yet is not parsed for
+    it: the operator is written in front of its data (pypdf 7.3.0)."""
+    operands = [FloatObject(value) for value in ctm]
+    if content._operations or not content._data:
+        content._operations.insert(0, (operands, b"cm"))
+        content._data = b""
+    else:
+        written = BytesIO()
+        for operand in operands:
+            operand.write_to_stream(written)
+            written.write(b" ")
+        content._data = written.getvalue() + b"cm\n" + content._data
     return content
 
 
@@ -179,13 +210,17 @@ def scale_page(page: Any, sx: float, sy: float) -> None:
                     FloatObject(float(rect[index]) * (sx if index % 2 == 0 else sy))
                     for index in range(4)
                 ]
+    if "/VP" not in page:
+        return
     viewports = page.get_resolved("/VP")
-    # pypdf scales the first of several viewports. Each one covers its own part of the page.
-    for viewport in viewports if isinstance(viewports, ArrayObject) else [viewports]:
-        if isinstance(viewport, DictionaryObject) and "/BBox" in viewport:
-            viewport[NameObject("/BBox")] = RectangleObject(viewport.get_resolved("/BBox")).scale(
-                sx, sy
-            )
+    # /VP is an array, but a single dictionary is scaled as well.
+    for item in viewports if isinstance(viewports, ArrayObject) else [viewports]:
+        viewport = item.get_object()
+        bbox = viewport.get_resolved("/BBox") if isinstance(viewport, DictionaryObject) else None
+        if not isinstance(bbox, ArrayObject) or len(bbox) != BOX_VALUES:
+            logger.warning("Not scaling the viewport without a valid /BBox: %s", viewport)
+            continue
+        viewport[NameObject("/BBox")] = RectangleObject(bbox).scale(sx, sy)
 
 
 class _Merge:
@@ -217,8 +252,11 @@ class _Merge:
 
     def resources(self) -> dict[str, NameObject]:
         """Copy the source's resources in, and return the names that had to change."""
-        theirs = self.source.get_resolved("/Resources")
-        if not isinstance(theirs, DictionaryObject):
+        # Malformed resources read as none, and are reported: the page's, then the source's.
+        if not isinstance(_own_resources(self.page), DictionaryObject):
+            self.page[NameObject("/Resources")] = DictionaryObject()
+        theirs = _own_resources(self.source)
+        if theirs is None:
             return {}
         ours = self.own(self.page, "/Resources", DictionaryObject())
         rename: dict[str, NameObject] = {}
@@ -269,34 +307,55 @@ class _Merge:
             annots = self.page[NameObject("/Annots")] = ArrayObject(annots)
             annots.extend(incoming)
             return
-        if "/Annots" not in self.page:
-            self.page[NameObject("/Annots")] = ArrayObject()
         annots = self.page.get_resolved("/Annots")
+        if not isinstance(annots, ArrayObject):
+            # pypdf 7.3.0: a null /Annots is a missing one; any other value is replaced.
+            if not is_null_or_none(annots):
+                logger.warning("Annotations are not an array: %s", annots)
+            annots = self.page[NameObject("/Annots")] = ArrayObject()
+        if len(incoming) > (most := get_configuration().annotations_maximum_per_page):
+            raise LimitReachedError(
+                f"Maximum annotations per page exceeded: {len(incoming)} > {most}."
+            )
         transformation = Transformation() if ctm is None else Transformation(ctm)
         # A copy, as merging a page into itself would otherwise never finish.
         for item in list(incoming):
             annotation = item.get_object()
             if isinstance(annotation, DictionaryObject):
-                reference = self._annotation(annotation, transformation)
-                # pypdf (#4335) copies each annotation but adds it only to an array: with a
-                # null or other /Annots, the copies are left unreached.
-                if isinstance(annots, list):
-                    annots.append(reference)
+                annots.append(self._annotation(annotation, transformation))
 
-    def _detached(self, value: DictionaryObject, *dropped: str) -> DictionaryObject:
-        """A new copy that leaves out the entries tying the object to its old page."""
+    def _detached(
+        self, value: DictionaryObject, *dropped: str
+    ) -> tuple[DictionaryObject, IndirectObject]:
+        """A new copy that leaves out the entries tying the object to its old page, and its
+        reference.
+
+        As pypdf's clone does, the copy is numbered and recorded as the copy of its source
+        before anything it refers to is brought over. A reference back to the source, from
+        its own appearance, its popup or a later annotation, then leads to this copy, not
+        to another one.
+        """
+        copy = DictionaryObject()
+        reference = self.writer._add_object(copy)
+        source = getattr(value, "indirect_reference", None)
+        if source is not None and source.pdf is not self.writer:
+            translated = self.writer._translation(source.pdf)
+            translated[(source.idnum, source.generation)] = reference.idnum
         kept = DictionaryObject()
         for key, item in dict.items(value):
             if key not in dropped:
                 dict.__setitem__(kept, key, item)
-        return self.bring(kept)
+        for key, item in dict.items(self.bring(kept)):
+            dict.__setitem__(copy, key, item)
+        return copy, reference
 
     def _annotation(self, annotation: DictionaryObject, transformation: Transformation) -> Any:
-        copy = self._detached(annotation, "/P", "/StructParent", "/Parent", "/Popup")
-        reference = self.writer._add_object(copy)
+        copy, reference = self._detached(annotation, "/P", "/StructParent", "/Parent", "/Popup")
         rect = annotation.get_resolved("/Rect")
         if isinstance(rect, ArrayObject) and len(rect) >= 4:
-            points = [transformation.apply_on((rect[i], rect[i + 1])) for i in (0, 2)]
+            # All four corners: a rotation or a shear moves the other two outside the box
+            # of the first two (pypdf 7.2.0).
+            points = [transformation.apply_on((rect[x], rect[y])) for x in (0, 2) for y in (1, 3)]
             copy[NameObject("/Rect")] = ArrayObject(_bounds(points))
         quads = annotation.get_resolved("/QuadPoints")
         if isinstance(quads, ArrayObject):
@@ -307,10 +366,10 @@ class _Merge:
         self._transform_appearance(copy, transformation)
         popup = annotation.get_resolved("/Popup")
         if isinstance(popup, DictionaryObject):
-            popup_copy = self._detached(popup, "/P", "/Parent")
+            popup_copy, popup_reference = self._detached(popup, "/P", "/Parent")
             popup_copy[NameObject("/Parent")] = reference
             popup_copy[NameObject("/P")] = self.page.indirect_reference
-            copy[NameObject("/Popup")] = self.writer._add_object(popup_copy)
+            copy[NameObject("/Popup")] = popup_reference
         copy[NameObject("/P")] = self.page.indirect_reference
         return reference
 
@@ -330,6 +389,11 @@ class _Merge:
         if isinstance(normal, StreamObject):
             moved: Any = self._moved_appearance(raw_normal, transformation)
         elif isinstance(normal, DictionaryObject):
+            states = [value.get_object() for value in dict.values(normal)]
+            if not any(isinstance(state, StreamObject) for state in states):
+                # Only a stream has a /Matrix. Nothing to move, so /N stays what it is, also
+                # when it leads back to the annotation itself.
+                return
             moved = DictionaryObject(
                 {
                     key: self._moved_appearance(value, transformation)

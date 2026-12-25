@@ -107,8 +107,18 @@ class CryptAES(CryptBase):
             return padded[: -padded[-1]]
         if strict:
             raise PdfStreamError(PADDING_ERROR)
-        logger.warning("Ignoring padding error: %s", PADDING_ERROR)
-        return padded[: -padded[-1]]
+        count = padded[-1]
+        if 0 < count <= BLOCK_BYTES:
+            logger.warning("Ignoring padding error: %s", PADDING_ERROR)
+            return padded[:-count]
+        # Not a padding length at all, as with zero padding: nothing is cut off.
+        logger.warning(
+            "Ignoring padding error and keeping the data unchanged, "
+            "as %d is not a valid padding length: %s",
+            count,
+            PADDING_ERROR,
+        )
+        return padded
 
 
 # The provider's module-level helpers, without padding, as pypdf's are.

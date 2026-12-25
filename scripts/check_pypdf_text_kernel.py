@@ -45,7 +45,7 @@ ORIENTATIONS = ((0, 90, 180, 270), (0,), (90, 270), (180,))
 type Rewrite = Callable[[bytes], bytes]
 
 TOKENS = (
-    b"BT ET q Q cm TL Tf Td TD Tm T* Tj TJ ' \" Do BDC EMC re W n f gs Tc Tw g rg BI ID EI "
+    b"BT ET q Q cm TL Tf Td TD Tm T* Tj TJ ' \" Do BDC EMC re W n f gs Tc Tw Tz g rg BI ID EI "
     b"true false null R obj xyz T Tjx ) ] > } { >> % %c\n ( < << [ / + - . 5Tm 1.2.3 7-5 --3"
 ).split(b" ")
 BYTES = b"()<>[]/%\\ \n\r\x00.-+0123456789TjJmdfqQBEc*'\"\xe9"

@@ -65,7 +65,7 @@ from core_pdf_compat.pypdf.generic import (
 )
 lazy from core_pdf_compat.pypdf.errors import DeprecationError, LimitReachedError, PdfReadError
 
-from ._generic_trees import _parse_pdf_date
+from ._generic_trees import _parse_pdf_date, flatten_name_tree, iter_name_tree
 
 logger = logging.getLogger(__name__)
 
@@ -80,18 +80,28 @@ class TraversalState:
     has_logged: bool = False
 
 
+class _DottedNameNode:
+    """Counts the field names which continue with "." after one part of a dotted name."""
+
+    __slots__ = ("children", "count")
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.children: dict[str, _DottedNameNode] = {}
+
+
 FIELD_TYPE_NAMES = {"/Btn": "Button", "/Tx": "Text", "/Ch": "Choice", "/Sig": "Signature"}
 
 
 class LazyDict(Mapping[Any, Any]):
-    """A mapping from each key to a ``(function, argument)`` pair, called on lookup."""
+    """A mapping from each key to a function and its arguments, called on lookup."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._raw_dict = dict(*args, **kwargs)
 
     def __getitem__(self, key: str) -> Any:
-        function, argument = self._raw_dict[key]
-        return function(argument)
+        function, *arguments = self._raw_dict[key]
+        return function(*arguments)
 
     def __iter__(self) -> Iterator[Any]:
         return iter(self._raw_dict)
@@ -195,15 +205,22 @@ class _VirtualList(Sequence[Any]):
         node: Any = child.get_object().get("/Parent")
         remove = True
         first = True
+        visited: set[int] = set()
         while node is not None:
             node = node.get_object()
-            kids = node["/Kids"]
+            # A node above with no /Kids, or one met before, ends the walk: the page is
+            # gone from its own node by then.
+            kids: Any = node.get_resolved("/Kids") if isinstance(node, DictionaryObject) else None
+            if not first and (not isinstance(kids, ArrayObject) or id(node) in visited):
+                return
+            visited.add(id(node))
             if remove and child not in kids:
                 if first:
                     raise PdfReadError(f"Page not found in page tree: {child}")
                 return
             if remove:
-                del kids[kids.index(child)]
+                # A page can be listed more than once, so the first match may be another.
+                del kids[_kid_position(kids, child, position, self) if first else kids.index(child)]
             if first and isinstance(getattr(document, "flattened_pages", None), list):
                 del document.flattened_pages[position]
             first = False
@@ -220,6 +237,19 @@ class _VirtualList(Sequence[Any]):
 
     def __str__(self) -> str:
         return f"[{', '.join(f'PageObject({i})' for i in range(self.length_function()))}]"
+
+
+def _kid_position(kids: ArrayObject, page: Any, index: int, pages: Any) -> int:
+    """Where `kids` holds the reference to the page at `index` of the document."""
+    if len(kids) == len(pages) and kids[index] == page:
+        return index
+    occurrences = kids.count(page)
+    if occurrences > 1:
+        references = [item.indirect_reference for item in pages]
+        if references.count(page) == occurrences:
+            earlier = references[:index].count(page)
+            return [i for i, kid in enumerate(kids) if kid == page][earlier]
+    return kids.index(page)
 
 
 class PdfDocCommon:
@@ -243,8 +273,9 @@ class PdfDocCommon:
             if isinstance(dests, DictionaryObject):
                 if "/Names" in dests:
                     return dests["/Names"]
-                dests[NameObject("/Names")] = output
-            elif add_object is not None:
+                # A node holds either /Kids or /Names (ISO 32000-2, 7.9.6).
+                return flatten_name_tree(dests)
+            if add_object is not None:
                 dests = DictionaryObject()
                 names[NameObject("/Dests")] = add_object(dests)
                 dests[NameObject("/Names")] = output
@@ -311,81 +342,78 @@ class PdfDocCommon:
     def named_destinations(self) -> dict[str, Destination]:
         return self._get_named_destinations()
 
-    def _get_named_destinations(
-        self,
-        *,
-        tree: Any = None,
-        retval: dict[str, Destination] | None = None,
-        visited: set[int] | None = None,
-        depth: int = 0,
-        traversal_state: TraversalState | None = None,
-    ) -> dict[str, Destination]:
-        if traversal_state is None:
-            traversal_state = TraversalState()
-        if retval is None:
-            retval = {}
-            tree = self._destination_tree()
-            if tree is not None and not isinstance(tree, DictionaryObject):
-                logger.warning("Destination tree is not a dictionary: %s", tree)
-                return retval
-        if is_null_or_none(tree):
-            return retval
-        # pypdf 7.0.0 limits the depth and the node count of the destination name tree.
+    def _get_named_destinations(self) -> dict[str, Destination]:
+        named_destinations: dict[str, Destination] = {}
+        tree = self._get_named_destinations_tree()
+        if tree is None:
+            return named_destinations
         configuration = get_configuration()
-        if depth > configuration.named_destinations_maximum_depth:
-            raise LimitReachedError(
-                f"Maximum named destination depth exceeded: "
-                f"{depth} > {configuration.named_destinations_maximum_depth}."
-            )
-        visited = set() if visited is None else visited
-        if id(tree) in visited:
-            logger.warning("Detected cycle in destination tree.")
-            return retval
-        visited.add(id(tree))
-        traversal_state.entry_count += 1
-        if traversal_state.entry_count > configuration.named_destinations_maximum_entries:
-            raise LimitReachedError(
-                f"Maximum named destination entry limit exceeded: "
-                f"{traversal_state.entry_count} > "
-                f"{configuration.named_destinations_maximum_entries}."
-            )
+        maximum_entries = configuration.named_destinations_maximum_entries
+        entry_count = 0
 
-        if "/Kids" in tree:
-            kids = tree["/Kids"].get_object()
-            if not isinstance(kids, ArrayObject):
-                logger.warning("Destination tree kids are not an array: %s", kids)
-                return retval
-            for kid in kids:
-                self._get_named_destinations(
-                    tree=kid.get_object(),
-                    retval=retval,
-                    visited=visited,
-                    depth=depth + 1,
-                    traversal_state=traversal_state,
+        def check_entry_count() -> None:
+            if entry_count > maximum_entries:
+                raise LimitReachedError(
+                    f"Maximum named destination entry limit exceeded: "
+                    f"{entry_count} > {maximum_entries}."
                 )
-        elif "/Names" in tree:
-            names = tree["/Names"].get_object()
-            if not isinstance(names, ArrayObject):
-                logger.warning("Destination tree names are not an array: %s", names)
-                return retval
-            self._read_name_tree_leaf(names, retval)
-        else:
-            # PDF 1.1: /Dests in the catalog is a plain dictionary.
-            for key, value in tree.items():
-                target = self._destination_array(value.get_object())
-                if target is not None:
-                    retval[key] = self._build_destination(key, target)
-        return retval
 
-    def _destination_tree(self) -> Any:
+        def revisited() -> None:
+            logger.warning("Detected cycle in destination tree.")
+
+        for node, depth in iter_name_tree(tree, on_revisit=revisited):
+            if is_null_or_none(node):
+                continue
+            if depth > configuration.named_destinations_maximum_depth:
+                raise LimitReachedError(
+                    f"Maximum named destination depth exceeded: "
+                    f"{depth} > {configuration.named_destinations_maximum_depth}."
+                )
+            entry_count += 1
+            check_entry_count()
+            if not isinstance(node, DictionaryObject):
+                logger.warning("Destination tree kid is not a dictionary: %s", node)
+                continue
+            if "/Kids" in node:
+                # iter_name_tree walks the kids. /Kids and /Names are exclusive
+                # (ISO 32000-2:2020, 7.9.6).
+                kids = node["/Kids"].get_object()
+                if not isinstance(kids, ArrayObject):
+                    logger.warning("Destination tree kids are not an array: %s", kids)
+            elif "/Names" in node:
+                names = node["/Names"].get_object()
+                if not isinstance(names, ArrayObject):
+                    logger.warning("Destination tree names are not an array: %s", names)
+                else:
+                    entry_count += len(names) // 2
+                    check_entry_count()
+                    self._read_name_tree_leaf(names, named_destinations)
+            else:
+                # PDF 1.1: /Dests in the catalog maps names to destinations directly.
+                entry_count += len(node)
+                check_entry_count()
+                for key, value in node.items():
+                    target = self._destination_array(value.get_object())
+                    if target is not None:
+                        named_destinations[key] = self._build_destination(key, target)
+        return named_destinations
+
+    def _get_named_destinations_tree(self) -> DictionaryObject | None:
+        """The /Dests dictionary of the catalog, or else its name tree in /Names, if any."""
         catalog = self.root_object
+        candidate: Any = None
         if "/Dests" in catalog:
-            return catalog["/Dests"].get_object()
-        if "/Names" in catalog:
+            candidate = catalog["/Dests"].get_object()
+        elif "/Names" in catalog:
             names = catalog["/Names"].get_object()
             if isinstance(names, DictionaryObject) and "/Dests" in names:
-                return names["/Dests"].get_object()
-        return None
+                candidate = names["/Dests"].get_object()
+        if candidate is None:
+            return None
+        if not isinstance(candidate, DictionaryObject):
+            logger.warning("Destination tree is not a dictionary: %s", candidate)
+            return None
+        return candidate
 
     @staticmethod
     def _destination_array(value: Any) -> Any:
@@ -422,7 +450,8 @@ class PdfDocCommon:
             logger.warning("Unknown destination: %r %s", title, arguments)
             if self.strict:
                 raise
-            first = self.pages[0].indirect_reference
+            # The first page, if the document has one.
+            first = self.pages[0].indirect_reference if self.pages else None
             return Destination(title, NullObject() if first is None else first, Fit.fit())
 
     # Outlines.
@@ -469,11 +498,13 @@ class PdfDocCommon:
                 f"Maximum outline depth reached: {depth} > {configuration.outline_maximum_depth}."
             )
         visited = set() if visited is None else visited
+        added: set[int] = set()
         while True:
             if id(node) in visited:
                 logger.warning("Detected cycle in outline structure for %s", node)
                 break
             visited.add(id(node))
+            added.add(id(node))
             traversal_state.entry_count += 1
             if traversal_state.entry_count > configuration.outline_maximum_entries:
                 raise LimitReachedError(
@@ -488,11 +519,12 @@ class PdfDocCommon:
                 outline.append(item)
             if "/First" in node:
                 children: list[Any] = []
-                # A copy, so several entries may share the same children.
+                # The inner call forgets its entries on return, so several entries may
+                # share the same children.
                 self._get_outline(
                     node=node["/First"],
                     outline=children,
-                    visited=visited.copy(),
+                    visited=visited,
                     depth=depth + 1,
                     traversal_state=traversal_state,
                 )
@@ -501,6 +533,7 @@ class PdfDocCommon:
             if "/Next" not in node:
                 break
             node = node["/Next"]
+        visited.difference_update(added)
         return outline
 
     def _outline_target(self, node: Any) -> Any:
@@ -763,14 +796,38 @@ class PdfDocCommon:
                 fileobj.write(f"{label}: {value}\n")
 
     def get_form_text_fields(self, full_qualified_name: bool = False) -> dict[str, Any]:
+        # The keys as a tree of their dot-separated parts, so that numbering a duplicate
+        # name does not scan all keys collected so far.
+        dotted_names = _DottedNameNode()
+
+        def prefix_count(key: str) -> int:
+            node = dotted_names
+            for part in key.split("."):
+                if part not in node.children:
+                    return 0
+                node = node.children[part]
+            return node.count
+
+        def count_prefixes(key: Any) -> None:
+            if not isinstance(key, str):
+                return
+            node = dotted_names
+            for part in key.split(".")[:-1]:
+                node = node.children.setdefault(part, _DottedNameNode())
+                node.count += 1
+
         output: dict[str, Any] = {}
         for name, field in (self.get_fields() or {}).items():
             if field.get_resolved("/FT") != "/Tx":
                 continue
-            key = name if full_qualified_name else field.get_resolved("/T", name)
-            if key in output and not full_qualified_name:
-                repeats = sum(1 for other in output if other.startswith(f"{key}."))
-                key = f"{key}.{repeats + 2}"
+            if full_qualified_name:
+                output[name] = field.get_resolved("/V")
+                continue
+            key = field.get_resolved("/T", name)
+            if key in output:
+                key = f"{key}.{prefix_count(key) + 2}"
+            if key not in output:
+                count_prefixes(key)
             output[key] = field.get_resolved("/V")
         return output
 
@@ -806,7 +863,7 @@ class PdfDocCommon:
     @property
     def xfa(self) -> dict[str, bytes] | None:
         form = self.root_object.get_resolved("/AcroForm")
-        if not form:
+        if is_null_or_none(form) or not form:
             return None
         output: dict[str, bytes] = {}
         if "/XFA" not in form:
@@ -845,42 +902,26 @@ class PdfDocCommon:
 
     @property
     def attachments(self) -> Mapping[str, list[bytes]]:
+        entries: dict[str, list[EmbeddedFile]] = {}
+        for entry in self.attachment_list:
+            for name in entry._names:
+                entries.setdefault(name, []).append(entry)
+        # The contents read through one mapping share a budget.
+        budget = TraversalState(
+            entry_count=get_configuration().embedded_files_maximum_output_length
+        )
         return LazyDict(
-            {name: (self._get_attachment_list, name) for name in self._list_attachments()}
+            {
+                name: (self._get_attachment_contents, attachment_entries, budget)
+                for name, attachment_entries in entries.items()
+            }
         )
 
-    def _list_attachments(self) -> list[str]:
-        names: list[str] = []
-        for entry in self.attachment_list:
-            names.append(entry.name)
-            alternative = entry.alternative_name
-            if alternative and alternative != entry.name:
-                names.append(alternative)
-        return names
-
-    def _get_attachment_list(self, name: str) -> list[bytes]:
-        content = self._get_attachments(name)[name]
-        return content if isinstance(content, list) else [content]
-
-    def _get_attachments(self, filename: str | None = None) -> dict[str, bytes | list[bytes]]:
-        attachments: dict[str, bytes | list[bytes]] = {}
-        for entry in self.attachment_list:
-            alternative = entry.alternative_name
-            if filename is None:
-                names = {entry.name, alternative}
-            elif filename in {entry.name, alternative}:
-                names = {filename}
-            else:
-                continue
-            for name in names - {None}:
-                known = attachments.get(cast(str, name))
-                if known is None:
-                    attachments[cast(str, name)] = entry.content
-                elif isinstance(known, list):
-                    known.append(entry.content)
-                else:
-                    attachments[cast(str, name)] = [known, entry.content]
-        return attachments
+    @classmethod
+    def _get_attachment_contents(
+        cls, entries: list[EmbeddedFile], traversal_state: TraversalState
+    ) -> list[bytes]:
+        return [entry._get_content(traversal_state=traversal_state) for entry in entries]
 
 
 def _field_labels() -> dict[str, str]:

@@ -1,6 +1,6 @@
 """Check that the pypdf facade extracts the same text as pypdf, page by page, on the upstream PDFs.
 
-uv run --all-packages --with "pypdf[full]==7.0.0" python scripts/check_pypdf_text.py
+uv run --all-packages --with "pypdf[full]==7.4.2" python scripts/check_pypdf_text.py
 
 Each file that real pypdf opens (an encrypted one is opened with the empty password) is read
 through both libraries, and the first MAX_PAGES pages of it are compared in both of pypdf's
@@ -17,7 +17,7 @@ listed downloads not found is printed, so a run that compares fewer pages than i
 says so.
 
 Every difference fails the check unless DEPARTURES lists its (mode, file name) pair, with the
-reason the facade does not follow pypdf 6.21.4 there. A listed file that matches fails the check
+reason the facade does not follow pypdf there. A listed file that matches fails the check
 too, so the list stays true.
 
 Pass file paths to check only those files and print every differing page. Files are compared

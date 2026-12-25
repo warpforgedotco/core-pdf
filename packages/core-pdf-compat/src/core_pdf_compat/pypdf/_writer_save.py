@@ -47,7 +47,7 @@ class SaveWriter:
     _objects: list[Any]
     _root_object: DictionaryObject
     _info_obj: Any
-    _ID: Any
+    _file_identifiers: Any
     _reader: Any
     _header: bytes
     _encryption: Encryption | None
@@ -59,7 +59,7 @@ class SaveWriter:
     _unresolved_links: list[tuple[ReferenceLink, ReferenceLink]]
     _merged_in_pages: dict[Any, Any]
     _write_cores: dict[int, Any] | None
-    _write_increment: list[IndirectObject] | None
+    _increment_cache: list[IndirectObject] | None
     _objects_written: int
 
     # Provided by the classes PdfWriter is built from.
@@ -87,7 +87,7 @@ class SaveWriter:
             data = self.write_bytes()
         finally:
             self._write_cores = None
-            self._write_increment = None
+            self._increment_cache = None
         stream.write(data)
 
     def _resolve_links(self) -> None:
@@ -111,13 +111,13 @@ class SaveWriter:
         """Random file identifiers, as pypdf 7.0.0 makes them (#4366): the first is kept once
         set, the second changes each time.
         """
-        if self._ID:
-            first = self._ID[0]
+        if self._file_identifiers:
+            first = self._file_identifiers[0]
             second = ByteStringObject(secrets.token_bytes(16))
         else:
             first = ByteStringObject(secrets.token_bytes(16))
             second = first
-        self._ID = ArrayObject((first, second))
+        self._file_identifiers = ArrayObject((first, second))
 
     def encrypt(
         self,
@@ -141,7 +141,7 @@ class SaveWriter:
             except KeyError:
                 raise ValueError(f"Algorithm '{algorithm}' NOT supported") from None
         self.generate_file_identifiers()
-        self._file_id = bytes(self._ID[0])
+        self._file_id = bytes(self._file_identifiers[0])
         encryption = Encryption.make(chosen, permissions_flag, self._file_id)
         self._encrypt_entry = encryption.write_entry(
             user_password, owner_password or user_password, strict=self.strict
@@ -203,8 +203,8 @@ class SaveWriter:
         trailer = {"Root": to_core(self._root_object.indirect_reference)}
         if self._info_obj is not None:
             trailer["Info"] = to_core(self._info_obj)
-        if self._ID is not None:
-            trailer["ID"] = to_core(self._ID)
+        if self._file_identifiers is not None:
+            trailer["ID"] = to_core(self._file_identifiers)
         return trailer
 
     def _serialized(self) -> bytes:
@@ -253,6 +253,14 @@ class SaveWriter:
         return editable.save_incremental(
             xref_stream=True, layout=ObjectLayout.SPACED, keep_encryption=False
         )
+
+    def _write_increment(self, stream: Any) -> None:
+        """pypdf's step after it has written the source's bytes: the update alone."""
+        if self._reader.is_encrypted:
+            raise NotImplementedError(
+                "Writing incremental updates of encrypted PDF files is currently not supported."
+            )
+        stream.write(bytes(self._incremental_update())[len(self._reader._pdf.raw_data) :])
 
     def _report_save(self) -> None:
         if not self.incremental:

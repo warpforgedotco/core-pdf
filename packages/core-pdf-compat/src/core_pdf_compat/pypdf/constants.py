@@ -1,4 +1,4 @@
-# Ported from pypdf 7.0.0, Copyright (c) 2006-2008, Mathieu Fenniak, under its BSD-style license.
+# Ported from pypdf 7.4.2, Copyright (c) 2006-2008, Mathieu Fenniak, under its BSD-style license.
 """Various constants, enums, and flags to aid readability."""
 
 import sys
@@ -335,6 +335,7 @@ class ImageAttributes:
     IMAGE_MASK = "/ImageMask"  # boolean, optional
     MASK = "/Mask"  # 1-bit image mask stream
     S_MASK = "/SMask"  # dictionary or name, optional
+    MATTE = "/Matte"  # array of floats, optional (soft-mask image dictionary, 11.6.5.3)
 
 
 class ColorSpaces:
@@ -760,7 +761,11 @@ _INLINE_IMAGE_VALUE_MAPPING = {
     "/RunLengthDecode": "/RunLengthDecode",
     "/CCITTFaxDecode": "/CCITTFaxDecode",
     "/DCTDecode": "/DCTDecode",
+    # Rendering intents (ISO 32000-2 table 69).
+    "/AbsoluteColorimetric": "/AbsoluteColorimetric",
     "/RelativeColorimetric": "/RelativeColorimetric",
+    "/Saturation": "/Saturation",
+    "/Perceptual": "/Perceptual",
 }
 
 _INLINE_IMAGE_KEY_MAPPING = {

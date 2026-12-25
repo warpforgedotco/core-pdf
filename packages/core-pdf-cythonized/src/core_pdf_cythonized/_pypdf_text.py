@@ -108,7 +108,10 @@ CACHED_STRINGS = cython.declare(cython.Py_ssize_t, 4096)
 TEXT_OPERATORS = cython.declare(
     frozenset,
     frozenset(
-        ("BT", "ET", "q", "Q", "cm", "TL", "Tf", "Td", "TD", "Tm", "T*", "Tj", "TJ", "'", '"', "Do")
+        (
+            *("BT", "ET", "q", "Q", "cm", "TL", "Tz", "Tc", "Tw", "Tf", "Td", "TD", "Tm", "T*"),
+            *("Tj", "TJ", "'", '"', "Do"),
+        )
     ),
 )
 
@@ -333,7 +336,13 @@ class PypdfTextWalker:
     font: object
     glyphs: PypdfGlyphs
     font_size: cython.double
-    half_space_width: cython.double
+    # state.space_threshold, and state.previous_threshold where has_previous.
+    space_threshold: cython.double
+    previous_threshold: cython.double
+    has_previous: cython.bint
+    char_scale: cython.double
+    char_spacing: cython.double
+    word_spacing: cython.double
     leading: cython.double
     cm: cython.double[6]
     tm: cython.double[6]
@@ -350,6 +359,12 @@ class PypdfTextWalker:
     line_axis: cython.int
     line_low: cython.double
     line_high: cython.double
+    # state.pending_move, where has_pending.
+    has_pending: cython.bint
+    pending_width: cython.double
+    pending_font_size: cython.double
+    pending_threshold: cython.double
+    pending_height: cython.double
 
     # Whether the text matrices' orientation is extracted, once visible() has worked it out.
     visible_known: cython.bint
@@ -374,7 +389,21 @@ class PypdfTextWalker:
         load_matrix(state.previous_cm, self.previous_cm)
         load_matrix(state.previous_tm, self.previous_tm)
         self.font_size = state.font_size
-        self.half_space_width = state.half_space_width
+        self.space_threshold = state.space_threshold
+        previous: object = state.previous_threshold
+        self.has_previous = previous is not None
+        if self.has_previous:
+            self.previous_threshold = previous
+        self.char_scale = state.char_scale
+        self.char_spacing = state.char_spacing
+        self.word_spacing = state.word_spacing
+        pending: object = state.pending_move
+        self.has_pending = pending is not None
+        if self.has_pending:
+            self.pending_width = pending[0]
+            self.pending_font_size = pending[1]
+            self.pending_threshold = pending[2]
+            self.pending_height = pending[3]
         self.leading = state.leading
         self.accumulated_width = state.accumulated_width
         self.actual_height = state.actual_height
@@ -401,7 +430,21 @@ class PypdfTextWalker:
         state.previous_tm = matrix_list(self.previous_tm)
         state.font = self.font
         state.font_size = self.font_size
-        state.half_space_width = self.half_space_width
+        state.space_threshold = self.space_threshold
+        state.previous_threshold = self.previous_threshold if self.has_previous else None
+        state.char_scale = self.char_scale
+        state.char_spacing = self.char_spacing
+        state.word_spacing = self.word_spacing
+        state.pending_move = (
+            [
+                self.pending_width,
+                self.pending_font_size,
+                self.pending_threshold,
+                self.pending_height,
+            ]
+            if self.has_pending
+            else None
+        )
         state.leading = self.leading
         state.accumulated_width = self.accumulated_width
         state.actual_height = self.actual_height
@@ -444,8 +487,46 @@ class PypdfTextWalker:
         return self.is_visible
 
     @cython.cfunc
+    @cython.inline
+    @cython.exceptval(check=False)
+    def check_threshold(self) -> cython.double:
+        # TextMachine.check_threshold.
+        if self.has_previous and self.previous_threshold < self.space_threshold:
+            return self.previous_threshold
+        return self.space_threshold
+
+    @cython.cfunc
+    @cython.inline
     @cython.exceptval(-1, check=False)
-    def positioned(self, string_width: cython.double) -> cython.int:
+    def check_now(self) -> cython.int:
+        # The check a Tj ends with, for matrices that are visible().
+        return self.positioned(0.0, self.font_size, self.check_threshold(), self.actual_height)
+
+    @cython.cfunc
+    @cython.exceptval(-1, check=False)
+    def check_pending(self) -> cython.int:
+        # LegacyTextExtractor.check_pending_move.
+        if not self.has_pending:
+            return 0
+        self.has_pending = False
+        if self.visible():
+            self.positioned(
+                self.pending_width,
+                self.pending_font_size,
+                self.pending_threshold,
+                self.pending_height,
+            )
+        return 0
+
+    @cython.cfunc
+    @cython.exceptval(-1, check=False)
+    def positioned(
+        self,
+        string_width: cython.double,
+        font_size: cython.double,
+        space_threshold: cython.double,
+        line_height: cython.double,
+    ) -> cython.int:
         # positioned_text, for matrices that are visible().
         current = cython.declare(cython.double[6])
         previous = cython.declare(cython.double[6])
@@ -470,9 +551,9 @@ class PypdfTextWalker:
             if (
                 self.line_axis != 0
                 and ((trailing != -1 and trailing != 0x0A) or self.line_low == self.line_high)
-                and self.actual_height >= 0.0
-                and self.font_size > 0.0
-                and self.half_space_width > 0.0
+                and line_height >= 0.0
+                and font_size > 0.0
+                and space_threshold > 0.0
                 and string_width >= 0.0
                 and (current[0] != 0.0 or current[1] != 0.0)
             ):
@@ -499,9 +580,7 @@ class PypdfTextWalker:
             distance = 0.0
         else:
             distance = py_min(fabs(axis - self.line_low), fabs(axis - self.line_high))
-        threshold = 0.8 * py_min(
-            self.actual_height * previous_scale_y, self.font_size * current_scale_y
-        )
+        threshold = 0.8 * py_min(line_height * previous_scale_y, font_size * current_scale_y)
         if distance > threshold:
             if trailing != -1 and trailing != 0x0A:
                 self.output_parts.append(self.text + "\n")
@@ -514,8 +593,7 @@ class PypdfTextWalker:
             (
                 fabs(moved_height) > threshold
                 or moved_width
-                >= (self.font_size * self.half_space_width / 1000.0 + string_width)
-                * previous_scale_x
+                >= (font_size * space_threshold / 1000.0 + string_width) * previous_scale_x
             )
             and trailing != -1
             and trailing != 0x20
@@ -549,10 +627,20 @@ class PypdfTextWalker:
     @cython.cfunc
     @cython.exceptval(-1, check=False)
     def show(self, data: bytes) -> cython.int:
-        # LegacyTextExtractor.show, for text that is visible().
+        # LegacyTextExtractor.show.
         entry: tuple
         width: cython.double
+        spacing: cython.double = 0.0
+        count: cython.Py_ssize_t
+        spaces: cython.Py_ssize_t
+        i: cython.Py_ssize_t
+        values: cython.p_const_uchar
         text: object = None
+        self.check_pending()
+        self.has_previous = False
+        if not self.visible():
+            self.actual_height = self.font_size
+            return 0
         if not self.rtl:
             entry = self.glyphs.shown(self.font, data, self.direction)
             text = entry[0]
@@ -562,48 +650,75 @@ class PypdfTextWalker:
         else:
             parts, width = self.font.decode_parts(data)
             self.add_directional_parts(parts)
-        self.accumulated_width += width * self.font_size
+        if self.char_spacing != 0.0 or self.word_spacing != 0.0:
+            if self.glyphs.table is not None:
+                # A simple font: every byte is a code, and code 32 takes the word spacing.
+                count = len(data)
+                spaces = 0
+                values = cython.cast(cython.p_const_uchar, PyBytes_AS_STRING(data))
+                for i in range(count):
+                    if values[i] == 0x20:
+                        spaces += 1
+            else:
+                count, spaces = self.font.spacing_counts(data)
+            spacing = self.char_spacing * count + self.word_spacing * spaces
+        self.accumulated_width += (width * self.font_size + spacing * 1000.0) * self.char_scale
         self.actual_height = self.font_size
-        return self.positioned(0.0)
+        return self.check_now()
+
+    @cython.cfunc
+    @cython.exceptval(-1, check=False)
+    def show_gap(self, offset: cython.double) -> cython.int:
+        # LegacyTextExtractor.show_gap.
+        width: cython.double = self.accumulated_width - offset * self.font_size * self.char_scale
+        trailing: cython.int = -1
+        if self.text:
+            trailing = self.text[len(self.text) - 1]
+        elif self.output_last:
+            trailing = self.output_last[len(self.output_last) - 1]
+        if (
+            -offset >= self.space_threshold
+            and trailing != -1
+            and trailing != 0x20
+            and trailing != 0x0A
+        ):
+            self.check_pending()
+            self.has_previous = False
+            self.actual_height = self.font_size
+            if self.visible():
+                self.text += " "
+                self.check_now()
+        self.accumulated_width = width
+        return 0
 
     @cython.cfunc
     @cython.exceptval(-1, check=False)
     def show_array(self) -> cython.int:
         i: cython.int
         item: cython.pointer[Token]
-        threshold: cython.double = self.half_space_width * 0.95
-        visible: cython.bint = self.visible()
         for i in range(self.item_count):
             item = cython.address(self.items[i])
             if item.kind != NUMBER:
-                if visible:
-                    self.show(self.string(item))
-                else:
-                    self.actual_height = self.font_size
-            elif (
-                fabs(item.number) >= threshold
-                and self.text
-                and self.text[len(self.text) - 1] != " "
-            ):
-                if visible:
-                    self.text += " "
-                    self.accumulated_width += (
-                        cython.cast(cython.double, self.font.synthetic_space_width) * self.font_size
-                    )
-                    self.actual_height = self.font_size
-                    self.positioned(0.0)
-                else:
-                    self.actual_height = self.font_size
+                self.show(self.string(item))
+            else:
+                self.show_gap(item.number)
         return 0
 
     @cython.cfunc
     @cython.exceptval(-1, check=False)
     def moved(self) -> cython.int:
-        # What Td, Tm and T* do once they have set the text matrix.
+        # TextMachine.moved: what Td, Tm and T* do once they have set the text matrix.
+        width: cython.double = self.accumulated_width / 1000.0
         self.visible_known = False
-        if self.visible():
-            self.positioned(self.accumulated_width / 1000.0)
         self.accumulated_width = 0.0
+        if self.has_pending:
+            self.pending_width += width
+        else:
+            self.has_pending = True
+            self.pending_width = width
+            self.pending_font_size = self.font_size
+            self.pending_threshold = self.check_threshold()
+            self.pending_height = self.actual_height
         return 0
 
     @cython.cfunc
@@ -864,10 +979,7 @@ class PypdfTextWalker:
         if op == OP_Tj:
             if count == 0 or self.font is None or not LITERAL <= operands[0].kind <= HEX:
                 return 0
-            if self.visible():
-                self.show(self.string(operands))
-            else:
-                self.actual_height = self.font_size
+            self.show(self.string(operands))
         elif op == OP_TJ:
             if count != 1 or self.font is None or operands[0].kind != ARRAY:
                 return 0
@@ -900,10 +1012,22 @@ class PypdfTextWalker:
             selected = self.fonts.get(name)
             if selected is None:
                 selected = self.fonts[name] = self.find_font(name.decode("latin-1"))
-            self.flush()
+            if self.text:
+                self.has_previous = True
+                self.previous_threshold = self.space_threshold
+                self.flush()
             self.set_font(selected)
-            self.half_space_width = selected.space_width / 2.0
+            self.space_threshold = 0.475 * cython.cast(cython.double, selected.space_width)
             self.font_size = operands[1].number
+        elif op == OP_Tz or op == OP_Tc or op == OP_Tw:
+            if count == 0 or operands[0].kind != NUMBER:
+                return 0
+            if op == OP_Tz:
+                self.char_scale = operands[0].number / 100
+            elif op == OP_Tc:
+                self.char_spacing = operands[0].number
+            else:
+                self.word_spacing = operands[0].number
         elif op == OP_BT:
             set_identity(self.tm)
             self.visible_known = False
@@ -911,14 +1035,27 @@ class PypdfTextWalker:
         elif op == OP_ET:
             self.flush()
         elif op == OP_q:
-            self.stack.append((matrix_list(self.cm), self.font, self.font_size, self.leading))
+            self.stack.append(
+                (
+                    matrix_list(self.cm),
+                    self.font,
+                    self.font_size,
+                    self.char_scale,
+                    self.char_spacing,
+                    self.word_spacing,
+                    self.leading,
+                )
+            )
         elif op == OP_Q:
             if self.stack:
                 saved = self.stack.pop()
                 load_matrix(saved[0], self.cm)
                 self.set_font(saved[1])
                 self.font_size = saved[2]
-                self.leading = saved[3]
+                self.char_scale = saved[3]
+                self.char_spacing = saved[4]
+                self.word_spacing = saved[5]
+                self.leading = saved[6]
             else:
                 set_identity(self.cm)
             self.visible_known = False
@@ -966,9 +1103,6 @@ class PypdfTextWalker:
                 or op == OP_i
                 or op == OP_ri
                 or op == OP_gs
-                or op == OP_Tc
-                or op == OP_Tw
-                or op == OP_Tz
                 or op == OP_Tr
                 or op == OP_Ts
                 or op == OP_rg

@@ -366,7 +366,7 @@ jobs:
           $run/check_pypdf_text_kernel.py
           $run/check_spec_keys.py
           $run/check_styled_spans.py
-          uv run --locked --all-packages --group test --with "pypdf[full]==7.0.0" python scripts/check_encrypt_readers.py
+          uv run --locked --all-packages --group test --with "pypdf[full]==7.4.2" python scripts/check_encrypt_readers.py
 
       # check_font_programs reads every PDF under tests/upstream, like a local run, so the
       # core shard adds the other checkouts and pypdf's downloaded test files for it alone,
@@ -404,12 +404,12 @@ jobs:
         run: |
           uv run --locked --all-packages --group test python scripts/check_writer_lossless.py
           uv run --locked --all-packages --group test python scripts/check_save_statements.py
-          uv run --locked --all-packages --group test --with "pypdf[full]==7.0.0" python scripts/check_pypdf_bytes.py
-          uv run --locked --all-packages --group test --with "pypdf[full]==7.0.0" python scripts/check_pypdf_reads.py
+          uv run --locked --all-packages --group test --with "pypdf[full]==7.4.2" python scripts/check_pypdf_bytes.py
+          uv run --locked --all-packages --group test --with "pypdf[full]==7.4.2" python scripts/check_pypdf_reads.py
 
       - name: pypdf text against the real pypdf
         if: matrix.shard == 'pypdf text'
-        run: uv run --locked --all-packages --group test --with "pypdf[full]==7.0.0" python scripts/check_pypdf_text.py
+        run: uv run --locked --all-packages --group test --with "pypdf[full]==7.4.2" python scripts/check_pypdf_text.py
 
       - name: core's pages and text against MuPDF
         # Here because this shard has pypdf's downloaded test files, the most damaged ones.

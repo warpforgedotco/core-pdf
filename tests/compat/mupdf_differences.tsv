@@ -8,5 +8,6 @@ tests/upstream/pypdf/tests/pdf_cache/UninterpretableType3Font.pdf	text of page 1
 tests/upstream/pypdf/tests/pdf_cache/WS_T.483.8-2016.pdf	text of page 1 2 3 4 5	some fonts give their characters no meaning: MuPDF gives their codes
 tests/upstream/pypdf/tests/pdf_cache/iss2866.pdf	text of page 1	core is right, as pypdf: MuPDF gives the font's codes for its characters
 tests/upstream/pypdf/tests/pdf_cache/iss2877.pdf	text of page 4 5	core is right, as pypdf: MuPDF gives some fonts' codes for their characters
+tests/upstream/pypdf/tests/pdf_cache/pdf20-utf8-test.pdf	text of page 1	the text is the ActualText of a Figure whose content is an image: MuPDF gives it, core gives a structure element's ActualText only where its content shows text
 tests/upstream/pypdf/tests/pdf_cache/tika-937334.pdf	text of page 1 2	the fonts give their characters no meaning: MuPDF gives their codes
 tests/upstream/pypdf/tests/pdf_cache/tika-959184.pdf	text of page 3	core is right, as pypdf: MuPDF gives private-use characters for a Symbol font
