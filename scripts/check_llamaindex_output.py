@@ -19,13 +19,28 @@ pypdf 7.4.2, but llama-index-readers-file 0.8.0 requires pypdf<7, so the real re
 pypdf 6.21.4, the newest it accepts. The facade's PDFReader calls the pypdf facade, so its text
 is pypdf 7.4.2's, and the files where 7.4.2's text differs from 6.21.4's are DEPARTURES.
 
+That run alone would let the facade's reader differ from llama_index's in any white-space of a
+listed file. So the check also runs with the real reader on the pypdf the facade follows, which
+only an override of llama_index's requirement installs, and uv run takes none. This changes
+.venv; a uv sync puts it back:
+
+uv sync --all-packages --group test
+uv pip install --overrides <(echo "pypdf[full]==7.4.2") llama-index-readers-file==0.8.0 \
+    llama-index-core==0.14.25 "pypdf[full]==7.4.2"
+uv run --no-sync python scripts/check_llamaindex_output.py --same-pypdf [--limit N]
+
+The check reads the version of the pypdf installed. Where it is the facade's, the departures
+do not apply, and every file must be identical. --same-pypdf fails the check if it is another,
+so that this run cannot pass as a repeat of the first.
+
 llama_index wraps load_data in tenacity's @retry, so a file it cannot read raises
 tenacity.RetryError after three attempts. The facade cannot raise tenacity's class without
 depending on it, so the check compares the class of the error the last attempt raised.
 
 Files run in sorted order, at most --limit of them (default 200, all the samples, about a minute
 or two). Every difference fails the check unless DEPARTURES lists it, with the reason the
-facade does not follow llama_index there. A listed file may differ only as its reason says:
+facade does not follow llama_index there, and the real reader runs on another pypdf than the
+facade follows. A listed file may differ only as its reason says:
 the same Documents and metadata, with text that differs in white-space, or in its characters
 where the reason is those. A listed file that matches fails the check too, so the list stays
 true.
@@ -34,6 +49,7 @@ true.
 import argparse
 import collections
 import glob
+import importlib.metadata
 import logging
 import sys
 import warnings
@@ -47,6 +63,7 @@ from llama_index.readers.file import PDFReader as RealPDFReader  # ty: ignore[un
 
 from core_pdf_compat.llamaindex import MetadataMode as FacadeMetadataMode
 from core_pdf_compat.llamaindex import PDFReader as FacadePDFReader
+from core_pdf_compat.pypdf import __version__ as facade_pypdf
 
 PATTERNS = (
     "tests/upstream/pdfplumber/tests/pdfs/*.pdf",
@@ -59,7 +76,8 @@ EXTRA_INFO = {"source": "check", "file_name": "renamed.pdf"}
 # (mode, file name) -> why the facade's Documents differ from llama_index's there.
 # llama_index's text is pypdf's extract_text(), and pypdf 7 reworked how it places spaces and
 # line breaks. Only pypdf's text differs: with real pypdf 7.4.2 installed under the real
-# reader, which its requirement of pypdf<7 rules out, the facade matches it on every file.
+# reader, which its requirement of pypdf<7 rules out, the facade matches it on every file, and
+# the check's second run holds it to that.
 #
 # Since 7.0.0: a text fragment that the line span keeps on the current line but that moved to
 # another baseline is separated with a space (#4254).
@@ -241,16 +259,29 @@ def error_name(error: BaseException | None) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=200)
-    limit = parser.parse_args().limit
+    parser.add_argument("--same-pypdf", action="store_true")
+    arguments = parser.parse_args()
+    limit = arguments.limit
     logging.disable(logging.CRITICAL)
     warnings.simplefilter("ignore")
     counts: collections.Counter[str] = collections.Counter()
     problems: list[str] = []
+    # The departures are what pypdf's text became by the version the facade follows: with the
+    # real reader on that version, none applies.
+    real_pypdf = importlib.metadata.version("pypdf")
+    departures = {} if real_pypdf == facade_pypdf else DEPARTURES
+    print(
+        f"llama_index on pypdf {real_pypdf}, the facade follows {facade_pypdf}: "
+        + ("the listed departures apply" if departures else "every file must be identical")
+    )
+    if arguments.same_pypdf and real_pypdf != facade_pypdf:
+        print(f"--same-pypdf: install pypdf {facade_pypdf} under llama_index's reader")
+        return 1
     paths = sorted({path for pattern in PATTERNS for path in glob.glob(pattern, recursive=True)})
     for name_path in paths[:limit]:
         path = Path(name_path)
         for name, load in MODES.items():
-            listed = DEPARTURES.get((name, path.name))
+            listed = departures.get((name, path.name))
             expected_error: BaseException | None = None
             actual_error: BaseException | None = None
             expected: list[tuple[object, ...]] = []

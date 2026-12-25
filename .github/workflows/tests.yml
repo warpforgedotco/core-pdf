@@ -445,6 +445,18 @@ jobs:
         # so uv builds it from source, about 4 min a run, until it has.
         run: uv run --locked --all-packages --group test --with "llama-index-readers-file==0.8.0" --with "llama-index-core==0.14.25" --with "pypdf[full]==6.21.4" python scripts/check_llamaindex_output.py
 
+      - name: llama_index against the real library on the pypdf the facade follows
+        if: matrix.shard == 'llama_index'
+        # The run above has the real reader on pypdf 6.21.4, the newest its requirement of
+        # pypdf<7 accepts, and allows the listed files to differ in the white-space of their
+        # text. Here the real reader runs on the facade's pypdf, where every file must be
+        # identical. Only an override installs that, and uv run takes none, so the packages go
+        # into the job's own environment. pandas is built already, by the run above.
+        run: |
+          uv sync --locked --all-packages --group test
+          uv pip install --overrides <(echo "pypdf[full]==7.4.2") "llama-index-readers-file==0.8.0" "llama-index-core==0.14.25" "pypdf[full]==7.4.2"
+          uv run --no-sync python scripts/check_llamaindex_output.py --same-pypdf
+
       - name: x-ray against the real library
         if: matrix.shard == 'x-ray'
         run: uv run --locked --all-packages --group test --with "x-ray==0.4.0" --with "pymupdf==1.24.14" python scripts/check_xray_output.py

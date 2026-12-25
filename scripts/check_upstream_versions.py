@@ -13,7 +13,9 @@ open an issue. --markdown prints the table as Markdown, for that issue.
 
 --checkouts makes no network call: it compares the commit HEAD records for each checkout
 under tests/upstream with the release commit RELEASES pins next to the suites, and exits 1
-if a checkout is elsewhere or has no entry, since the suites run the checkout's tests.
+if a checkout is elsewhere or has no entry, since the suites run the checkout's tests. It
+also fails if the pypdf facade's __version__ is not the pypdf pinned, as
+check_llamaindex_output.py reads it to tell which pypdf the facade follows.
 """
 
 import argparse
@@ -30,6 +32,8 @@ from scripts.run_upstream_suite import RELEASES, ROOT, SUITES  # noqa: E402
 
 PIN = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?==([^\s;]+)$")
 PYPI = "https://pypi.org/pypi/{}/json"
+PYPDF_FACADE = "packages/core-pdf-compat/src/core_pdf_compat/pypdf/__init__.py"
+FACADE_VERSION = re.compile(r'^__version__ = "([^"]+)"$', re.MULTILINE)
 
 
 def pins() -> dict[str, tuple[str, set[str]]]:
@@ -93,13 +97,26 @@ def check_checkouts() -> int:
     return 1 if wrong else 0
 
 
+def check_facade_version() -> int:
+    """Print the version the pypdf facade gives as its own and return 1 if it is not the
+    pypdf pinned."""
+    pinned = pins()["pypdf"][0]
+    match = FACADE_VERSION.search((ROOT / PYPDF_FACADE).read_text(encoding="utf-8"))
+    version = None if match is None else match[1]
+    if version != pinned:
+        print(f"WRONG    {PYPDF_FACADE}: __version__ is {version}, not the pinned {pinned}")
+        return 1
+    print(f"version  {PYPDF_FACADE} {version}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--markdown", action="store_true")
     parser.add_argument("--checkouts", action="store_true")
     arguments = parser.parse_args()
     if arguments.checkouts:
-        return check_checkouts()
+        return check_checkouts() | check_facade_version()
     rows = []
     for package, (pinned, suites) in sorted(pins().items()):
         newest = latest(package)
