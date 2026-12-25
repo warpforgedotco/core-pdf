@@ -66,7 +66,7 @@ lazy from core_pdf_compat.pypdf.errors import (
 lazy from core_pdf_compat.pypdf.pagerange import PageRange, parse_filename_page_ranges
 lazy from core_pdf_compat.pypdf.papersizes import PaperSize
 
-__version__ = "7.0.0"
+__version__ = "7.4.2"
 
 logger = logging.getLogger(__name__)
 

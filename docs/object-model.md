@@ -262,6 +262,7 @@ with its reason:
 | `check_pdfplumber_output.py` | pdfplumber 0.11.11 | All 326 files the same, errors included: 1,105 pages on each check |
 | `check_unstructured_output.py` | unstructured 0.27.40 | 317 files identical, six of them link pages the check writes; 15 over 30 pages skipped |
 | `check_llamaindex_output.py` | llama-index-readers-file 0.8.0, pypdf 6.21.4 | Identical apart from 56 listed files, where pypdf 7.4.2's text differs from 6.21.4's |
+| `check_llamaindex_output.py --same-pypdf` | llama-index-readers-file 0.8.0, with pypdf 7.4.2 forced under it | Identical on every file |
 | `check_xray_output.py` | x-ray 0.4.0 | 210 identical, 5 with the same error; 1 file PyMuPDF crashes on is not compared |
 
 Each script lists its remaining differences with the reason; the upstream suites pin the same
