@@ -39,6 +39,15 @@ HEX_STRING_END_RE = re.compile(b">")
 ARRAY_END_RE = re.compile(b"]")
 
 
+def nested_too_deeply() -> PdfParseError:
+    """What an array or dictionary raises when the arrays and dictionaries inside it nest
+    past what the interpreter's stack holds. Reading one inside another is a call, so the
+    depth a file may have is the stack's, and the RecursionError that ends it is about the
+    file: the lexer raises it as the error a malformed file gives. A try costs nothing
+    until it catches, where a count of the depth would cost every array and dictionary."""
+    return PdfParseError("PDF arrays and dictionaries are nested too deeply")
+
+
 class PdfLexer:
     __slots__ = (
         "raw_data",
@@ -514,99 +523,107 @@ class PdfLexer:
         data = self.raw_data
         should_decipher = self.decipher is not None and self.current_obj_num is not None
         apply_decipher = self.apply_decipher
-        while True:
-            self.pos = self.skip_ignored_at(self.pos)
-            if self.pos >= self.data_len:
-                raise PdfParseError("unterminated array")
-            pos = self.pos
-            byte = data[pos]
-            match byte:
-                case 93:
-                    self.advance(1)
-                    return values
-                case 40:
-                    value = self.read_string()
-                    if should_decipher:
-                        value = apply_decipher(value)
-                    values.append(PdfString(value, is_literal=True))
-                    continue
-                case 91:
-                    values.append(self.parse_array())
-                    continue
-                case 60:
-                    if pos + 1 < self.data_len and data[pos + 1] == 60:
-                        values.append(self.parse_dictionary_or_stream())
-                    else:
-                        value = self.read_hex_string()
+        try:
+            while True:
+                self.pos = self.skip_ignored_at(self.pos)
+                if self.pos >= self.data_len:
+                    raise PdfParseError("unterminated array")
+                pos = self.pos
+                byte = data[pos]
+                match byte:
+                    case 93:
+                        self.advance(1)
+                        return values
+                    case 40:
+                        value = self.read_string()
                         if should_decipher:
                             value = apply_decipher(value)
-                        values.append(PdfString(value, is_literal=False))
-                    continue
-                case 47:
-                    values.append(PdfName_of(self.read_name()))
-                    continue
+                        values.append(PdfString(value, is_literal=True))
+                        continue
+                    case 91:
+                        values.append(self.parse_array())
+                        continue
+                    case 60:
+                        if pos + 1 < self.data_len and data[pos + 1] == 60:
+                            values.append(self.parse_dictionary_or_stream())
+                        else:
+                            value = self.read_hex_string()
+                            if should_decipher:
+                                value = apply_decipher(value)
+                            values.append(PdfString(value, is_literal=False))
+                        continue
+                    case 47:
+                        values.append(PdfName_of(self.read_name()))
+                        continue
 
-            scanned = self.scan_word_at(pos, skip_ignored=False)
-            if scanned is None:
-                raise PdfParseError("unexpected end of PDF input")
-            raw, end = scanned
-            self.pos = end
-            if is_number_token(raw):
-                values.append(self.parse_number_or_reference(raw, end))
-                continue
-            values.append(self.parse_keyword(raw))
+                scanned = self.scan_word_at(pos, skip_ignored=False)
+                if scanned is None:
+                    raise PdfParseError("unexpected end of PDF input")
+                raw, end = scanned
+                self.pos = end
+                if is_number_token(raw):
+                    values.append(self.parse_number_or_reference(raw, end))
+                    continue
+                values.append(self.parse_keyword(raw))
+        except RecursionError as error:
+            raise nested_too_deeply() from error
 
     def parse_dictionary(self) -> PdfDict:
         values: PdfDict = {}
         contents_was_parsed_without_decipher = False
         deciphering = self.decipher is not None and self.current_obj_num is not None
         self.advance(2)
-        while True:
-            self.pos = self.skip_ignored_at(self.pos)
-            if self.pos >= self.data_len:
-                raise PdfParseError("unterminated dictionary")
-            terminator = self.dictionary_end_length(self.pos)
-            if terminator:
-                self.advance(terminator)
-                break
-            if self.raw_data[self.pos] != 47:
-                if self.ends_unclosed_dictionary():
+        try:
+            while True:
+                self.pos = self.skip_ignored_at(self.pos)
+                if self.pos >= self.data_len:
+                    raise PdfParseError("unterminated dictionary")
+                terminator = self.dictionary_end_length(self.pos)
+                if terminator:
+                    self.advance(terminator)
                     break
-                if self.handle_dictionary_key_error():
-                    if self.pos >= self.data_len:
-                        raise PdfParseError("unterminated dictionary")
-                    terminator = self.dictionary_end_length(self.pos)
-                    if terminator:
-                        self.advance(terminator)
-                        break
                 if self.raw_data[self.pos] != 47:
-                    raise PdfParseError("dictionary keys must be names")
+                    if self.ends_unclosed_dictionary():
+                        break
+                    if self.handle_dictionary_key_error():
+                        if self.pos >= self.data_len:
+                            raise PdfParseError("unterminated dictionary")
+                        terminator = self.dictionary_end_length(self.pos)
+                        if terminator:
+                            self.advance(terminator)
+                            break
+                    if self.raw_data[self.pos] != 47:
+                        raise PdfParseError("dictionary keys must be names")
 
-            key_bytes = self.read_name()
+                key_bytes = self.read_name()
 
-            key = PdfName_of(key_bytes)
-            if key in values:
-                self.handle_duplicate_dictionary_key(key)
-            value_start = self.pos
-            try:
-                if deciphering and key == "Contents":
-                    value_pos = self.skip_ignored_at(value_start)
-                    if (
-                        value_pos < self.data_len
-                        and self.raw_data[value_pos] == 60
-                        and (value_pos + 1 >= self.data_len or self.raw_data[value_pos + 1] != 60)
-                    ):
-                        self.pos = value_pos
-                        values[key] = PdfString(self.read_hex_string(), is_literal=False)
-                        contents_was_parsed_without_decipher = True
+                key = PdfName_of(key_bytes)
+                if key in values:
+                    self.handle_duplicate_dictionary_key(key)
+                value_start = self.pos
+                try:
+                    if deciphering and key == "Contents":
+                        value_pos = self.skip_ignored_at(value_start)
+                        if (
+                            value_pos < self.data_len
+                            and self.raw_data[value_pos] == 60
+                            and (
+                                value_pos + 1 >= self.data_len or self.raw_data[value_pos + 1] != 60
+                            )
+                        ):
+                            self.pos = value_pos
+                            values[key] = PdfString(self.read_hex_string(), is_literal=False)
+                            contents_was_parsed_without_decipher = True
+                        else:
+                            values[key] = self.parse_object()
+                            contents_was_parsed_without_decipher = False
                     else:
                         values[key] = self.parse_object()
-                        contents_was_parsed_without_decipher = False
-                else:
-                    values[key] = self.parse_object()
-            except PdfParseError:
-                if not self.handle_dictionary_entry_error(value_start):
-                    raise
+                except PdfParseError:
+                    if not self.handle_dictionary_entry_error(value_start):
+                        raise
+        except RecursionError as error:
+            raise nested_too_deeply() from error
 
         if contents_was_parsed_without_decipher:
             signature_type = values.get("Type")

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections.abc import Callable, Container
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
 
@@ -16,6 +17,7 @@ from core_pdf.impl.document.object_writer import (
     serialize_indirect_object,
     serialize_object,
 )
+from core_pdf.impl.document.standards import find_pdf_header
 from core_pdf.impl.recovery.lexer import StrictPdfLexer
 from core_pdf.impl.recovery.xref import XRefScanner
 from core_pdf.impl.spec.citations import cites
@@ -31,7 +33,7 @@ from core_pdf.impl.spec.s_07_security.standard import StandardSecurityHandler
 from core_pdf.impl.spec.s_07_syntax.serialize import ObjectLayout, serialize_xref_stream
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax_primitives.tokens import LexicalRules
-lazy from core_pdf_cythonized._serialize import collect_references
+lazy from core_pdf_cythonized._serialize import collect_references, holds_nested_stream
 
 if TYPE_CHECKING:
     from core_pdf.impl.document.pdf_document import PdfDocument
@@ -51,6 +53,25 @@ ENCRYPTED_HEADER_VERSION = b"1.7"
 XREF_STREAM_HEADER_VERSION = b"1.5"
 # A stale startxref points at neither kind of section, and counts as a table.
 XREF_STREAM_START = re.compile(rb"[\x00\t\n\x0c\r ]*\d+[\x00\t\n\x0c\r ]+\d+[\x00\t\n\x0c\r ]+obj")
+XREF_TABLE_START = re.compile(rb"[\x00\t\n\x0c\r ]*xref[\x00\t\n\x0c\r ]")
+
+
+def offset_origin(data: bytes, startxref: int) -> int:
+    """Where the offsets of a file count from: its first byte, or its %PDF- header.
+
+    7.5.2 puts the header first, and readers find one that bytes precede. Most of them then
+    count every offset from the header, so a file made valid and then given such bytes still
+    reads; some files count from the first byte all the same. The one whose startxref finds
+    an xref section is the file's own, and an update has to keep to it.
+    """
+    header = find_pdf_header(data)
+    if header <= 0:
+        return 0
+    for origin in (0, header):
+        position = origin + startxref
+        if XREF_TABLE_START.match(data, position) or XREF_STREAM_START.match(data, position):
+            return origin
+    return 0
 
 
 class SavedPdf(bytes):
@@ -136,6 +157,80 @@ def references_in(value: Any) -> list[PdfReference]:
     return collect_references(value, PdfReference, PdfStream)
 
 
+def streams_as_references(value: Any, place: Callable[[PdfStream], PdfReference]) -> Any:
+    """`value` with each stream inside it replaced by the reference `place` gives that stream."""
+
+    def placed(item: Any) -> Any:
+        if isinstance(item, PdfStream):
+            return place(item)
+        if isinstance(item, dict):
+            return {key: placed(entry) for key, entry in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [placed(entry) for entry in item]
+        return item
+
+    if isinstance(value, PdfStream):
+        return value.replace(dictionary=placed(value.dictionary))
+    return placed(value)
+
+
+class IndirectStreams:
+    """Gives each stream found inside another object's value a reference to write in its place.
+
+    7.3.8: a stream is always an indirect object. The resolver puts the streams that a
+    stream's /Filter and /DecodeParms refer to into its dictionary, a JBIG2 image's
+    /JBIG2Globals among them, so that the stream decodes without a resolver. Such a stream
+    goes back to the reference the file has for it, while it is still what that reference
+    reads as. Any other stream takes the next free number. `added` holds what a call placed
+    for the first time: a reference, and the stream to write there, or None for the file's own.
+    """
+
+    def __init__(self, editor: EditableDocument, next_number: int) -> None:
+        self.editor = editor
+        self.next_number = next_number
+        self.added: list[tuple[PdfReference, PdfStream | None]] = []
+        # By id, with the stream so that the id stays its own.
+        self.placed: dict[int, tuple[PdfStream, PdfReference]] = {}
+        self.source: dict[int, tuple[int, PdfStream]] | None = None
+
+    def __call__(self, stream: PdfStream) -> PdfReference:
+        known = self.placed.get(id(stream))
+        if known is not None:
+            return known[1]
+        reference = self.source_reference(stream)
+        if reference is None:
+            reference = PdfReference(self.next_number, 0)
+            self.next_number += 1
+            self.added.append((reference, stream))
+        else:
+            self.added.append((reference, None))
+        self.placed[id(stream)] = (stream, reference)
+        return reference
+
+    def source_reference(self, stream: PdfStream) -> PdfReference | None:
+        """The reference the resolver read this stream from, if the stream is unchanged."""
+        resolver = self.editor.document.resolver
+        if self.source is None:
+            # Every stream the resolver put into a dictionary, it read through a reference
+            # and so holds. A copy made for editing keeps the data object of its original.
+            held = tuple(getattr(resolver, "objects", {}).items())
+            self.source = {
+                id(value.raw_data): (key, value)
+                for key, value in held
+                if isinstance(value, PdfStream)
+            }
+        key, original = self.source.get(id(stream.raw_data), (0, None))
+        if original is None or original.raw_data is not stream.raw_data:
+            return None
+        if original is not stream:
+            resolved = resolver.deep_resolve(original)
+            if not isinstance(resolved, PdfStream) or serialize_object(
+                resolved.dictionary
+            ) != serialize_object(stream.dictionary):
+                return None
+        return PdfReference(key >> 16, key & 0xFFFF)
+
+
 class EditableDocument:
     def __init__(self, document: PdfDocument) -> None:
         self.security = document.security_handler
@@ -164,6 +259,9 @@ class EditableDocument:
         self.source_reachable = frozenset(numbers)
         if isinstance(self.encrypt_entry, PdfReference):
             numbers.add(self.encrypt_entry.object_number)
+        # An object the trailer does not reach is in use all the same: an object stream, an
+        # xref stream, a stream only a decode parameter names. A rebuilt xref has no /Size.
+        numbers.update(key >> 16 for key, entry in document.xref.items() if entry.in_use)
         self.next_object_number = max(declared, max(numbers, default=0) + 1)
 
     def get_object(self, reference: PdfReference) -> Any:
@@ -223,6 +321,7 @@ class EditableDocument:
         trailer = {key: self.trailer[key] for key in TRAILER_KEYS if key in self.trailer}
         security = None
         exempt: set[int] = set()
+        next_number = self.next_object_number
         if isinstance(encryption, NewEncryption):
             document_id = first_identifier(trailer)
             if document_id is None:
@@ -230,7 +329,8 @@ class EditableDocument:
                 identifier = PdfString(document_id, is_literal=False)
                 trailer["ID"] = [identifier, identifier]
             security = create_security_handler(encryption, document_id)
-            reference = PdfReference(self.next_object_number, 0)
+            reference = PdfReference(next_number, 0)
+            next_number += 1
             objects[reference] = encryption_dictionary(security.config)
             exempt.add(reference.object_number)
             trailer["Encrypt"] = reference
@@ -244,10 +344,15 @@ class EditableDocument:
             raise ValueError("encryption must be 'keep', 'decrypt' or a NewEncryption")
         keeps_bytes = encryption == "keep" or self.security is None and encryption == "decrypt"
         verbatim = self.verbatim_objects(objects) if keeps_bytes else {}
+        trailer = self.with_indirect_streams(
+            objects, trailer, verbatim.keys() | exempt, next_number, add_source=True
+        )
         minimum = ENCRYPTED_HEADER_VERSION if security is not None else b"1.0"
         if xref_stream:
             minimum = max(minimum, XREF_STREAM_HEADER_VERSION)
-        header = output_header(self.document.raw_data[:8], minimum)
+        # Bytes before the header are not part of the file, and a rewrite leaves them out.
+        start = max(0, find_pdf_header(self.document.raw_data))
+        header = output_header(self.document.raw_data[start : start + 8], minimum)
         output = bytearray(file_header(header))
         output += serialize_body(
             len(output),
@@ -292,7 +397,8 @@ class EditableDocument:
         previous = XRefScanner.find_startxref(original)
         if previous is None:
             raise PdfUnsupportedError("an incremental update needs a readable startxref")
-        continues_stream = XREF_STREAM_START.match(original, previous) is not None
+        origin = offset_origin(original, previous)
+        continues_stream = XREF_STREAM_START.match(original, origin + previous) is not None
         if xref_stream is False and continues_stream:
             raise PdfUnsupportedError("a file that uses xref streams must be updated by one")
         use_stream = continues_stream if xref_stream is None else xref_stream
@@ -328,12 +434,22 @@ class EditableDocument:
                 xref_stream=continues_stream,
                 removed=tuple(sorted(self.source_reachable - reachable.keys())),
             )
-        for number in sorted(changed):
-            existing = reachable.get(number)
-            generation = 0 if existing is None else existing.generation_number
-            offsets[number] = (len(output), generation)
-            reference = PdfReference(number, generation)
-            value = changed[number]
+        if layout is not ObjectLayout.SPACED:
+            # 7.5.6: the new trailer stands for the whole file, so an entry it leaves out is
+            # gone. A reader that fills a trailer from the earlier ones, as pypdf does, would
+            # bring it back; null says the same as leaving it out (7.3.7), and stops that.
+            for key in self.source_trailer:
+                trailer.setdefault(key, None)
+        objects = {
+            reachable.get(number, PdfReference(number, 0)): changed[number] for number in changed
+        }
+        # A stream the file already holds stays where it is; only new ones are appended.
+        trailer = self.with_indirect_streams(
+            objects, trailer, (), self.next_object_number, add_source=False
+        )
+        for reference, value in sorted(objects.items(), key=_object_number):
+            number = reference.object_number
+            offsets[number] = (len(output) - origin, reference.generation_number)
             sealed = (
                 value
                 if security is None
@@ -344,10 +460,16 @@ class EditableDocument:
             trailer["Prev"] = previous
         if security is not None:
             trailer["Encrypt"] = self.encrypt_entry
-        section_offset = len(output)
+        section_offset = len(output) - origin
         size = max(self.next_object_number, max(offsets, default=0) + 1)
         if standalone:
             kept, compressed = self.existing_entries()
+            if origin:
+                kept = {
+                    number: (offset - origin, generation)
+                    for number, (offset, generation) in kept.items()
+                    if offset >= origin
+                }
             size = max(size, *(number + 1 for number in (*kept, *compressed)))
             output += serialize_xref_stream(
                 size,
@@ -364,7 +486,8 @@ class EditableDocument:
             ).rstrip()
         else:
             trailer["Size"] = size
-            output += table_section(offsets) + b"trailer\n" + serialize_object(trailer)
+            section = table_section(offsets, self.free_list_head())
+            output += section + b"trailer\n" + serialize_object(trailer)
         output += b"\nstartxref\n%d\n%%%%EOF\n" % section_offset
         return write_output(
             bytes(output),
@@ -374,6 +497,50 @@ class EditableDocument:
             xref_stream=use_stream,
             removed=tuple(sorted(self.source_reachable - reachable.keys())),
         )
+
+    def with_indirect_streams(
+        self,
+        objects: dict[PdfReference, Any],
+        trailer: dict[Any, Any],
+        skip: Container[int],
+        next_number: int,
+        *,
+        add_source: bool,
+    ) -> dict[Any, Any]:
+        """Move every stream held inside another value out to an object of its own (7.3.8).
+
+        `objects` is changed in place, other than the objects numbered in `skip`, and gains
+        the streams moved out, numbered from `next_number`. The trailer is returned, changed
+        or not. A stream the source has under a reference of its own goes back to that
+        reference; `add_source` adds it to `objects`, with what it refers to, as a full
+        rewrite needs.
+        """
+        streams = IndirectStreams(self, next_number)
+        if holds_nested_stream(trailer, PdfStream):
+            trailer = streams_as_references(trailer, streams)
+        pending = [reference for reference in objects if reference.object_number not in skip]
+        from_source: set[PdfReference] = set()
+        while True:
+            for target, stream in streams.added:
+                if target in objects or (stream is None and not add_source):
+                    continue
+                if stream is None:
+                    from_source.add(target)
+                objects[target] = self.get_object(target) if stream is None else stream
+                pending.append(target)
+            streams.added.clear()
+            if not pending:
+                break
+            reference = pending.pop()
+            if holds_nested_stream(objects[reference], PdfStream):
+                objects[reference] = streams_as_references(objects[reference], streams)
+            if reference in from_source:
+                for target in references_in(objects[reference]):
+                    if target not in objects:
+                        from_source.add(target)
+                        objects[target] = self.get_object(target)
+                        pending.append(target)
+        return trailer
 
     def verbatim_objects(self, objects: dict[PdfReference, Any]) -> dict[int, bytes]:
         """Find the file's own bytes for each object nobody changed, adding to `objects` what
@@ -460,11 +627,18 @@ class EditableDocument:
                 offsets.pop(number, None)
         return offsets, compressed
 
+    def free_list_head(self) -> tuple[int, int]:
+        """Object 0's entry in the source: the next free object's number, and a generation."""
+        xref = self.document.xref
+        entry = xref.get(65535) or xref.get(0)
+        return (0, 65535) if entry is None or entry.in_use else (entry.offset, entry.generation)
+
     def sealing_handler(self) -> StandardSecurityHandler:
         """Return the input's handler, or raise if its encryption cannot be carried over."""
         security = self.security
         assert security is not None
-        if "AuthCode" in self.trailer or security.config.pdf_mac_required:
+        # A zero bit 13 of /P with no AuthCode asked for no MAC, or the file had not opened.
+        if "AuthCode" in self.trailer:
             raise PdfUnsupportedError(
                 "a PDF MAC cannot be rebuilt; save with encryption='decrypt' or new encryption"
             )
@@ -566,7 +740,15 @@ def write_output(
     )
 
 
-def table_section(offsets: dict[int, tuple[int, int]]) -> bytes:
+def table_section(offsets: dict[int, tuple[int, int]], free_head: tuple[int, int]) -> bytes:
+    """7.5.4: an xref table of these objects' entries, in subsections of consecutive numbers.
+
+    A table has at least one subsection. One that lists no object, as an update that changes
+    only the trailer writes, repeats the entry of object 0, the head of the free list, as
+    `free_head` gives it: other readers reject `xref` followed by `trailer`.
+    """
+    if not offsets:
+        return b"xref\n0 1\n%010d %05d f \n" % free_head
     section = bytearray(b"xref\n")
     numbers = sorted(offsets)
     start = 0

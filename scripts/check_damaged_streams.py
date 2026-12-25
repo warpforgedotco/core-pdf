@@ -7,6 +7,11 @@ in the page itself: a dictionary without an end, a form or a font program whose 
 decompress, a content stream among several. The text outside what is broken must be found,
 once. What a content stream gives before the damage that stops it must be found too.
 
+A stream whose Length is missing, wrong or a reference to nothing ends at its endstream, and
+its data must be what ISO 32000-2 7.3.8.1 makes it: the bytes before the one end-of-line
+marker that precedes the keyword, as MuPDF reads it. A white-space byte or another end of
+line before that marker is data. A Length that leads to the keyword is kept as it is.
+
 uv run --all-packages python scripts/check_damaged_streams.py
 """
 
@@ -15,8 +20,10 @@ from __future__ import annotations
 import zlib
 
 from core_pdf import PdfDocument
+from core_pdf.impl.base.types import PdfReference
 from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_filters.errors import FilterParseError
+from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 
 # The header of a zlib stream, then a block of a type deflate does not have.
 BROKEN = b"x\x9c" + b"\xff" * 40
@@ -114,10 +121,55 @@ def cases() -> dict[str, tuple[bytes, str]]:
     }
 
 
+def stream_ends() -> dict[str, tuple[bytes, bytes]]:
+    """Object 6 as a stream of abc written each way, and the data it must be read with."""
+
+    def written(dictionary: bytes, data: bytes) -> bytes:
+        return b"<<" + dictionary + b">>\nstream\n" + data
+
+    return {
+        "no Length, a line feed": (written(b"", b"abc\nendstream"), b"abc"),
+        "no Length, a carriage return and line feed": (written(b"", b"abc\r\nendstream"), b"abc"),
+        "no Length, a carriage return": (written(b"", b"abc\rendstream"), b"abc"),
+        "no Length, no end of line": (written(b"", b"abcendstream"), b"abc"),
+        "no Length, two line feeds": (written(b"", b"abc\n\nendstream"), b"abc\n"),
+        "no Length, a space and a line feed": (written(b"", b"abc \nendstream"), b"abc "),
+        "no Length, a line feed and a space": (written(b"", b"abc\n endstream"), b"abc\n "),
+        "no Length, null bytes and a line feed": (written(b"", b"abc\0\0\nendstream"), b"abc\0\0"),
+        "a Length too short": (written(b"/Length 2", b"abc\r\nendstream"), b"abc"),
+        "a Length too long": (written(b"/Length 30", b"abc\r\nendstream"), b"abc"),
+        "a Length below zero": (written(b"/Length -1", b"abc\nendstream"), b"abc"),
+        "a Length that refers to no object": (
+            written(b"/Length 99 0 R", b"abc\n\nendstream"),
+            b"abc\n",
+        ),
+        "a Length that holds, of data ending in a line feed": (
+            written(b"/Length 4", b"abc\n\nendstream"),
+            b"abc\n",
+        ),
+        "a Length that takes in the end of line": (
+            written(b"/Length 5", b"abc\r\nendstream"),
+            b"abc\r\n",
+        ),
+        "no endstream, null bytes before endobj": (written(b"", b"abc\0\0"), b"abc\0\0"),
+        "no endstream, spaces before endobj": (written(b"", b"abc  "), b"abc  "),
+    }
+
+
 def main() -> int:
     failures = []
     if not issubclass(FilterParseError, PdfParseError):
         failures.append("FilterParseError is not a PdfParseError, so what tolerates one raises")
+    for name, (body, expected) in stream_ends().items():
+        try:
+            with PdfDocument.open(document(b"4 0 R", {4: stream(b"", FIRST), 6: body})) as opened:
+                read = opened.resolver.resolve(PdfReference(6, 0))
+                found = bytes(read.raw_data) if isinstance(read, PdfStream) else b"no stream"
+        except Exception as error:  # noqa: BLE001
+            failures.append(f"a stream with {name}: {type(error).__name__}: {error}")
+            continue
+        if found != expected:
+            failures.append(f"a stream with {name}: {found!r}, not {expected!r}")
     for name, (data, expected) in cases().items():
         try:
             with PdfDocument.open(data) as opened:
@@ -127,7 +179,10 @@ def main() -> int:
             found = f"{type(error).__name__}: {error}"
         if found != expected:
             failures.append(f"{name}: {found!r}, not {expected!r}")
-    print(f"{len(cases())} pages with something broken: {len(failures)} failures")
+    print(
+        f"{len(cases())} pages with something broken and {len(stream_ends())} streams without "
+        f"a Length to go by: {len(failures)} failures"
+    )
     for failure in failures:
         print(failure)
     return 1 if failures else 0

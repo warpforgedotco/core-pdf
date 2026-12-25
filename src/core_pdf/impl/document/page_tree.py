@@ -283,15 +283,22 @@ def discover_page_nodes(self: PdfDocument[Any]) -> Iterator[PageNode]:
         if score > 0:
             candidates.append((score, entry.offset, key >> 16, obj))
 
-    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
     pages_nodes.sort(key=lambda item: (-item[0], item[1], item[2]))
     inherited_sources = [node for _, _, _, node in pages_nodes]
+    # The score decides which of the objects that are one page is kept, not where the page
+    # comes: pages are in the order of the file, as they were found.
+    found = {id(page_dict): position for position, (_, _, _, page_dict) in enumerate(candidates)}
+    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+    kept: list[PdfDict] = []
     seen_signatures: set[tuple[object, ...]] = set()
     for _, _, _, page_dict in candidates:
         signature = self.recovered_page_signature(page_dict)
         if signature in seen_signatures:
             continue
         seen_signatures.add(signature)
+        kept.append(page_dict)
+    kept.sort(key=lambda page_dict: found[id(page_dict)])
+    for page_dict in kept:
         yield PageNode(page_dict, self.recovered_page_values(page_dict, inherited_sources))
 
 

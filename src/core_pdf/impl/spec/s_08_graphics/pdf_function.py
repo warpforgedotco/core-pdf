@@ -537,10 +537,24 @@ def compile_pdf_function(
         start_values = tuple(c0)
         deltas = tuple(c1[index] - c0[index] for index in range(count))
 
+        # 7.10.3: a Domain shall keep x from being negative when N is not an integer, and
+        # from being zero when N is negative. Where one does not, x ** N has no value for
+        # those inputs, and their outputs are zero, as MuPDF gives.
+        fractional = not float(exponent).is_integer()
+        valueless = (fractional and domain_min < 0) or (
+            exponent < 0 and domain_min <= 0 <= domain_max
+        )
+        zeros = (0.0,) * count
+
+        def no_power(value: float) -> bool:
+            return (value < 0 and fractional) or (value == 0 and exponent < 0)
+
         def evaluate_exponential(*inputs: float) -> tuple[float, ...]:
             if len(inputs) != 1:
                 raise ValueError("invalid exponential function input count")
             value = max(domain_min, min(domain_max, inputs[0]))
+            if valueless and no_power(value):
+                return zeros
             factor = math.pow(value, exponent)
             return tuple(
                 start_value + factor * delta
@@ -552,6 +566,19 @@ def compile_pdf_function(
 
         def batch_exponential(inputs: Any) -> Any:
             values = clamped_inputs(inputs, domain_min, domain_max)
+            if valueless:
+                listed = values.tolist()
+                without = [no_power(value) for value in listed]
+                factors = numpy.asarray(
+                    [
+                        0.0 if skipped else math.pow(value, exponent)
+                        for value, skipped in zip(listed, without, strict=True)
+                    ],
+                    dtype=numpy.float64,
+                )
+                outputs = starts + factors[:, None] * steps
+                outputs[without] = 0.0
+                return outputs
             if exponent == 1:
                 # math.pow(value, 1.0) is value.
                 factors = values

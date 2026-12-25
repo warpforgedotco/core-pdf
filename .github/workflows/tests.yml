@@ -303,7 +303,9 @@ jobs:
           $run/check_document_rewrite.py --incremental
           $run/check_document_rewrite.py --xref-stream
           $run/check_document_rewrite.py --incremental --xref-stream
+          $run/check_saved_files.py
           $run/check_encrypted_output.py
+          $run/check_encrypted_reads.py
           $run/check_pdf_mac.py
           $run/check_lazy_imports.py
           $run/check_impl_imports.py
@@ -315,7 +317,9 @@ jobs:
           $run/check_xref_recovery.py
           $run/check_xref_entries.py
           $run/check_damaged_streams.py
+          $run/check_filter_tolerance.py
           $run/check_diagnostics.py
+          $run/check_document_reads.py
           $run/check_object_writer.py
           $run/check_to_unicode_cmaps.py
           $run/check_glyph_run_capture.py

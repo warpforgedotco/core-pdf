@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from core_pdf.impl.base.types import PdfName, PdfString, Rectangle
+from core_pdf.impl.base.types import PdfString, Rectangle
 from core_pdf.impl.base.values import decode_pdf_text_string
 from core_pdf.impl.spec.s_07_syntax.types import PdfArray, PdfDict, PdfObject
 
@@ -57,10 +57,14 @@ class RawFormField:
     widget: PdfDict | None = None
     # Q, the field's or the nearest ancestor's down the Kids, as stored; None if none.
     quadding: object = None
+    # Ff and Opt, each the field's or the nearest ancestor's down the Kids, with the
+    # references to them and in them followed; None if none.
+    flag_bits: object = None
+    option_array: object = None
 
     @property
     def flags(self) -> int:
-        value = self.dict.get(PdfName.of("Ff"), 0)
+        value = self.flag_bits
         return int(value) if isinstance(value, int) else 0
 
     @property
@@ -77,11 +81,15 @@ class RawFormField:
 
     @property
     def options(self) -> tuple[str, ...]:
-        value = self.dict.get(PdfName.of("Opt"), ())
+        """The options as a reader shows them. ISO 32000-2 12.7.5.4: an option is a text
+        string, or an array of its export value and the text displayed for it."""
+        value = self.option_array
         if not isinstance(value, list):
             return ()
         result: list[str] = []
         for item in value:
+            if isinstance(item, list) and item:
+                item = item[-1]
             if isinstance(item, PdfString):
                 try:
                     result.append(decode_pdf_text_string(item.data))

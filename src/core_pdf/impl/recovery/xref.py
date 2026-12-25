@@ -13,7 +13,11 @@ from core_pdf.impl.base.exceptions import PdfParseError
 from core_pdf.impl.base.types import PdfByteBuffer
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.graphics.stream_decoding import decode_stream_data
-from core_pdf.impl.recovery.lexer import PdfLexer, matches_keyword_with_one_substitution
+from core_pdf.impl.recovery.lexer import (
+    PdfLexer,
+    matches_keyword_with_one_substitution,
+    stream_data_end,
+)
 from core_pdf.impl.recovery.policy import RecoveryMode
 from core_pdf.impl.spec.s_07_filters.codecs import bounded_inflate
 from core_pdf.impl.spec.s_07_syntax import xref
@@ -442,7 +446,7 @@ class XRefScanner(xref.XRefScanner):
             endstream = lexer.find_stream_end(data_start)
             if endstream < data_start or lexer.find_object_end(endstream + 9) < 0:
                 return None
-            raw_data = data[data_start:endstream]
+            raw_data = data[data_start : stream_data_end(data, data_start, endstream)]
         return dict_obj, raw_data
 
     @staticmethod
@@ -488,9 +492,24 @@ class XRefScanner(xref.XRefScanner):
         parsed_streams: dict[int, tuple[int, PdfStream]] = {}
         # A stream's Length may refer to an object not found yet. It is left unresolved, and the
         # stream ends at its endstream, rather than the stream lost for want of its length.
+        # An object whose dictionary, array or stream is followed by something other than
+        # endobj is kept, as the resolver keeps one a table names, when its header starts a
+        # line: qpdf and poppler rebuild a table from the headers that start a line, whatever
+        # ends their objects. One elsewhere in a line that does not end as an object does
+        # is not known to be one.
+        unterminated = False
+
+        def note_unterminated(_number: int, _generation: int) -> None:
+            nonlocal unterminated
+            unterminated = True
+
         lexer = PdfLexer(
-            data, reference_resolver=lambda _reference: None, semantic_context=semantic_context
+            data,
+            reference_resolver=lambda _reference: None,
+            semantic_context=semantic_context,
+            mode=RecoveryMode.RESOLVING,
         )
+        lexer.on_unterminated_object = note_unterminated
         search_pos = 0
         scan_end = len(data)
         if stop_at_first_trailer:
@@ -515,6 +534,7 @@ class XRefScanner(xref.XRefScanner):
                 continue
             offset, obj_num, gen_num = parsed_header
             lexer.rewind(offset)
+            unterminated = False
             try:
                 obj = lexer.parse_indirect_object()
             except Exception:
@@ -524,20 +544,22 @@ class XRefScanner(xref.XRefScanner):
                 ):
                     break
                 continue
+            if unterminated and not starts_line(data, offset):
+                continue
             if stop_at_first_trailer and not isinstance(obj, PdfStream):
                 stream_marker = bare_stream_marker(data, offset, marker, scan_end)
                 if stream_marker >= 0 and data.find(b"endstream", stream_marker + 6, scan_end) < 0:
                     break
-            if parsed_objects is not None and not isinstance(obj, PdfStream):
+            # One read past something other than endobj is left for the resolver to read,
+            # which notes it as it does one a table names.
+            if parsed_objects is not None and not isinstance(obj, PdfStream) and not unterminated:
                 parsed_objects[offset] = obj
             early_stream_end = (
                 isinstance(obj, PdfStream)
                 and data.find(b"endstream", offset, max(offset, lexer.pos - 9)) >= 0
             )
-            if (
-                not early_stream_end
-                and lexer.pos >= 6
-                and data[lexer.pos - 6 : lexer.pos] == b"endobj"
+            if not early_stream_end and (
+                unterminated or (lexer.pos >= 6 and data[lexer.pos - 6 : lexer.pos] == b"endobj")
             ):
                 search_pos = max(search_pos, lexer.pos)
             if obj_num >= 10000000:
@@ -726,6 +748,14 @@ def bare_stream_marker(data: PdfByteBuffer, offset: int, marker: int, scan_end: 
     prefix = data[marker + 3 : stream_marker]
     uncommented = b"\n".join(line.split(b"%", 1)[0] for line in prefix.splitlines())
     return -1 if uncommented.strip() else stream_marker
+
+
+def starts_line(data: PdfByteBuffer, offset: int) -> bool:
+    """Whether only spaces and tabs stand between offset and the start of its line."""
+    pos = offset - 1
+    while pos >= 0 and data[pos] in (9, 32):
+        pos -= 1
+    return pos < 0 or data[pos] in (10, 13)
 
 
 def find_eof_marker(data: PdfByteBuffer) -> int:

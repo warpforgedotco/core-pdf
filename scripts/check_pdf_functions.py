@@ -27,6 +27,10 @@ their colours. This checks it in two ways.
   rendered with the batch forms and without them.
   Every pixel must be the same.
 
+It also checks the outputs ISO 32000-2 7.10 fixes for functions outside the random ones'
+reach (RULES): a Range clips an exponential or a stitching function's outputs, and an input
+its exponent has no value for gives zeros, not an error.
+
 uv run --all-packages python scripts/check_pdf_functions.py [random functions]
 """
 
@@ -635,6 +639,112 @@ def check_function(function: object, rows: Inputs) -> tuple[int, list[str]]:
     return compared, problems
 
 
+LINE = {"FunctionType": 2, "Domain": [0.0, 1.0], "C0": [0.0], "C1": [1.0], "N": 1.0}
+STEEP = {"FunctionType": 2, "Domain": [0.0, 1.0], "C0": [10.0], "C1": [20.0], "N": 1.0}
+# Functions whose outputs ISO 32000-2 7.10 fixes, as graphics.functions compiles them: the
+# function, its inputs and their outputs. A Range clips an exponential or a stitching
+# function's outputs (7.10.1). Where a Domain lets in an input its exponent has no value for,
+# a negative one under an N that is no integer or zero under a negative N (7.10.3), the
+# outputs are zero, and the Range clips those too. A Range with too few pairs is not used.
+RULES: list[tuple[str, dict[str, Any], list[float], list[tuple[float, ...]]]] = [
+    (
+        "an exponential function's Range",
+        {**LINE, "C1": [2.0], "Range": [0.0, 1.0]},
+        [0.25, 0.5, 1.0],
+        [(0.5,), (1.0,), (1.0,)],
+    ),
+    (
+        "a stitching function's Range",
+        {
+            "FunctionType": 3,
+            "Domain": [0.0, 1.0],
+            "Functions": [LINE, STEEP],
+            "Bounds": [0.5],
+            "Encode": [0.0, 1.0, 0.0, 1.0],
+            "Range": [0.0, 5.0],
+        },
+        [0.25, 0.75],
+        [(0.5,), (5.0,)],
+    ),
+    (
+        "a stitching function's Range, its Bounds out of order",
+        {
+            "FunctionType": 3,
+            "Domain": [0.0, 1.0],
+            "Functions": [LINE, STEEP],
+            "Bounds": [0.0],
+            "Encode": [0.0, 1.0, 0.0, 1.0],
+            "Range": [0.0, 5.0],
+        },
+        [0.5],
+        [(5.0,)],
+    ),
+    ("zero under a negative N", {**LINE, "N": -1.0}, [0.0, 0.5], [(0.0,), (2.0,)]),
+    (
+        "a negative input under an N of 0.5",
+        {**LINE, "Domain": [-1.0, 1.0], "N": 0.5},
+        [-0.5, 0.25],
+        [(0.0,), (0.5,)],
+    ),
+    (
+        "a negative input under an N of 0.5, and a Range",
+        {**LINE, "Domain": [-1.0, 1.0], "N": 0.5, "Range": [0.25, 1.0]},
+        [-0.5, 0.0625, 1.0],
+        [(0.25,), (0.25,), (1.0,)],
+    ),
+    (
+        "a Range with fewer pairs than outputs",
+        {**LINE, "C0": [0.0, 0.0], "C1": [2.0, 2.0], "Range": [0.0, 1.0]},
+        [1.0],
+        [(2.0, 2.0)],
+    ),
+]
+# A page under a shading whose function's Domain runs from -1 under an N of 0.5: the half
+# with a value is drawn, and the shading is not dropped.
+VALUELESS_PAGE = (
+    b"<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 200 0] /Domain [-1 1] "
+    b"/Function << /FunctionType 2 /Domain [-1 1] /C0 [0 0 1] /C1 [0 0 1] /N 0.5 >> >>"
+)
+
+
+def check_rules() -> list[str]:
+    """The functions of RULES, one input at a time and as a batch, and VALUELESS_PAGE."""
+    problems = []
+    for label, function, inputs, expected in RULES:
+        try:
+            evaluate = graphics_functions.compile_pdf_function(function)
+            found = [evaluate(value) for value in inputs]
+            batch = batch_evaluator(evaluate)
+            together = (
+                None
+                if batch is None
+                else [tuple(row) for row in batch(numpy.asarray(inputs)).tolist()]
+            )
+        except (TypeError, ValueError, ArithmeticError) as error:
+            problems.append(f"rule: {label} raised {type(error).__name__}: {error}")
+            continue
+        if found != expected:
+            problems.append(f"rule: {label} gives {found}, not {expected}")
+        if together is not None and together != expected:
+            problems.append(f"rule: {label} gives {together} as a batch, not {expected}")
+    source = page_with(
+        b"/Shading << /S 5 0 R >>",
+        b"1 0 0 rg 0 0 200 200 re f q 0 0 200 200 re W n /S sh Q",
+        [VALUELESS_PAGE],
+    )
+    with PdfDocument(source) as pdf:
+        image = pdf.pages[0].render().rasterize()
+        pixels = numpy.frombuffer(bytes(image.pixels), dtype=numpy.uint8)
+        row = pixels.reshape(image.height, image.width, -1)[image.height // 2]
+        right = tuple(int(value) for value in row[image.width * 3 // 4, :3])
+        contexts = sorted({diagnostic.context for diagnostic in pdf.diagnostics})
+    if right != (0, 0, 255):
+        problems.append(f"rule: the half of the shading with a value is {right}, not blue")
+    if contexts != ["function"]:
+        problems.append(f"rule: the shading's diagnostics are of {contexts}, not the function")
+    return problems
+
+
 def stream(dictionary: bytes, data: bytes) -> bytes:
     return b"<< " + dictionary + b" /Length %d >>\nstream\n" % len(data) + data + b"\nendstream"
 
@@ -934,6 +1044,7 @@ def main(argv: list[str]) -> int:
             compared += found
             problems += issues
     problems += check_bit_depths()
+    problems += check_rules()
     found, issues = check_wide_sampled(random)
     compared += found
     problems += issues

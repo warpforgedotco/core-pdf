@@ -9,8 +9,10 @@ PdfDocument lists them as its methods.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from core_pdf.impl.base.diagnostics import MALFORMED, Diagnostics
 from core_pdf.impl.base.exceptions import PdfDecryptionError, PdfUnsupportedError
 from core_pdf.impl.base.types import PdfName, PdfReference, PdfString
 from core_pdf.impl.base.values import recover_pdf_name
@@ -119,14 +121,30 @@ def crypt_filter_length_in_bytes(crypt_filter: PdfDict) -> PdfDict:
     return normalized
 
 
-def reader_decipher(decipher: Decipher | None) -> Decipher | None:
-    """decipher as the reader's object parser uses it. A string the cipher cannot decrypt
-    (shorter than an AES initialization vector and block, as the empty strings some writers
-    leave unencrypted are, not a whole number of blocks, or wrongly padded) is taken as it
-    is written, so that the object holding it is read. A stream is not excused, and the
-    security handler itself, which a caller may ask to decrypt, stays exact."""
+# The least an AES-CBC string or stream holds: an initialization vector and a block.
+AES_CBC_MINIMUM = 32
+AES_BLOCK = 16
+
+
+def reader_decipher(
+    decipher: Decipher | None, diagnostics: Diagnostics | None = None
+) -> Decipher | None:
+    """decipher as the reader's object parser uses it: what the cipher refuses is read as
+    other readers read it and recorded in diagnostics, so that the object holding it, and
+    the page using it, are read.
+
+    A stream that is not an initialization vector and whole blocks, or is wrongly padded,
+    gives what decrypts of it (qpdf and poppler do the same): its whole blocks, with the
+    padding left on when it is not valid, and nothing when there is no block. A string of
+    whole blocks that is wrongly padded gives the same. A string that cannot be AES
+    ciphertext at all (shorter than an initialization vector and a block, or not a whole
+    number of blocks) is taken as it is written, as MuPDF takes it: it holds no plaintext
+    to find, and the strings writers leave unencrypted, the empty one above all, stay
+    readable. AES-GCM data that fails its tag is not excused, and the security handler
+    itself, which a caller may ask to decrypt, stays exact."""
     if decipher is None:
         return None
+    salvage = getattr(getattr(decipher, "__self__", None), "decrypt_damaged", None)
 
     def tolerant(
         object_number: int, generation_number: int, data: bytes, attrs: PdfDict | None
@@ -135,9 +153,31 @@ def reader_decipher(decipher: Decipher | None) -> Decipher | None:
             return decipher(object_number, generation_number, data, attrs)
         except PdfDecryptionError:
             # A string is deciphered with no dictionary, a stream with its own.
-            if attrs is None:
+            is_string = attrs is None
+            if is_string and (len(data) < AES_CBC_MINIMUM or len(data) % AES_BLOCK):
+                if data and diagnostics is not None:
+                    diagnostics.record(
+                        MALFORMED,
+                        "encryption",
+                        "a string too short or too uneven to be encrypted was read as written",
+                    )
                 return data
-            raise
+            salvaged = (
+                None if salvage is None else salvage(object_number, generation_number, data, attrs)
+            )
+            if salvaged is None:
+                if is_string:
+                    return data
+                raise
+            if diagnostics is not None:
+                what = "string" if is_string else "stream"
+                diagnostics.record(
+                    MALFORMED,
+                    "encryption",
+                    f"object {object_number}: an encrypted {what} is not whole padded "
+                    "AES blocks, and what decrypts of it was read",
+                )
+            return salvaged
 
     return tolerant
 
@@ -216,7 +256,7 @@ def negotiate_security(self: PdfDocument[Any], password: str | bytes) -> None:
 
     for attempt in range(2):
         self.init_security(password)
-        self.resolver.decipher = reader_decipher(self.decipher)
+        self.resolver.decipher = reader_decipher(self.decipher, self._diagnostics)
         self._standards = discover_document_standards(header, self.resolver, self.trailer_dict)
         self._standards = preserve_historical_version(
             self._standards,
@@ -268,4 +308,11 @@ def init_security(self: PdfDocument[Any], password: str | bytes) -> None:
         self.resolver,
         password,
         handler_factory=create_recovered_security_handler,
+        unverified=partial(
+            self._diagnostics.record,
+            MALFORMED,
+            "pdf-mac",
+            "bit 13 of /P is zero, which calls for a PDF MAC, and the file has none: "
+            "it was read unverified",
+        ),
     )

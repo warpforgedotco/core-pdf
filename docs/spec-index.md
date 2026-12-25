@@ -129,7 +129,7 @@ Features a version introduced, which core reads whatever version a document decl
 | ADBE/1.7/3 | AES-256 revision-5 decryption | `core_pdf.impl.spec.s_07_security.standard.compute_password_hash` |
 | ADBE/1.7/5 | ColorDodge and ColorBurn revised component blending | `core_pdf.impl.spec.s_11_transparency.blend.revised_blending` |
 | ISO_/2.0/32003:2023 | AES-256-GCM revision-7 decryption | `core_pdf.impl.spec.s_07_security.standard.supported_revisions_for_version` |
-| ISO_/2.0/32004:2024 | standalone PDF MAC verification | `core_pdf.impl.spec.s_07_security.pdf_mac.validate_pdf_mac_if_present` |
+| ISO_/2.0/32004:2024 | standalone PDF MAC verification | `core_pdf.impl.spec.s_07_security.pdf_mac.requires_pdf_mac`, `core_pdf.impl.spec.s_07_security.pdf_mac.validate_pdf_mac_if_present` |
 
 ## Profiles
 
@@ -398,6 +398,7 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - `core_pdf.impl.crypto.pdf_mac`: the PDF MAC token, a CMS AuthenticatedData (RFC 5652), and its key unwrapping
 - `core_pdf.impl.spec.s_07_security.pdf_mac`: finding and checking the PDF MAC token of an encrypted document
 - `core_pdf.impl.spec.s_07_security.pdf_mac.validate_pdf_mac_if_present`: PDF MAC integrity protection
+- 5.1.2 `core_pdf.impl.spec.s_07_security.pdf_mac.requires_pdf_mac`: a zero bit 13 of /P requires a PDF MAC in a document that declares the extension
 
 ### Embedded standards
 

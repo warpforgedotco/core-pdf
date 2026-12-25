@@ -46,6 +46,17 @@ objects and old revisions are dropped. `save_incremental` appends changed object
 original bytes, so signatures survive, but earlier data stays in the file. Use `save` when
 removing data.
 
+A stream is always an object of its own (ISO 32000-2 7.3.8). The resolver puts the stream that
+a /DecodeParms entry names, such as a JBIG2 image's /JBIG2Globals, into the dictionary that
+names it, and a caller may put a stream inside any value. A save writes each of them as an
+object and a reference: the file's own reference while the stream is still what the file has
+there, otherwise a new number. `scripts/check_saved_files.py` checks this and the other rules
+here on what a save writes.
+
+A real is written without an exponent, keeps a fraction digit when it is past the 32-bit
+integers, so that it reads back as a real, and is never larger than the largest real a file
+may hold.
+
 ### Cross-reference sections
 
 Writers use a classic xref table unless told otherwise. `save(xref_stream=True)` writes an xref
@@ -55,6 +66,15 @@ a file that ends in an xref stream must use one (ISO 32000-2 7.5.8.4), so it doe
 classic table too. On a damaged file, whose old sections do not read, the update's stream lists
 every object and has no /Prev, so the output is readable without recovery. Streams are stored without a filter, and their field widths fit the file.
 Object streams are not written. `SavedPdf.xref_stream` states which kind a save produced.
+
+An update that changes only the trailer still writes a table with a subsection, the entry of
+object 0, since readers reject a table without one. A trailer entry that an update removes is
+written as null: pypdf and core fill the entries a trailer lacks from earlier trailers, and
+null, which means the same as leaving the entry out, tells them it is gone.
+
+When bytes come before a file's `%PDF-` header and its offsets count from the header, as qpdf,
+Poppler and MuPDF count them, an update's offsets count from the header too. A full rewrite
+starts at the header and keeps its version.
 
 ### PdfWriter
 
@@ -141,10 +161,14 @@ by accident: nobody loses protection without asking for it, and each save says w
   `bytes` with `incremental`, `encrypted`, `encryption` (the algorithm's name, or `None`) and
   `removed`, the objects the source reached and the save no longer does. A full rewrite leaves
   them out, so it lists none; an incremental update leaves them readable, so it names them.
-- **Some saves are refused.** A file with a PDF MAC (`/AuthCode`, or /P demanding one) keeps
+- **Some saves are refused.** A file with a PDF MAC (`/AuthCode`) keeps
   its encryption only if the MAC is rebuilt, and core-pdf does not make MACs, so `save()` and
   `save_incremental()` raise `PdfUnsupportedError`. `encryption="decrypt"` or `NewEncryption`
   still work, and the output has no MAC. Editing the encryption dictionary is refused too.
+  A zero bit 13 of `/P` asks for a MAC only in a file that uses ISO/TS 32004: one with a
+  `/KDFSalt`, or whose catalog declares the extension. Such a file without its MAC is not
+  opened. In any other file bit 13 is a reserved bit, which ISO 32000-2 7.6.4.2 has readers
+  ignore, so a file whose writer cleared the reserved bits opens and saves as any other.
 - **Passwords and keys are not kept in the open.** `PdfDocument` does not hold the password.
   The file key stays in the handler, as reading needs it, and is left out of `repr`, as are
   the passwords in `NewEncryption`.
@@ -166,8 +190,10 @@ Limits worth knowing:
   incremental update must reuse it. Use AES, or a `NewEncryption` full rewrite, for such edits.
 - A full rewrite decrypts and re-encrypts. Under AES each string and stream gets a new IV, so
   ciphertext changes although content does not. `save_incremental` keeps it byte for byte.
-- CBC and RC4 do not detect tampering with content. A wrong /Perms and a damaged AES padding
-  or GCM tag are refused; a flipped RC4 byte is not detectable by anyone.
+- CBC and RC4 do not detect tampering with content. A wrong /Perms and a damaged GCM tag are
+  refused. Damaged AES-CBC padding is not a sign of tampering: reading gives what decrypts
+  and records it in `PdfDocument.diagnostics`, while the handler's own `decrypt` refuses it.
+  A flipped RC4 byte is not detectable by anyone.
 - Public-key (`Adobe.PubSec`) encryption is not supported, for reading or writing.
 
 ## Milestones

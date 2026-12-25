@@ -8,7 +8,18 @@ top-level object of the upstream test PDFs with both lexers, then objects genera
 cases where the recovery reader and the strict lexer part ways (invalid and null name escapes,
 non-canonical references, string escapes and line ends, malformed numbers, hex strings, stray
 keywords, repeated keys, truncation), and fails on the first value, end position or error that
-differs.
+differs. Each of those cases is also read alone, in an array and in a dictionary, so that none
+depends on what the generator happens to draw.
+
+The tolerant lexer notes which objects its scanner read as the strict one would, and a save
+takes those without reading them again. Each case is read with it too, and what it notes as
+a strict read must be what the strict lexer gives: a line feed and then a carriage return
+in a string (two ends of line, ISO 32000-2 7.2.3, which the tolerant reader takes as one) and
+a real past the largest a file may hold (which it reads as that largest) are not.
+
+What a lexer raises on bad bytes is a PdfParseError: arrays and dictionaries nested thousands
+deep are read with the spec's lexer, the strict one and the tolerant one, and none may raise
+anything else, the RecursionError of its own descent included.
 
 uv run --all-packages python scripts/check_strict_object_scanner.py [generated objects]
 """
@@ -22,6 +33,7 @@ from typing import Any
 
 from core_pdf import PdfDocument
 from core_pdf.impl.base.types import PdfReference
+from core_pdf.impl.recovery.lexer import PdfLexer as TolerantPdfLexer
 from core_pdf.impl.recovery.lexer import StrictPdfLexer
 from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
@@ -36,17 +48,27 @@ CORPUS = (
 STRINGS = (
     b"(plain)", b"(a\\nb)", b"(\\r\\n)", b"(\\101\\7\\0012)", b"(\\q)", b"(a\\\r\nb)",
     b"(a\\\rb)", b"(\\\nx)", b"(nested (paren) ok)", b"(\\(x)", b"(unbalanced", b"(\r\n)",
-    b"(\r)", b"(\\8)", b"()",
+    b"(\r)", b"(\\8)", b"()", b"(a\n\rb)", b"(a\\\n\rb)", b"(\n\r)", b"(\r\n\r)",
 )  # fmt: skip
 NUMBERS = (
     b"0", b"-0", b"+5", b"-.5", b".5", b"5.", b"1.2.3", b"--5", b"+-1", b"00012", b"3.14159",
     b"1e5", b"-", b"+", b".", b"12345678901234567890", b"-0.0", b"1_0",
+    # Reals past the largest a file may hold: one a double holds, and those it does not.
+    b"9" * 45 + b".0", b"-" + b"9" * 45 + b".5", b"9" * 400 + b".0", b"-" + b"9" * 400 + b".",
+    b"340282346638528860000000000000000000000.0", b"340282346638528870000000000000000000000.0",
 )  # fmt: skip
 NAMES = (b"/A", b"/Type", b"/A#20B", b"/A#2", b"/A#GG", b"/A#00", b"/#41", b"/", b"/Contents")
 HEX = (b"<41>", b"<4142 43>", b"<414>", b"<>", b"< 4 1 >", b"<4G>", b"<41\n42>")
 KEYWORDS = (b"true", b"false", b"null", b"obj", b"R", b"endobj", b"foo", b"stream", b"Null")
 SPACES = (b" ", b"\n", b"\r\n", b"\t", b"\x0c", b"\x00", b"%comment\n", b"")
 TAILS = (b"\nendobj\n", b" endobj", b"endobj", b"\nstream\r\nxx\nendstream\nendobj", b"")
+# Arrays and dictionaries nested past what the interpreter's stack holds.
+DEEP = (
+    b"[" * 3000 + b"]" * 3000,
+    b"<</A" * 3000 + b" 1" + b">>" * 3000,
+    b"<</A[" * 3000 + b"]>>" * 3000,
+    b"[<</A" * 3000,
+)
 
 
 def canonical(value: Any) -> Any:
@@ -92,6 +114,27 @@ def generated(rng: random.Random, depth: int = 0) -> bytes:
     return b"<<" + rng.choice(SPACES).join(entries) + rng.choice((b">>", b">>", b">>", b">", b""))
 
 
+def each_case() -> list[bytes]:
+    """Every case alone, in an array and in a dictionary, with each ending."""
+    values = (*STRINGS, *NUMBERS, *NAMES, *HEX, *KEYWORDS)
+    bodies = [
+        body for value in values for body in (value, b"[" + value + b"]", b"<</A " + value + b">>")
+    ]
+    return [b"1 0 obj\n" + body + tail for body in bodies for tail in TAILS]
+
+
+def strict_read(data: bytes) -> tuple[Any, ...] | None:
+    """What the tolerant lexer notes as read the way the strict lexer reads, if it does."""
+    lexer = TolerantPdfLexer(data)
+    reads = lexer.strict_reads = {}
+    try:
+        lexer.parse_indirect_object(expected_reference=PdfReference(1, 0))
+    except PdfParseError:
+        return None
+    read = reads.get(0)
+    return None if read is None else ("ok", canonical(read[3]), read[2])
+
+
 def main(argv: list[str]) -> int:
     count = int(argv[0]) if argv else 30000
     differences: list[str] = []
@@ -119,7 +162,26 @@ def main(argv: list[str]) -> int:
         data = b"1 0 obj\n" + generated(rng) + rng.choice(TAILS)
         if outcome(PdfLexer(data), 0, reference) != outcome(StrictPdfLexer(data), 0, reference):
             differences.append(repr(data[:160]))
-    summary = f"{objects} objects from {len(paths)} files and {count} generated"
+    cases = each_case()
+    for data in cases:
+        strict = outcome(PdfLexer(data), 0, reference)
+        if strict != outcome(StrictPdfLexer(data), 0, reference):
+            differences.append(repr(data[:160]))
+        noted = strict_read(data)
+        if noted is not None and noted != strict:
+            differences.append(f"noted as a strict read: {data[:160]!r}")
+    for body in DEEP:
+        data = b"1 0 obj\n" + body + b"\nendobj\n"
+        for lexer_type in (PdfLexer, StrictPdfLexer, TolerantPdfLexer):
+            read = outcome(lexer_type(data), 0, reference)
+            if read[0] == "raised":
+                differences.append(
+                    f"{lexer_type.__module__}.{lexer_type.__name__} on {data[:24]!r}: {read[1:]}"
+                )
+    summary = (
+        f"{objects} objects from {len(paths)} files, {count} generated and "
+        f"{len(cases) + len(DEEP)} cases"
+    )
     print(f"{summary}: {len(differences)} differ")
     for difference in differences[:5]:
         print(difference)

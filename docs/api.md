@@ -15,6 +15,11 @@ with PdfDocument.open("document.pdf") as document:
 structured `Page`. `structured_document` and `structured_view` are property forms of
 the same calls.
 
+A document without pages extracts to a `Document` with none, and `extract_images()` gives
+nothing; a selection that names a page it lacks raises `IndexError`, and one that names no
+page raises `ValueError`. Once a document is closed, `pages`, `page_count()` and the
+extraction calls raise `PdfDocumentClosedError`.
+
 ## Page coordinates and physical size
 
 `PdfPage`'s boxes, a page program's records and raster crop arguments use the PDF's
@@ -139,7 +144,24 @@ contexts are `font-program` (its program or one of the program's tables), `font-
 program's character map), `glyph` (one glyph's outline), `tounicode`, `encoding` and `cmap`
 (a CMap that is either). `page-box` is a page's MediaBox or CropBox, `text` is text
 placed where no layout can use it, and `shading` is a shading with a colour that could not
-be found, which is painted up to that colour. The kinds:
+be found, which is painted up to that colour. `encryption` is AES data that is not an
+initialization vector and whole padded blocks: a stream gives what decrypts of it (its whole
+blocks, with padding that is not valid left on, or nothing), as does a string of whole blocks,
+and a string too short or too uneven to be ciphertext is read as it is written. AES-GCM data
+that fails its tag is not read: the error is raised. `pdf-mac` is an AES-256 file whose `/P`
+has a zero bit 13, which ISO/TS 32004 reads as calling for a PDF MAC, and that has none: it is
+opened, since nothing in it says whether it was written so or its MAC was taken off. `stream`
+is stream data that breaks a rule of its filter and is read as other readers read it: LZW data
+with no clear code at its start or when its table is full, predictor data with bytes after its
+last whole row, ASCII85 data that ends in half an end marker. `function` is a function with a
+`Range` of too few pairs for its outputs, which is not used, or an exponential function whose
+`Domain` has inputs its exponent gives no value (a negative one under an `N` that is no
+integer, zero under a negative `N`), whose outputs are zero. A CCITT image whose two-
+dimensional rows start on byte boundaries (`EncodedByteAlign` with a `K` other than 0) is not
+decoded row by row: it has an `unreadable` diagnostic of `image`, and its rows after the first
+may be wrong. `object-stream` is an object stream that could not be decoded, whose objects are
+left out: a page among them is not in the document, and a font among them leaves its text read
+without it. The kinds:
 
 - `malformed`: the file breaks a rule of its format and was read as other readers read it,
   which may lose nothing (a colour set with `sc` in a space that calls for `scn`) or may
@@ -339,7 +361,7 @@ documented next to their strict implementations. Spec reports malformed input ra
 than repairing it, except where a referenced standard prescribes a fallback, and it is
 not a complete conformance validator.
 
-Core requires `core-pdf-cythonized>=0.1.7,<0.2.0`, which carries compiled kernels with
+Core requires `core-pdf-cythonized>=0.1.8,<0.2.0`, which carries compiled kernels with
 no pure-Python fallback, so core needs a wheel for the target platform or a C compiler at
 install time. The referenced-standard kernels for the PostScript calculator, JBIG2,
 ciphers and PDF MAC, and the Adobe font formats with their CMap data ship inside

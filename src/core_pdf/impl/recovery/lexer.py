@@ -573,14 +573,16 @@ class PdfLexer(ScannedLexer):
     def recover_stream_data(
         self, data_start: int, *, preferred: int | None = None
     ) -> bytes | memoryview | None:
+        data = self.raw_data
         endstream_pos = self.find_stream_end(data_start, preferred=preferred)
         if endstream_pos >= 0:
             self.rewind(endstream_pos)
-            return self.raw_data[data_start:endstream_pos]
+            return data[data_start : stream_data_end(data, data_start, endstream_pos)]
+        # Without an endstream the data ends where endobj stands in its place.
         endobj_pos = self.find_object_end(data_start)
         if endobj_pos >= 0:
             self.rewind(endobj_pos)
-            return self.raw_data[data_start:endobj_pos].tobytes().rstrip(WHITESPACE)
+            return data[data_start : stream_data_end(data, data_start, endobj_pos)]
         return None
 
     def find_keyword_candidate(
@@ -703,6 +705,23 @@ class PdfLexer(ScannedLexer):
                 end += 1
             return end if end < self.data_len and data[end] in (10, 13) else start + 1
         return start
+
+
+def stream_data_end(data: PdfByteBuffer | memoryview, start: int, keyword: int) -> int:
+    """Where the data of a stream that starts at start ends, its endstream being at keyword
+    and its Length of no use.
+
+    ISO 32000-2 7.3.8.1 puts an end-of-line marker between the data and endstream, which
+    is not part of the data: one marker before the keyword is left out, as MuPDF leaves it,
+    and whatever is before that is data, a white-space byte or another end of line too.
+    """
+    end = keyword
+    # A line feed, a carriage return, or the one after the other.
+    if end > start and data[end - 1] == 10:
+        end -= 1
+    if end > start and data[end - 1] == 13:
+        end -= 1
+    return end
 
 
 def matches_keyword_with_one_substitution(

@@ -22,7 +22,6 @@ from core_pdf.impl.spec.exceptions import (
     PdfPasswordError,
     PdfUnsupportedError,
 )
-from core_pdf.impl.spec.s_07_filters.decode_spec import normalize_stream_decode_spec
 from core_pdf.impl.spec.s_07_syntax.types import PdfDict
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import (
     coerce_to_bytes,
@@ -33,6 +32,7 @@ from core_pdf.impl.spec.s_07_syntax_primitives.coercion import (
 from core_pdf.impl.spec.types import MISSING, PdfReference
 lazy from core_pdf.impl.crypto.ciphers import (
     aes_cbc_decrypt,
+    aes_cbc_decrypt_damaged,
     aes_cbc_encrypt,
     aes_ecb_decrypt,
     aes_gcm_decrypt,
@@ -61,7 +61,8 @@ SASLPREP_PROHIBITED: tuple[tuple[Callable[[str], bool], str], ...] = (
     (stringprep.in_table_a1, "unassigned code point"),
 )
 
-SUPPORTED_RC4_KEY_BITS = (40, 56, 64, 80, 128)
+# ISO 32000-2 Table 20: the Length of a V 2 key is a multiple of 8 from 40 to 128.
+SUPPORTED_RC4_KEY_BITS = tuple(range(40, 129, 8))
 REVISION_3_PERMISSION_BITS = (9, 10, 11, 12)
 PDF_MAC_PERMISSION_BIT = 13
 PDF_MAC_PERMISSION_MASK = 1 << (PDF_MAC_PERMISSION_BIT - 1)
@@ -159,6 +160,27 @@ class StandardSecurityHandler:
             case "AESV4":
                 return aes_gcm_decrypt(self.file_key, data)
 
+    def decrypt_damaged(
+        self,
+        object_number: int,
+        generation_number: int,
+        data: bytes,
+        attrs: PdfDict | None = None,
+        name: str | None = None,
+    ) -> bytes | None:
+        """What decrypts of data that decrypt refused: under AES-CBC, the whole blocks after
+        the initialization vector, with padding that is not valid left on. None under a
+        method with nothing to salvage: AES-GCM authenticates what it decrypts, and data
+        that fails its tag is not to be used."""
+        match self.crypt_method(attrs, name):
+            case "AESV2":
+                key = self.object_key(object_number, generation_number, b"sAlT")
+            case "AESV3":
+                key = self.file_key
+            case _:
+                return None
+        return aes_cbc_decrypt_damaged(key, data)
+
     def object_key(self, object_number: int, generation_number: int, extra: bytes = b"") -> bytes:
         seed = (
             self.file_key
@@ -246,6 +268,9 @@ def parse_config(
     if permissions < 0:
         permissions += 1 << 32
 
+    # Whether bit 13 is zero where ISO 32004 reads it. Only a document that uses that
+    # extension requires a MAC by it (pdf_mac.requires_pdf_mac): in any other, bit 13 is one
+    # of the reserved bits a reader ignores (ISO 32000-2 7.6.4.2), which some writers clear.
     pdf_mac_supported_version = version in (5, 6)
     pdf_mac_required = pdf_mac_supported_version and not (permissions & PDF_MAC_PERMISSION_MASK)
 
@@ -285,9 +310,7 @@ def parse_config(
                 raise ValueError(f"invalid V=1 encryption key length: {length_bits}")
         case 2:
             if length_bits not in SUPPORTED_RC4_KEY_BITS:
-                raise ValueError(
-                    f"unsupported legacy RC4 key length for the cryptography backend: {length_bits}"
-                )
+                raise ValueError(f"invalid V=2 encryption key length: {length_bits}")
         case 4:
             if length_bits != 128:
                 raise ValueError(f"invalid V=4 encryption key length: {length_bits}")
@@ -317,8 +340,6 @@ def parse_config(
         raw_kdf_salt = params.get("KDFSalt", MISSING)
         if raw_kdf_salt is not MISSING:
             kdf_salt = required_bytes(params, "KDFSalt", 32)
-        if pdf_mac_required and kdf_salt is None:
-            raise ValueError("PDF MAC requires a 32-byte KDFSalt")
     elif params.get("KDFSalt", MISSING) is not MISSING:
         raise ValueError("KDFSalt requires encryption algorithm V >= 5")
 
@@ -441,14 +462,26 @@ def stream_crypt_filter_name(attrs: PdfDict, default_filter: str) -> str:
         for key, value in attrs.items()
     ):
         return default_filter
-    spec = normalize_stream_decode_spec(attrs)
-    crypt_indexes = [index for index, step in enumerate(spec.steps) if step.name == "Crypt"]
+    # Only the Crypt filter and its own parameters are looked for. What else the two
+    # entries hold, and whether they agree in length, is for whatever decodes the stream:
+    # a stream is decrypted whether or not its filters can then be applied.
+    raw_filters = attrs.get("Filter")
+    if is_pdf_null(raw_filters):
+        raw_filters = attrs.get("FFilter")
+    filters = raw_filters if isinstance(raw_filters, (list, tuple)) else [raw_filters]
+    crypt_indexes = [index for index, item in enumerate(filters) if decoded_name(item) == "Crypt"]
     if not crypt_indexes:
         return default_filter
     if len(crypt_indexes) != 1 or crypt_indexes[0] != 0:
         raise PdfParseError("Crypt must be the first and only Crypt stream filter")
 
-    params = spec.steps[crypt_indexes[0]].params
+    params = attrs.get("DecodeParms")
+    if is_pdf_null(params):
+        params = attrs.get("FDecodeParms")
+    if isinstance(params, (list, tuple)):
+        params = params[0] if params else None
+    elif len(filters) > 1 and not is_pdf_null(params):
+        raise PdfParseError("invalid stream decode parameters")
     if is_pdf_null(params):
         return "Identity"
     if not isinstance(params, dict):
@@ -572,7 +605,14 @@ def rc4_cascade(key: bytes, data: bytes, indexes: range) -> bytes:
 def authenticate_modern(
     config: StandardSecurityConfig, password: str | bytes
 ) -> tuple[bytes, PasswordKind] | None:
-    password_bytes = normalize_password(password, config.revision)
+    try:
+        password_bytes = normalize_password(password, config.revision)
+    except ValueError:
+        # SASLprep has no form for this string (7.6.4.3.3), so no writer that prepares its
+        # passwords made the file with it. One that does not hashed the UTF-8 as it was,
+        # which is what the same password given as bytes is, and what pypdf then tries.
+        assert isinstance(password, str)
+        password_bytes = password.encode("utf-8", "surrogatepass")[:127]
     owner_hash = config.owner_entry[:32]
     owner_validation_salt = config.owner_entry[32:40]
     owner_key_salt = config.owner_entry[40:]

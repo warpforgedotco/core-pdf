@@ -9,10 +9,16 @@ PageSelection: TypeAlias = int | str | range | Sequence[int]
 
 
 def resolve_page_selection(pages: PageSelection | None, page_count: int) -> list[int]:
+    """The indexes of the pages a selection names, in its order, each once.
+
+    None is every page, which in a document without pages is none. A selection that names no
+    page is otherwise a mistake, and raises ValueError; a page the document lacks raises
+    IndexError.
+    """
     segments: list[int | range]
     match pages:
         case None:
-            segments = [range(1, page_count + 1)]
+            return list(range(page_count))
         case int() if type(pages) is int:
             segments = [pages]
         case range() as page_range:
