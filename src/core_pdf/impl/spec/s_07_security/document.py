@@ -30,7 +30,14 @@ def initialize_document_security(
     handler_factory: Callable[
         [Sequence[object], PdfDict, str | bytes], StandardSecurityHandler
     ] = create_standard_security_handler,
+    unverified: Callable[[], None] | None = None,
 ) -> Decipher | None:
+    """The document's decipher, or None for one that is not encrypted.
+
+    unverified is called for a document that opens with a zero bit 13 of /P and no PDF MAC.
+    The bit is the one thing about a MAC that cannot be changed without the password, and
+    the declaration that makes it binding can be: so the document is either one a writer
+    cleared the reserved bits of, or one its MAC was taken off, and it does not say which."""
     encrypt_ref = trailer.get("Encrypt")
     if encrypt_ref is None:
         if "AuthCode" in trailer:
@@ -70,6 +77,8 @@ def initialize_document_security(
             declarations = None
         if requires_pdf_mac(security_handler, declarations):
             raise PdfDecryptionError("Invalid PDF MAC")
+        if unverified is not None:
+            unverified()
     return decipher
 
 

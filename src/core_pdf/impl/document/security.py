@@ -9,6 +9,7 @@ PdfDocument lists them as its methods.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from core_pdf.impl.base.diagnostics import MALFORMED, Diagnostics
@@ -307,4 +308,11 @@ def init_security(self: PdfDocument[Any], password: str | bytes) -> None:
         self.resolver,
         password,
         handler_factory=create_recovered_security_handler,
+        unverified=partial(
+            self._diagnostics.record,
+            MALFORMED,
+            "pdf-mac",
+            "bit 13 of /P is zero, which calls for a PDF MAC, and the file has none: "
+            "it was read unverified",
+        ),
     )

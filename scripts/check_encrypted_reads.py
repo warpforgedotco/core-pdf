@@ -11,7 +11,8 @@ dictionary, sealed with core's own handler and then changed. The cases:
   The handler itself still refuses each.
 - /P with its reserved bits clear, bit 13 among them, on AES-256 files. Such a file has no
   PDF MAC and asks for none (ISO 32000-2 7.6.4.2), so it opens, saves, and refuses a wrong
-  password as any file does. One that declares ISO/TS 32004 is refused without its MAC.
+  password as any file does, with a diagnostic of pdf-mac: a file its MAC was taken off
+  looks the same. One that declares ISO/TS 32004 is refused without its MAC.
 - RC4 keys of every length the format allows, 40 to 128 bits in steps of 8. qpdf, when
   installed, is a second reader of those files.
 - A stream of a V 4 file whose /DecodeParms array is not as long as its /Filter array.
@@ -235,6 +236,10 @@ def check_reserved_permission_bits() -> list[str]:
             for password in ("", "owner")
             if read(data, password)[0] != "FirstLast"
         ]
+        # Nothing in such a file tells one written so from one a MAC was taken off, so it
+        # opens and says that it was read unverified.
+        if ("malformed", "pdf-mac", None) not in read(data)[2]:
+            failures.append(f"R {revision}, /P 4: opened without a pdf-mac diagnostic")
         try:
             PdfDocument.open(data, "wrong").close()
         except PdfError as error:
