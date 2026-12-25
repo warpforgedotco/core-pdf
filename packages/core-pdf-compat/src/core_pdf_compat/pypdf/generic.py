@@ -79,9 +79,10 @@ class PdfObject:
         number = len(pdf_dest._objects) + 1
         if reference is not None:
             translated = pdf_dest._translation(reference.pdf)
-            if not force_duplicate and reference.idnum in translated:
-                return pdf_dest.get_object(translated[reference.idnum])
-            translated[reference.idnum] = number
+            key = (reference.idnum, reference.generation)
+            if not force_duplicate and key in translated:
+                return pdf_dest.get_object(translated[key])
+            translated[key] = number
         pdf_dest._objects.append(clone)
         clone.indirect_reference = IndirectObject(number, 0, pdf_dest)
         return clone
@@ -484,6 +485,9 @@ def _same_type(first: DictionaryObject, second: DictionaryObject) -> bool:
     return None in kinds or kinds[0] == kinds[1]
 
 
+_CHAIN_KEYS = ("/Next", "/Prev", "/N", "/V")
+
+
 def _is_chain_link(source: DictionaryObject, key: str) -> bool:
     return (
         key in source
@@ -553,14 +557,17 @@ class DictionaryObject(dict[Any, Any], PdfObject):
         current: Any = source[key]
         previous: Any = self
         while current is not None:
+            # pypdf 7.3.0: a link may be a direct dictionary, which has no reference, and
+            # an item is known by the reference it has in its source.
+            source_reference = getattr(current, "indirect_reference", None)
             copy = current._reference_clone(current._new_for_clone(), pdf_dest, force_duplicate)
-            reference = copy.indirect_reference
-            if reference is not None:
-                if (reference.idnum, reference.generation) in visited:
+            if source_reference is not None:
+                if (source_reference.idnum, source_reference.generation) in visited:
                     break
-                visited.add((reference.idnum, reference.generation))
+                visited.add((source_reference.idnum, source_reference.generation))
             pairs.append((current, copy))
-            previous[NameObject(key)] = reference
+            reference = getattr(copy, "indirect_reference", None)
+            previous[NameObject(key)] = copy if reference is None else reference
             previous = copy
             following = None if current == source else current.get_resolved(key)
             current = following if isinstance(following, DictionaryObject) else None
@@ -576,9 +583,15 @@ class DictionaryObject(dict[Any, Any], PdfObject):
         visited: set[tuple[int, int]],
     ) -> None:
         ignored = _trimmed_ignore_fields(ignore_fields)
-        for key in ("/Next", "/Prev", "/N", "/V"):
-            if key not in ignored and key not in self and _is_chain_link(src, key):
-                self._clone_chain(src, key, pdf_dest, force_duplicate, ignored, visited)
+        # Only an indirect object is a node of a chain: a direct dictionary has no object
+        # number to know it by, so its links are cloned with its other entries. One link
+        # that is not ignored makes pypdf follow each of the four.
+        if getattr(src, "indirect_reference", None) is not None and any(
+            key not in ignored and _is_chain_link(src, key) for key in _CHAIN_KEYS
+        ):
+            for key in _CHAIN_KEYS:
+                if key not in self and _is_chain_link(src, key):
+                    self._clone_chain(src, key, pdf_dest, force_duplicate, ignored, visited)
         for key, value in dict.items(src):
             if key in ignored:
                 continue
@@ -603,16 +616,16 @@ class DictionaryObject(dict[Any, Any], PdfObject):
 
     def __setitem__(self, key: Any, value: Any) -> None:
         if not isinstance(key, PdfObject):
-            raise ValueError("Key must be a PdfObject")
+            raise TypeError("Key must be a PdfObject")
         if not isinstance(value, PdfObject):
-            raise ValueError("Value must be a PdfObject")
+            raise TypeError("Value must be a PdfObject")
         dict.__setitem__(self, key, value)
 
     def setdefault(self, key: Any, value: Any = None) -> Any:
         if not isinstance(key, PdfObject):
-            raise ValueError("Key must be a PdfObject")
+            raise TypeError("Key must be a PdfObject")
         if not isinstance(value, PdfObject):
-            raise ValueError("Value must be a PdfObject")
+            raise TypeError("Value must be a PdfObject")
         return dict.setdefault(self, key, value)
 
     def raw_get(self, key: Any) -> Any:
@@ -717,10 +730,14 @@ class StreamObject(DictionaryObject):
         return hash((super().hash_bin(), self._data))
 
     def hash_value_data(self) -> bytes:
-        return super().hash_value_data() + self.get_data()
+        return super().hash_value_data() + self._get_data_without_caching()
 
     def get_data(self) -> bytes:
         return self._data
+
+    def _get_data_without_caching(self) -> bytes:
+        """The data for one use, keeping no decoded copy that was not already kept."""
+        return self.get_data()
 
     def set_data(self, data: bytes) -> None:
         self._data = data
@@ -795,6 +812,13 @@ class EncodedStreamObject(StreamObject):
         self.pop("/DecodeParms", None)
         self._data = encode_flate(data)
 
+    def _get_data_without_caching(self) -> bytes:
+        cached = self.decoded_self
+        try:
+            return self.get_data()
+        finally:
+            self.decoded_self = cached
+
 
 class IndirectObject(PdfObject):
     # The core form, made once: a writer converts the same reference on every save, and
@@ -829,8 +853,8 @@ class IndirectObject(PdfObject):
         if self.pdf == pdf_dest and not force_duplicate:
             return self
         translated = pdf_dest._translation(self.pdf)
-        if self.idnum in translated:
-            copy = pdf_dest.get_object(translated[self.idnum])
+        if (key := (self.idnum, self.generation)) in translated:
+            copy = pdf_dest.get_object(translated[key])
             reference = copy.indirect_reference
             if force_duplicate:
                 return IndirectObject(reference.idnum, reference.generation, reference.pdf)
@@ -1004,6 +1028,13 @@ def create_string_object(
         raise TypeError("create_string_object should have str or unicode arg")
     if forced_encoding is not None:
         return _forced_text(string, forced_encoding)
+    if string.startswith(codecs.BOM_UTF8):
+        # A UTF-8 text string (PDF 2.0, ISO 32000-2 7.9.2.2.1). Data that is not valid UTF-8
+        # is still read as PDFDocEncoding.
+        try:
+            return _decoded_text(string[len(codecs.BOM_UTF8) :].decode("utf-8"), string)
+        except UnicodeDecodeError:
+            pass
     try:
         if string.startswith((codecs.BOM_UTF16_BE, codecs.BOM_UTF16_LE)):
             return _fast_text_string(string.decode("utf-16"), string, utf16=True, bom=string[:2])

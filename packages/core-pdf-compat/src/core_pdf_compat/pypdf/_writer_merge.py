@@ -1,4 +1,4 @@
-# Follows pypdf 7.0.0's merging, Copyright (c) 2006-2008, Mathieu Fenniak,
+# Follows pypdf 7.4.2's merging, Copyright (c) 2006-2008, Mathieu Fenniak,
 # under its BSD-style license.
 """The parts of PdfWriter that merge another document: pages, outline, links, forms, articles.
 
@@ -15,6 +15,8 @@ from pathlib import Path
 from re import Pattern
 from typing import Any, cast
 
+from ._configuration import get_configuration
+from ._doc_common import TraversalState
 from .errors import LimitReachedError
 from .generic import (
     ArrayObject,
@@ -119,10 +121,11 @@ class MergeWriter:
         else:
             self._create_stream(fileobj)
         excluded = list(() if excluded_fields is None else excluded_fields)
-        source_pages: dict[int, Any] = {}
+        source_pages: dict[tuple[int, int], Any] = {}
         for page in self._selected_pages(pages, reader):
             original = page if isinstance(page, PageObject) else reader.pages[page]
-            number = cast(IndirectObject, original.indirect_reference).idnum
+            source = cast(IndirectObject, original.indirect_reference)
+            number = (source.idnum, source.generation)
             # As in pypdf: /B and /Annots are left out of the page itself only, one level.
             cut = [*excluded, 1, "/B", 1, "/Annots"]
             if position is None:
@@ -139,7 +142,9 @@ class MergeWriter:
         root = reader.root_object
         if outline_item is not None and source_pages:
             first = next(iter(source_pages.values())).indirect_reference
-            parent = self.add_outline_item(TextStringObject(outline_item), first).get_object()
+            parent = self.add_outline_item(
+                title=TextStringObject(outline_item), page_number=first
+            ).get_object()
         else:
             parent = self.get_outline_root()
         if import_outline and "/Outlines" in root:
@@ -149,7 +154,7 @@ class MergeWriter:
             self._insert_filtered_outline(filtered, parent, None)
 
         if "/Annots" not in excluded:
-            parent_fields: dict[int, DictionaryObject] = {}
+            parent_fields: dict[tuple[int, int], DictionaryObject] = {}
             for added in source_pages.values():
                 links = self._insert_filtered_annotations(
                     added.original_page.get("/Annots", []),
@@ -183,14 +188,19 @@ class MergeWriter:
         writer_form = self._root_object.get("/AcroForm")
         if writer_form is None or not isinstance(writer_form.get_object(), DictionaryObject):
             kept = DictionaryObject()
-            if isinstance(raw_form, IndirectObject) and raw_form.idnum in translated:
+            if (
+                isinstance(raw_form, IndirectObject)
+                and (raw_form.idnum, raw_form.generation) in translated
+            ):
                 # Already copied, through a field that refers to it: pypdf reuses that copy.
-                reference = IndirectObject(translated[raw_form.idnum], 0, self)
+                reference = IndirectObject(
+                    translated[(raw_form.idnum, raw_form.generation)], 0, self
+                )
             elif isinstance(raw_form, IndirectObject):
                 # pypdf clones the form through its reference: the dictionary is numbered
                 # first, then what it holds, in order.
                 reference = self._add_object(kept)
-                translated[raw_form.idnum] = reference.idnum
+                translated[(raw_form.idnum, raw_form.generation)] = reference.idnum
                 for key, value in dict.items(form):
                     if key != "/Fields":
                         dict.__setitem__(kept, key, self._import(value, reader))
@@ -211,30 +221,32 @@ class MergeWriter:
             source_fields = ArrayObject()
         for field in source_fields:
             # Only the fields copied through the pages are known.
-            if isinstance(field, IndirectObject) and field.idnum in translated:
-                reference = IndirectObject(translated[field.idnum], 0, self)
+            if isinstance(field, IndirectObject) and (field.idnum, field.generation) in translated:
+                reference = IndirectObject(translated[(field.idnum, field.generation)], 0, self)
                 if reference not in fields:
                     fields.append(reference)
         self._root_object["/AcroForm"][NameObject("/Fields")] = fields
 
-    def _merge__process_named_dests(self, dest: Any, reader: Any, pages: dict[int, Any]) -> None:
+    def _merge__process_named_dests(
+        self, dest: Any, reader: Any, pages: dict[tuple[int, int], Any]
+    ) -> None:
         array: Any = dest.dest_array
-        names = self._root_object.get_resolved("/Names", DictionaryObject())
-        known = names.get_resolved("/Dests", DictionaryObject()).get_resolved("/Names", ())
+        # The root is the tree's one array of names, flattened if it had /Kids.
+        known = self.get_named_dest_root() if "/Names" in self._root_object else ()
         page = dest["/Page"]
         if dest["/Title"] in known or is_null_or_none(page):
             return
         if isinstance(page, int):
             # A page number instead of a reference is only meant for remote destinations.
             try:
-                number = reader.pages[page].indirect_reference.idnum
+                source = reader.pages[page].indirect_reference
             except IndexError:
                 return
-            if number in pages:
-                array[NumberObject(0)] = NumberObject(pages[number].page_number)
+            if (key := (source.idnum, source.generation)) in pages:
+                array[NumberObject(0)] = NumberObject(pages[key].page_number)
                 self.add_named_destination_array(dest["/Title"], array)
-        elif page.indirect_reference.idnum in pages:
-            array[NumberObject(0)] = pages[page.indirect_reference.idnum].indirect_reference
+        elif (key := (page.indirect_reference.idnum, page.indirect_reference.generation)) in pages:
+            array[NumberObject(0)] = pages[key].indirect_reference
             self.add_named_destination_array(dest["/Title"], array)
 
     def _clone(self, value: Any, reader: Any, ignored: tuple[str, ...] = ()) -> Any:
@@ -249,22 +261,34 @@ class MergeWriter:
                 dict.__setitem__(kept, key, item)
         return self._import(kept, reader)
 
-    def _add_articles_thread(self, thread: Any, pages: dict[int, Any], reader: Any) -> Any:
+    def _add_articles_thread(
+        self, *, thread: Any, pages: dict[tuple[int, int], Any], reader: Any, traversal_state: Any
+    ) -> Any:
+        """Clone a thread with the articles on the pages given. traversal_state holds the
+        number of articles one call of add_filtered_articles has read, in every thread."""
         new_thread = self._clone(thread, reader, ("/F",))
         reference = self._add_object(new_thread)
         self.threads.append(reference)
         if thread.indirect_reference is not None:
-            self._translation(reader)[thread.indirect_reference.idnum] = reference.idnum
+            self._translation(reader)[
+                (thread.indirect_reference.idnum, thread.indirect_reference.generation)
+            ] = reference.idnum
         first = thread["/F"]
         current: Any = first
         article: Any = None
         new_first: Any = None
         visited: set[int] = set()
+        limit = get_configuration().articles_maximum_entries
         while current is not None:
             if id(current) in visited:
                 raise LimitReachedError("Detected cyclic article structure.")
             visited.add(id(current))
-            page = self._get_cloned_page(current["/P"], pages, reader)
+            traversal_state.entry_count += 1
+            if (count := traversal_state.entry_count) > limit:
+                raise LimitReachedError(f"Maximum article entry limit reached: {count} > {limit}.")
+            page = self._get_cloned_page(
+                current.get("/P", NullObject()).get_object(), pages, reader
+            )
             if page is not None:
                 following = DictionaryObject()
                 self._add_object(following)
@@ -290,11 +314,14 @@ class MergeWriter:
                 current = None
         return reference
 
-    def add_filtered_articles(self, fltr: Any, pages: dict[int, Any], reader: Any) -> None:
+    def add_filtered_articles(
+        self, fltr: Any, pages: dict[tuple[int, int], Any], reader: Any
+    ) -> None:
         pattern = re.compile(fltr) if isinstance(fltr, str) else fltr
         if not isinstance(pattern, Pattern):
             pattern = re.compile("")
         translated = self._translation(reader)
+        traversal_state = TraversalState()
         for page in pages.values():
             for item in page.original_page.get("/B", ()):
                 article = item.get_object()
@@ -305,12 +332,15 @@ class MergeWriter:
                     continue
                 thread = thread.get_object()
                 info = thread.get_resolved("/I", {})
-                if thread.indirect_reference.idnum not in translated and pattern.search(
-                    info.get("/Title", "")
-                ):
-                    self._add_articles_thread(thread, pages, reader)
+                if (
+                    thread.indirect_reference.idnum,
+                    thread.indirect_reference.generation,
+                ) not in translated and pattern.search(info.get("/Title", "")):
+                    self._add_articles_thread(
+                        thread=thread, pages=pages, reader=reader, traversal_state=traversal_state
+                    )
 
-    def _get_cloned_page(self, page: Any, pages: dict[int, Any], reader: Any) -> Any:
+    def _get_cloned_page(self, page: Any, pages: dict[tuple[int, int], Any], reader: Any) -> Any:
         if isinstance(page, NullObject):
             return None
         if isinstance(page, int):
@@ -321,7 +351,9 @@ class MergeWriter:
                 return None
         if isinstance(page, DictionaryObject) and page.get_resolved("/Type") == "/Page":
             page = page.indirect_reference
-        added = pages.get(getattr(page, "idnum", -1))
+        if not isinstance(page, IndirectObject):
+            return None
+        added = pages.get((page.idnum, page.generation))
         return None if added is None else added.indirect_reference
 
     def _link_with_page(self, page: Any, reader: Any, array: ArrayObject) -> Any:
@@ -331,9 +363,9 @@ class MergeWriter:
         self,
         annots: Any,
         page: Any,
-        pages: dict[int, Any],
+        pages: dict[tuple[int, int], Any],
         reader: Any,
-        parent_fields: dict[int, DictionaryObject] | None = None,
+        parent_fields: dict[tuple[int, int], DictionaryObject] | None = None,
     ) -> ArrayObject:
         del page
         output = ArrayObject()
@@ -346,6 +378,10 @@ class MergeWriter:
                 "Expected list of annotations, got %s of type %s.", annots, type(annots).__name__
             )
             return output
+        if len(annots) > (most := get_configuration().annotations_maximum_per_page):
+            raise LimitReachedError(
+                f"Maximum annotations per page exceeded: {len(annots)} > {most}."
+            )
         for item in annots:
             annotation = item.get_object()
             action = annotation.get_resolved("/A")
@@ -375,21 +411,23 @@ class MergeWriter:
         translated = self._translation(reader)
         reference = source.indirect_reference
         own = reference is not None and reference.pdf is reader
-        if own and reference.idnum in translated:
-            existing = IndirectObject(translated[reference.idnum], 0, self).get_object()
+        if own and (reference.idnum, reference.generation) in translated:
+            existing = IndirectObject(
+                translated[(reference.idnum, reference.generation)], 0, self
+            ).get_object()
             if existing is not None and len(existing) > 0:
                 return existing
         copy = DictionaryObject()
         number = self._add_object(copy)
         if own:
-            translated[reference.idnum] = number.idnum
+            translated[(reference.idnum, reference.generation)] = number.idnum
         for key, item in dict.items(source):
             if key not in ignored:
                 dict.__setitem__(copy, key, self._import(item, reader))
         return copy
 
     def _clone_widget_annotation(
-        self, annotation: Any, reader: Any, parent_fields: dict[int, DictionaryObject]
+        self, annotation: Any, reader: Any, parent_fields: dict[tuple[int, int], DictionaryObject]
     ) -> IndirectObject:
         """A widget linked to copies of its parent fields made without their /Kids, so that
         sibling fields' widgets and pages left out stay out (pypdf #4078). _set_cloned_kids
@@ -403,23 +441,25 @@ class MergeWriter:
                 break
             parent = self._clone_ignoring(source_parent, reader, ("/Kids", "/Parent"))
             target[NameObject("/Parent")] = parent.indirect_reference
-            if parent_reference.idnum in parent_fields:
+            if (parent_reference.idnum, parent_reference.generation) in parent_fields:
                 # The ancestors are linked already.
                 break
-            parent_fields[parent_reference.idnum] = source_parent
+            parent_fields[(parent_reference.idnum, parent_reference.generation)] = source_parent
             source, target = source_parent, parent
         return cast(IndirectObject, clone.indirect_reference)
 
-    def _set_cloned_kids(self, parent_fields: dict[int, DictionaryObject], reader: Any) -> None:
+    def _set_cloned_kids(
+        self, parent_fields: dict[tuple[int, int], DictionaryObject], reader: Any
+    ) -> None:
         """The copied parent fields' /Kids: the copied kids, in their original order."""
         translated = self._translation(reader)
-        for idnum, source_parent in parent_fields.items():
+        for parent_key, source_parent in parent_fields.items():
             kids = source_parent.get("/Kids", ArrayObject())
-            parent = IndirectObject(translated[idnum], 0, self).get_object()
+            parent = IndirectObject(translated[parent_key], 0, self).get_object()
             parent[NameObject("/Kids")] = ArrayObject(
-                IndirectObject(translated[kid.idnum], 0, self)
+                IndirectObject(translated[(kid.idnum, kid.generation)], 0, self)
                 for kid in kids
-                if isinstance(kid, IndirectObject) and kid.idnum in translated
+                if isinstance(kid, IndirectObject) and (kid.idnum, kid.generation) in translated
             )
 
     def _filter_dest(self, annotation: Any, pages: Any, reader: Any, output: ArrayObject) -> None:
@@ -459,10 +499,10 @@ class MergeWriter:
         reference = None
         if source is not None and source.pdf is reader:
             translated = self._translation(reader)
-            if source.idnum in translated:
+            if (source.idnum, source.generation) in translated:
                 # pypdf's clone returns the copy made before, through a structure element
                 # for one, and the new destination goes into its action.
-                existing = IndirectObject(translated[source.idnum], 0, self)
+                existing = IndirectObject(translated[(source.idnum, source.generation)], 0, self)
                 found = existing.get_object()
                 if isinstance(found, DictionaryObject) and len(found) > 0:
                     found_action = found.get("/A")
@@ -470,7 +510,7 @@ class MergeWriter:
                         found_action.get_object()[NameObject("/D")] = link
                     return existing
             reference = self._add_object(copy)
-            self._translation(reader)[source.idnum] = reference.idnum
+            self._translation(reader)[(source.idnum, source.generation)] = reference.idnum
         for key, item in dict.items(annotation):
             if key == "/A":
                 new_action = DictionaryObject()
@@ -502,7 +542,14 @@ class MergeWriter:
         return page
 
     def _get_filtered_outline(
-        self, *, node: Any, pages: dict[int, Any], reader: Any, visited: set[int] | None = None
+        self,
+        *,
+        node: Any,
+        pages: dict[tuple[int, int], Any],
+        reader: Any,
+        visited: set[int] | None = None,
+        depth: int = 0,
+        traversal_state: Any = None,
     ) -> list[Destination]:
         """The outline items that are part of the given pages.
 
@@ -510,6 +557,7 @@ class MergeWriter:
         Here the item goes and what stays below it moves up, so no such title is carried.
         """
         visited = set() if visited is None else visited
+        counted = TraversalState() if traversal_state is None else traversal_state
         output: list[Destination] = []
         if node is None:
             return output
@@ -519,6 +567,16 @@ class MergeWriter:
         if not isinstance(node, DictionaryObject):
             logger.warning("Outline node is not a dictionary: %s", node)
             return output
+        configuration = get_configuration()
+        if depth > (deepest := configuration.outline_maximum_depth):
+            raise LimitReachedError(f"Maximum outline depth reached: {depth} > {deepest}.")
+        below: dict[str, Any] = {
+            "pages": pages,
+            "reader": reader,
+            "visited": visited,
+            "depth": depth + 1,
+            "traversal_state": counted,
+        }
         if node.get_resolved("/Type", "") == "/Outlines" or "/Title" not in node:
             if id(node) in visited:
                 logger.warning("Detected cycle in outlines.")
@@ -526,9 +584,7 @@ class MergeWriter:
             visited.add(id(node))
             first = node.get("/First")
             if first is not None:
-                output += self._get_filtered_outline(
-                    node=first.get_object(), pages=pages, reader=reader, visited=visited
-                )
+                output += self._get_filtered_outline(node=first.get_object(), **below)
             return output
         while True:
             node = cast(Any, node.get_object())
@@ -539,14 +595,15 @@ class MergeWriter:
                 logger.warning("Detected cycle in outlines.")
                 break
             visited.add(id(node))
+            counted.entry_count += 1
+            if (count := counted.entry_count) > (most := configuration.outline_maximum_entries):
+                raise LimitReachedError(f"Maximum outline entry limit reached: {count} > {most}.")
             destination = reader._build_outline_item(node)
             target = destination["/Page"]
             page = self._get_cloned_page(target, pages, reader)
             children: list[Destination] = []
             if "/First" in node:
-                children = self._get_filtered_outline(
-                    node=node["/First"], pages=pages, reader=reader, visited=visited
-                )
+                children = self._get_filtered_outline(node=node["/First"], **below)
             destination[NameObject("/Page")] = NullObject() if page is None else page
             destination._filtered_children = children
             if page is not None:

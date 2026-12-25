@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import codecs
 import logging
+import math
 import re
 import string
 from collections.abc import Callable, Generator, Iterator, Mapping
@@ -38,6 +40,7 @@ from core_pdf_compat._text_state import (
 from core_pdf_compat.pypdf._cmap_scan import scan_to_unicode
 from core_pdf_compat.pypdf._configuration import get_configuration
 from core_pdf_compat.pypdf._font_scan import (
+    cmap_logger,
     font_logger,
     scan_cid_widths,
     scan_encoding,
@@ -353,8 +356,6 @@ class LegacyFont:
     widths: Mapping[int, float]
     default_width: float
     space_width: float
-    natural_space_width: float
-    synthetic_space_width: float
     space_code_bytes: bytes
     encoding_table: tuple[str, ...] | None
     encoding_codec: str | None
@@ -366,19 +367,18 @@ class LegacyFont:
     simple_byte_table: tuple[tuple[tuple[str, ...], float], ...] | None = None
     parts_cache: dict[bytes, tuple[tuple[str, ...], float]] | None = None
     walker_glyphs: PypdfGlyphs | None = None
-    # Whether the font gives its space no width, so that space_width is the one
-    # extract_text was given (200 unless the caller says otherwise).
-    space_is_default: bool = False
-    # Whether the " " pypdf inserts measures as the font's space (its space is code 32).
-    synthetic_is_space: bool = False
     spaced: dict[float, LegacyFont] | None = None
 
     __hash__ = None  # type: ignore[assignment]
 
-    def with_space_width(self, space_width: float) -> LegacyFont:
-        """The font as pypdf reads it when extract_text is given space_width: a font
-        without a width for its space takes that one. The copy measures its own text."""
-        if not self.space_is_default or space_width == self.space_width:
+    def with_space_width(self, space_width: object) -> LegacyFont:
+        """The font as pypdf reads it when extract_text is given space_width, which is then
+        the width of every font's space. The copy measures its own text."""
+        if (
+            not isinstance(space_width, (int, float))
+            or isinstance(space_width, bool)
+            or space_width == self.space_width
+        ):
             return self
         known = self.spaced
         if known is None:
@@ -388,9 +388,6 @@ class LegacyFont:
             font = known[space_width] = replace(
                 self,
                 space_width=space_width,
-                synthetic_space_width=space_width
-                if self.synthetic_is_space
-                else self.synthetic_space_width,
                 simple_byte_table=None,
                 parts_cache=None,
                 walker_glyphs=None,
@@ -404,15 +401,19 @@ class LegacyFont:
         cached = self.simple_byte_table
         if cached is not None:
             return cached
-        char_map_get = self.character_map.get
+        character_map = self.character_map
         widths_get = self.widths.get
         default_width = self.default_width
         space_byte = self.space_code_bytes[0] if len(self.space_code_bytes) == 1 else -1
         space_width = self.space_width
+        # pypdf's get_unicode_characters: the /ToUnicode map gives the text of the codes it
+        # maps, and the encoding that of the others, a character at a time.
         built = tuple(
             (
-                tuple(char_map_get(character, character) for character in table[code]),
-                space_width if code == space_byte else float(int(widths_get(code, default_width))),
+                (character_map[key],)
+                if (key := chr(code)) in character_map
+                else tuple(table[code]),
+                space_width if code == space_byte else widths_get(code, default_width),
             )
             for code in range(256)
         )
@@ -440,7 +441,10 @@ class LegacyFont:
             elif len(data) <= 16 and (cached_result := cache.get(data)) is not None:
                 return cached_result
             parts = tuple(part for code in data for part in byte_table[code][0])
-            width = sum(byte_table[code][1] for code in data)
+            # Added in order, as pypdf adds them: sum() rounds widths that are not whole.
+            width = 0.0
+            for code in data:
+                width += byte_table[code][1]
             if len(data) <= 16 and len(cache) < 4096:
                 cache[data] = (parts, width)
             return parts, width
@@ -452,7 +456,9 @@ class LegacyFont:
             elif (cached_result := cache.get(data)) is not None:
                 return cached_result
         glyphs = self.decoder.decode_glyphs(data)
-        width = sum(self.glyph_width(glyph) for glyph in glyphs)
+        width = 0.0
+        for glyph in glyphs:
+            width += self.glyph_width(glyph)
         mapped_every_glyph = False
         if self.cmap is not None:
             mappings = self.cmap.mappings
@@ -472,12 +478,13 @@ class LegacyFont:
                 decoded = data.decode(self.encoding_codec, "replace")
             parts = tuple(decoded)
             # pypdf measures each character it decoded, looked up as a code in /W.
-            width = sum(
-                self.space_width
-                if character == " "
-                else float(self.widths.get(ord(character), self.default_width))
-                for character in decoded
-            )
+            width = 0.0
+            for character in decoded:
+                width += (
+                    self.space_width
+                    if character == " "
+                    else float(self.widths.get(ord(character), self.default_width))
+                )
         else:
             parts = tuple(self.glyph_text(glyph) for glyph in glyphs)
         if not any(parts) and not mapped_every_glyph:
@@ -486,19 +493,28 @@ class LegacyFont:
             cache[data] = (parts, width)
         return parts, width
 
-    def layout_word(self, data: bytes) -> tuple[str, str]:
-        """The characters pypdf's layout mode decodes the bytes to before its character map,
-        which it measures and counts, and the one it takes for a space."""
-        if not self.decoder.is_cid_font and self.encoding_table is not None:
-            # pypdf measures a simple font's raw character codes.
-            space = chr(self.space_code_bytes[0]) if len(self.space_code_bytes) == 1 else ""
-            return data.decode("latin-1"), space
-        space = cmap_key_character(self.space_code_bytes) if self.space_code_bytes else " "
-        codec = self.encoding_codec or "utf-16-be"
+    def spacing_counts(self, data: bytes) -> tuple[int, int]:
+        """The codes pypdf's get_spacing counts in the bytes: all of them for the character
+        spacing, and the single-byte code 32 for the word spacing."""
+        codec = self.encoding_codec
+        if codec is None:
+            # One byte per code.
+            return len(data), data.count(b" ")
+        if codecs.lookup(codec).name == "utf-16-be":
+            # Two bytes per code, so no single-byte code 32.
+            return (len(data) + 1) // 2, 0
         try:
-            return data.decode(codec, "surrogatepass"), space
+            decoded = data.decode(codec, "surrogatepass")
         except UnicodeDecodeError:
-            return data.decode(codec, "replace"), space
+            decoded = data.decode(codec, "replace")
+        return len(decoded), decoded.count(" ")
+
+    def space_spacing_counts(self) -> tuple[int, int]:
+        """spacing_counts for the code pypdf takes for the font's space."""
+        codec = self.encoding_codec
+        if codec is not None and codecs.lookup(codec).name == "utf-16-be":
+            return 1, 0
+        return 1, int(self.space_code_bytes in {b" ", b"\x00 "})
 
     def glyph_width(self, glyph: Any) -> float:
         if (
@@ -509,12 +525,11 @@ class LegacyFont:
             # pypdf measures the raw character code.
             if glyph.code_bytes == self.space_code_bytes:
                 return self.space_width
-            return float(int(self.widths.get(glyph.code_bytes[0], self.default_width)))
+            return self.widths.get(glyph.code_bytes[0], self.default_width)
         if glyph.code_bytes == self.space_code_bytes:
             return self.space_width
         width_code = glyph.char_code if self.width_uses_source_code else glyph.width_code
-        width = self.widths.get(width_code, self.default_width)
-        return float(width if self.decoder.is_cid_font else int(width))
+        return float(self.widths.get(width_code, self.default_width))
 
     def glyph_text(self, glyph: Any) -> str:
         fallback = self.difference_fallbacks.get(glyph.code_bytes)
@@ -642,7 +657,6 @@ def cmap_key_character(code: bytes) -> str:
 logger = logging.getLogger(__name__)
 
 ALL_ORIENTATIONS = (0, 90, 180, 270)
-DEFAULT_SPACE_WIDTH = 200.0
 
 
 class FormInvocations:
@@ -681,6 +695,10 @@ class LegacyTextCaches:
         self.forms: dict[int, tuple[PdfStream, str]] = {}
 
 
+def is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 class FontLeftOut(Exception):  # noqa: N818
     """A font pypdf leaves out of the page's fonts, without caching it."""
 
@@ -695,8 +713,8 @@ class TextOptions:
     visitor_text: Callable[[Any, Any, Any, Any, Any], None] | None = None
     reader: Any = None
     layout: bool = False
-    # The width pypdf gives the space of a font that has none for it.
-    space_width: float = DEFAULT_SPACE_WIDTH
+    # The width of every font's space, if extract_text was given one.
+    space_width: float | None = None
 
     @property
     def has_visitor(self) -> bool:
@@ -761,13 +779,17 @@ class UnknownFont:
     """pypdf's "Unknown" font, for a Tf naming no font it read: every code shows as U+FFFD."""
 
     space_width = 250.0
-    synthetic_space_width = 250.0
     default_width = 500.0
     space_code_bytes = b" "
     widths: Mapping[int, float] = {}
 
     def decode_parts(self, data: bytes) -> tuple[tuple[str, ...], float]:
-        return ("\ufffd",) * len(data), 500.0 * len(data)
+        # Code 32 is the font's space, 250 wide, whatever it shows.
+        spaces = data.count(b" ")
+        return ("\ufffd",) * len(data), 500.0 * (len(data) - spaces) + 250.0 * spaces
+
+    def spacing_counts(self, data: bytes) -> tuple[int, int]:
+        return len(data), data.count(b" ")
 
     def glyphs(self) -> PypdfGlyphs:
         return PypdfGlyphs(None, character_direction)
@@ -791,6 +813,8 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         self.memo_cm = list(IDENTITY_MATRIX)
         self.memo_tm = list(IDENTITY_MATRIX)
         self.font_name: str | None = None
+        # The font named when the first of the pending moves was made.
+        self.pending_font_name: str | None = None
         # The font named at each q, for Q to give back.
         self.font_names: list[str | None] = []
         self.document = page.document
@@ -814,10 +838,7 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         for resource_name, raw_font in raw_fonts.items():
             font = as_dict(raw_font)
             if font is None:
-                if self.options.layout and self._reads_as_none(raw_font):
-                    # pypdf's layout mode skips what is not a font dictionary, a null among
-                    # them, but fails on a reference its reader reads as Python's None.
-                    raise AttributeError("'NoneType' object has no attribute 'get_object'")
+                # pypdf skips what is not a font dictionary.
                 continue
             known = font_cache.get(id(font))
             if known is None or known[0] is not font:
@@ -838,13 +859,6 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
                 fonts[str(resource_name)] = known[1].with_space_width(self.options.space_width)
         return fonts
 
-    def _reads_as_none(self, raw: object) -> bool:
-        """Whether the facade reader, which reads objects as pypdf's does, gives None."""
-        value = to_generic(raw, self.options.reader)
-        if isinstance(value, IndirectObject):
-            return value.get_object() is None
-        return value is None
-
     def legacy_font(self, font: dict[object, object]) -> LegacyFont | None:
         resolve = self.document.resolver.resolve
         reader = self.options.reader
@@ -862,15 +876,20 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
                     "Expected an array for /DescendantFonts, got %s. Ignoring it.",
                     present(descendants),
                 )
+            elif isinstance(descendants, (list, tuple)) and len(descendants) > 1:
+                # A composite font has a single descendant font (ISO 32000-2:2020, 9.7.1).
+                font_logger.warning(
+                    "Expected a single entry in /DescendantFonts, got %d. "
+                    "Ignoring all but the first one.",
+                    len(descendants),
+                )
         elif self.interpretable(font, subtype):
             scan_simple_widths(font, resolve, present)
         try:
             self.read_font_programs(font, subtype)
         except (AttributeError, TypeError) as error:
-            # pypdf's plain extraction leaves out a font it fails to read so, and reads it
-            # again for the next page; its layout mode fails.
-            if self.options.layout:
-                raise
+            # pypdf leaves out a font it fails to read so, and reads it again for the next
+            # page.
             raise FontLeftOut from error
         try:
             resolved_font = self.document.resolver.resolve_font_dict(font)
@@ -903,14 +922,17 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         if subtype not in {"Type1", "MMType1", "TrueType", "Type3"} and isinstance(
             descendants, (list, tuple)
         ):
-            reader = self.options.reader
             walked: dict[int, float] = {}
             irregular = False
-            for descendant in descendants:
-                resolved = resolve(descendant)
+            if descendants:
+                # pypdf reads the first descendant font only.
+                resolved = resolve(descendants[0])
                 if isinstance(resolved, dict):
-                    irregular |= scan_cid_widths(
-                        resolved, resolve, lambda value: to_generic(value, reader), walked
+                    irregular = scan_cid_widths(resolved, resolve, present, walked)
+                else:
+                    font_logger.warning(
+                        "Expected a dictionary for the descendant font, got %s. Ignoring it.",
+                        present(resolved),
                     )
             # A malformed /W is read as pypdf walks it, which core-pdf does differently.
             reference_widths = walked if irregular else None
@@ -939,15 +961,9 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         )
         if not decoder.is_cid_font and encoding_table is not None:
             reference_widths = self.pypdf_simple_widths(font, list(encoding_table))
-        widths, default_width, space_width, fixed_pitch = self.font_widths(
-            font, decoder, cmap, space_code, reference_widths
+        widths, default_width, space_width = self.font_widths(
+            font, decoder, space_code, reference_widths
         )
-        # pypdf overrides a zero space width for plain extraction only.
-        raw_space = widths.get(space_code) if space_code is not None else None
-        space_is_default = not (raw_space if decoder.is_cid_font else int(raw_space or 0))
-        natural_space_width = space_width
-        if space_width == DEFAULT_SPACE_WIDTH:
-            natural_space_width = default_width if fixed_pitch else float(default_width // 2)
         if decoder.is_cid_font:
             space_code_bytes = next(
                 (
@@ -959,17 +975,12 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
             )
         else:
             space_code_bytes = bytes((space_code,)) if space_code is not None else b""
-        synthetic_space_width = self.resolve_synthetic_space_width(
-            space_code, widths, default_width, space_width, cid=decoder.is_cid_font
-        )
         return LegacyFont(
             decoder,
             cmap,
             widths,
             default_width,
             space_width,
-            natural_space_width,
-            synthetic_space_width,
             space_code_bytes,
             encoding_table,
             encoding_codec,
@@ -977,8 +988,6 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
             self.difference_fallbacks(font),
             width_uses_source_code,
             self.interpretable(font, subtype),
-            space_is_default=space_is_default,
-            synthetic_is_space=space_code == 32,
         )
 
     def read_font_programs(self, font: dict[object, object], subtype: str | None) -> None:
@@ -992,17 +1001,26 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         if subtype in {"Type1", "MMType1", "TrueType", "Type3"}:
             if not self.interpretable(font, subtype):
                 return
-            holders: list[object] = [font]
+            holder: object = font
         else:
+            # pypdf reads the first descendant font only.
             descendants = resolve(font.get("DescendantFonts"))
-            holders = list(descendants) if isinstance(descendants, (list, tuple)) else []
-        for holder in holders:
-            resolved = resolve(holder)
-            descriptor = (
-                resolve(resolved.get("FontDescriptor")) if isinstance(resolved, dict) else None
-            )
-            if isinstance(descriptor, dict):
-                self.read_descriptor_programs(descriptor)
+            if not isinstance(descendants, (list, tuple)) or not descendants:
+                return
+            holder = resolve(descendants[0])
+        if not isinstance(holder, dict) or "FontDescriptor" not in holder:
+            return
+        descriptor = resolve(holder["FontDescriptor"])
+        if isinstance(descriptor, PdfStream):
+            descriptor = descriptor.dictionary  # pypdf's stream is a dictionary too.
+        if isinstance(descriptor, dict):
+            self.read_descriptor_programs(descriptor)
+        elif holder is font:
+            # pypdf asks a simple font's descriptor for its /MissingWidth.
+            raise AttributeError("The font descriptor is not a dictionary")
+        elif not isinstance(descriptor, (list, tuple, PdfName, PdfString)):
+            # It looks for the keys of a descendant font's descriptor in whatever is there.
+            raise TypeError("The font descriptor is not a dictionary")
 
     def read_descriptor_programs(self, descriptor: dict[object, object]) -> None:
         reader = self.options.reader
@@ -1037,22 +1055,6 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         )
 
     @staticmethod
-    def resolve_synthetic_space_width(
-        space_code: int | None,
-        widths: Mapping[int, float],
-        default_width: float,
-        space_width: float,
-        *,
-        cid: bool,
-    ) -> float:
-        # pypdf inserts a literal " ": it measures as the font's space only
-        # when that is code 32, and otherwise as the width of code 32.
-        if space_code == 32:
-            return space_width
-        width = widths.get(32, default_width)
-        return float(width if cid else int(width))
-
-    @staticmethod
     def resolve_cid_space_code(cmap: ToUnicodeCMap | None) -> int:
         # pypdf's space is the first ToUnicode entry for one, else code 32.
         mapped = next(
@@ -1071,9 +1073,8 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         encoding_table: tuple[str, ...] | None,
         encoding_is_mapping: bool,
     ) -> int | None:
-        # pypdf takes the first entry for a space in its character map (the ToUnicode CMap,
-        # or else the map read from a Type1 font program), then the first code its encoding
-        # maps to a space.
+        # pypdf takes the first entry for a space in its character map (the ToUnicode CMap),
+        # then the first code its encoding maps to a space.
         key = next((key for key, value in character_map.items() if value == " "), None)
         if key is not None:
             # Simple fonts compare the key with single-byte codes.
@@ -1109,20 +1110,62 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
                 # pypdf decodes a composite font with an encoding name it lacks as UTF-16BE.
                 codec = "utf-16-be"
             return None, codec, {}
+        resolve = self.document.resolver.resolve
+        encoding = resolve(font.get("Encoding"))
+        # pypdf's stream is a dictionary too.
+        entries = encoding.dictionary if isinstance(encoding, PdfStream) else encoding
+        has_no_base = isinstance(entries, dict) and "BaseEncoding" not in entries
+        has_differences = isinstance(entries, dict) and "Differences" in entries
+        # The font program's built-in encoding is a basis only: it counts when the font names
+        # no encoding, or no base encoding, and /Differences go on top of it.
+        embedded: dict[int, str] = {}
+        if (encoding is None or has_no_base) and recover_pdf_name(
+            font.get("Subtype") or ""
+        ) == "Type1":
+            embedded = self.font_file_encoding(font)
+        if encoding is None or (has_no_base and not has_differences):
+            # A font named after one of pypdf's encodings (Symbol, ZapfDingbats) uses it,
+            # and any other StandardEncoding.
+            base_font = recover_pdf_name(font.get("BaseFont") or "")
+            table = pypdf_charset(
+                str(base_font) if base_font in PYPDF_CHARSET_NAMES else "StandardEncoding"
+            )
+            for code, character in embedded.items():
+                table[code] = character
+            return tuple(table), None, {}
         table = self.base_table(font)
-        character_map: dict[str, str] = {}
+        if has_differences and isinstance(entries, dict):
+            for code, character in embedded.items():
+                table[code] = character
+            self.apply_differences(table, resolve(entries["Differences"]))
+        return tuple(table), None, {}
 
-        for code, name in decoder.encoding.differences.items():
-            if 0 <= code <= 255:
-                table[code] = self.glyph_name_to_unicode(name) or f"/{name}"
-
-        subtype = recover_pdf_name(font.get("Subtype") or "")
-        descriptor = self.document.resolver.resolve(font.get("FontDescriptor"))
-        if subtype == "Type1" and font.get("ToUnicode") is None and isinstance(descriptor, dict):
-            character_map.update(self.font_file_character_map(descriptor))
-            for character in character_map:
-                table[ord(character)] = character
-        return tuple(table), None, character_map
+    def apply_differences(self, table: list[str], differences: object) -> None:
+        """pypdf's walk of /Differences: a number is the next code, a name its glyph."""
+        if not isinstance(differences, (list, tuple)):
+            return  # scan_encoding has warned.
+        resolve = self.document.resolver.resolve
+        reader = self.options.reader
+        code = 0
+        for raw_entry in differences:
+            entry = resolve(raw_entry)
+            if isinstance(entry, int) and not isinstance(entry, bool):
+                code = entry
+            elif isinstance(entry, (PdfName, PdfString)):
+                if isinstance(entry, PdfName):
+                    name = recover_pdf_name(entry) or ""
+                    character = self.glyph_name_to_unicode(name) or f"/{name}"
+                else:
+                    character = str(to_generic(entry, reader))
+                if code < len(table):
+                    with suppress(IndexError):
+                        table[code] = character
+                code += 1
+            else:
+                # Table 114 of ISO 32000-2 allows only character codes and glyph names.
+                cmap_logger.warning(
+                    "Ignoring invalid font encoding difference: %s", to_generic(entry, reader)
+                )
 
     def base_table(self, font: dict[object, object]) -> list[str]:
         """The table pypdf's _parse_encoding starts a simple font from, before /Differences."""
@@ -1145,44 +1188,41 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         name = recover_pdf_name(base) if isinstance(base, PdfName) else None
         return pypdf_charset(str(name) if name in PYPDF_CHARSET_NAMES else "StandardEncoding")
 
-    def font_file_character_map(self, descriptor: dict[object, object]) -> dict[str, str]:
-        # pypdf reads the built-in encoding of the first of a /FontFile (Type 1) program and
-        # a /FontFile3 of subtype Type1C (CFF, with fontTools) that is a stream.
+    def font_file_encoding(self, font: dict[object, object]) -> dict[int, str]:
+        """pypdf's _parse_encoding_from_embedded_font: the built-in encoding of the font
+        program, the first of /FontFile (Type 1) and /FontFile3 (CFF, read with fontTools)
+        that is a stream."""
         resolve = self.document.resolver.resolve
-        font_file = resolve(descriptor.get("FontFile"))
-        if isinstance(font_file, PdfStream):
-            return self.type1_character_map(font_file)
-        font_file = resolve(descriptor.get("FontFile3"))
-        if (
-            isinstance(font_file, PdfStream)
-            and recover_pdf_name(font_file.dictionary.get("Subtype") or "") == "Type1C"
-            and reference_reads_cff_encodings()
-        ):
-            return self.cff_character_map(font_file)
-        return {}
-
-    def cff_character_map(self, font_file: PdfStream) -> dict[str, str]:
-        encoding = reference_cff_encoding(self.document.resolver.resolve_stream(font_file).data)
-        result: dict[str, str] = {}
-        for code, name in sorted(encoding.items()):
-            if not name or name == ".notdef":
-                continue
-            mapped = self.glyph_name_to_unicode(name)
-            if mapped:
-                result[chr(code)] = mapped
-        return result
-
-    def type1_character_map(self, font_file: PdfStream) -> dict[str, str]:
+        descriptor = resolve(font.get("FontDescriptor"))
+        if not isinstance(descriptor, dict):
+            return {}
+        for key in ("FontFile", "FontFile3"):
+            font_file = resolve(descriptor.get(key))
+            if key in descriptor and isinstance(font_file, PdfStream):
+                break
+        else:
+            return {}
+        if key == "FontFile3" and not reference_reads_cff_encodings():
+            return {}
         data = self.document.resolver.resolve_stream(font_file).data
+        if not data:
+            return {}
+        result: dict[int, str] = {}
+        if key == "FontFile3":
+            for code, name in sorted(reference_cff_encoding(data).items()):
+                if name and name != ".notdef" and 0 <= code < 256:
+                    mapped = self.glyph_name_to_unicode(name)
+                    if mapped:
+                        result[code] = mapped
+            return result
         clear_text = data.split(b"eexec\n", 1)[0]
         encoding_parts = clear_text.split(b"/Encoding")
         if len(encoding_parts) < 2:
             return {}
-        result: dict[str, str] = {}
         for code, name in type1_encoding_entries(encoding_parts[1]):
             mapped = self.glyph_name_to_unicode(name)
             if mapped:
-                result[chr(code)] = mapped
+                result[code] = mapped
         return result
 
     @classmethod
@@ -1246,68 +1286,82 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         self,
         font: dict[object, object],
         decoder: FontDecoder,
-        cmap: ToUnicodeCMap | None,
         space_code: int | None,
         reference_widths: Mapping[int, float] | None = None,
-    ) -> tuple[Mapping[int, float], float, float, bool]:
+    ) -> tuple[Mapping[int, float], float, float]:
+        """pypdf's character widths, the width of a code without one, and of the space."""
+        resolve = self.document.resolver.resolve
         widths = decoder.metrics.widths if reference_widths is None else reference_widths
-        fixed_pitch = False
-        if decoder.is_type3:
-            char_procs = self.document.resolver.resolve(font.get("CharProcs"))
-            if (
-                cmap is None
-                and isinstance(char_procs, dict)
-                and any(
-                    not self.legacy_glyph_name(recover_pdf_name(name) or str(name), unknown="")
-                    for name in char_procs
-                )
-            ):
-                return {}, 500.0, DEFAULT_SPACE_WIDTH, False
-            # pypdf uses the raw /Widths of a Type3 font, unscaled by /FontMatrix.
-
-        default_width = decoder.metrics.default_width
-        if not decoder.is_cid_font:
-            descriptor = self.document.resolver.resolve(font.get("FontDescriptor"))
-            missing_width = (
-                self.document.resolver.resolve(descriptor.get("MissingWidth"))
-                if isinstance(descriptor, dict)
-                else None
-            )
+        given: object = None
+        flags: object = 32
+        if decoder.is_cid_font:
+            descendant = self.first_descendant(font)
+            if descendant is None:
+                widths = {}
+            else:
+                given = resolve(descendant.get("DW"))
+                descriptor = resolve(descendant.get("FontDescriptor"))
+                if isinstance(descriptor, dict):
+                    flags = resolve(descriptor.get("Flags", 32))
+        else:
+            if decoder.is_type3 and not self.interpretable(font, "Type3"):
+                # pypdf reads no widths for a font whose text it cannot tell.
+                return {}, 500.0, 250.0
+            descriptor = resolve(font.get("FontDescriptor"))
             if isinstance(descriptor, dict):
-                flags = self.document.resolver.resolve(descriptor.get("Flags"))
+                given = resolve(descriptor.get("MissingWidth"))
+                if decoder.is_type3 and is_number(given):
+                    given = float(given) * self.type3_width_scale(font)  # type: ignore[arg-type]
+                flags = resolve(descriptor.get("Flags", 32))
             else:
                 base_font = recover_pdf_name(font.get("BaseFont") or "")
                 fixed = font.get("Widths") is None and base_font in REFERENCE_FIXED_PITCH_CORE_FONTS
                 flags = 1 if fixed else 0
-            fixed_pitch = bool(int(flags or 0) & 1)
-            positive_widths = [int(width) for _, width in widths.items() if int(width) > 0]
-            raw_space = widths.get(space_code) if space_code is not None else None
-            space = int(raw_space) if raw_space is not None else 0
-            if isinstance(missing_width, (int, float)) and missing_width:
-                default_width = float(int(missing_width))
-            elif space:
-                default_width = float(space if fixed_pitch else 2 * space)
-            elif positive_widths:
-                default_width = float(sum(positive_widths) // len(positive_widths))
-            else:
-                default_width = 500.0
+        fixed_pitch = isinstance(flags, int) and bool(flags & 1)
+        # pypdf's _add_default_width: once or twice the space's width, else the average.
+        space = widths.get(space_code, 0) if space_code is not None else 0
+        if not widths:
+            default_width = 500.0
+        elif space != 0:
+            default_width = float(space if fixed_pitch else int(2 * space))
+        else:
+            positive = [width for width in widths.values() if width > 0]
+            default_width = float(sum(positive) // len(positive)) if positive else 500.0
+        # Its _add_space_width, which comes before the font's own default width counts.
+        if space > 0:
+            space_width = float(space)
+        else:
+            space_width = default_width if fixed_pitch else float(default_width // 2)
+        if is_number(given) and given > 0:  # type: ignore[operator]  # ty: ignore[unsupported-operator]
+            default_width = float(given)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+        return widths, default_width, space_width
 
-        if decoder.is_cid_font and space_code is not None:
-            default_width = self.cid_default_width(font, widths, space_code)
-        if decoder.is_cid_font:
-            fixed_pitch = self.cid_fixed_pitch(font)
-        width = widths.get(space_code) if space_code is not None else None
-        legacy_width = width if decoder.is_cid_font else int(width or 0)
-        if legacy_width:
-            return widths, default_width, float(legacy_width), fixed_pitch
-        return widths, default_width, DEFAULT_SPACE_WIDTH, fixed_pitch
+    def first_descendant(self, font: dict[object, object]) -> dict[object, object] | None:
+        """The descendant font pypdf reads: the first, if it is a dictionary."""
+        resolve = self.document.resolver.resolve
+        descendants = resolve(font.get("DescendantFonts"))
+        if not isinstance(descendants, (list, tuple)) or not descendants:
+            return None
+        descendant = resolve(descendants[0])
+        return descendant if isinstance(descendant, dict) else None
+
+    def type3_width_scale(self, font: dict[object, object]) -> float:
+        """pypdf's _get_type3_width_scale: from a Type3 font's glyph space, which /FontMatrix
+        maps to text space (ISO 32000-2:2020, 9.6.4), to thousandths of a text space unit."""
+        matrix = self.document.resolver.resolve(font.get("FontMatrix"))
+        if isinstance(matrix, (list, tuple)) and len(matrix) == 6 and is_number(matrix[0]):
+            scale = abs(float(matrix[0])) * 1000
+            if math.isfinite(scale) and scale > 0:
+                return scale
+        return 1.0
 
     def pypdf_simple_widths(self, font: dict[object, object], table: list[str]) -> dict[int, float]:
         """A simple font's widths as pypdf reads them: its /Widths, else those of the core font
         it names, by the characters its encoding gives; keyed by character code.
         """
         if font.get("Widths") is not None:
-            return self.raw_simple_widths(font)
+            is_type3 = recover_pdf_name(font.get("Subtype") or "") == "Type3"
+            return self.raw_simple_widths(font, self.type3_width_scale(font) if is_type3 else None)
         core = core_font_widths(recover_pdf_name(font.get("BaseFont") or "") or "")
         if core is None:
             return {}
@@ -1317,7 +1371,11 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
             if character in core
         }
 
-    def raw_simple_widths(self, font: dict[object, object]) -> dict[int, float]:
+    def raw_simple_widths(
+        self, font: dict[object, object], scale: float | None = None
+    ) -> dict[int, float]:
+        """/Widths by code: whole numbers, but for a Type3 font, whose widths ``scale``
+        brings to thousandths of a text space unit."""
         resolve = self.document.resolver.resolve
         raw_widths = resolve(font.get("Widths"))
         first_char = resolve(font.get("FirstChar", 0))
@@ -1334,48 +1392,8 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
                 break  # A simple font's codes are single bytes.
             width = resolve(raw_width)
             if isinstance(width, (int, float)) and not isinstance(width, bool):
-                widths[code] = float(int(width))
+                widths[code] = float(int(width)) if scale is None else float(width) * scale
         return widths
-
-    def cid_fixed_pitch(self, font: dict[object, object]) -> bool:
-        """pypdf's fixed pitch flag of a composite font: its last descendant's descriptor's."""
-        resolve = self.document.resolver.resolve
-        descendants = resolve(font.get("DescendantFonts"))
-        flags: object = 32
-        for descendant in descendants if isinstance(descendants, (list, tuple)) else ():
-            resolved = resolve(descendant)
-            descriptor = (
-                resolve(resolved.get("FontDescriptor")) if isinstance(resolved, dict) else None
-            )
-            flags = resolve(descriptor.get("Flags", 32)) if isinstance(descriptor, dict) else 32
-        return isinstance(flags, int) and bool(flags & 1)
-
-    def cid_default_width(
-        self, font: dict[object, object], widths: Mapping[int, float], space_code: int
-    ) -> float:
-        # pypdf takes a nonzero /DW, else derives the default from the space
-        # width (doubled unless fixed pitch) or the average width.
-        resolve = self.document.resolver.resolve
-        descendants = resolve(font.get("DescendantFonts"))
-        descendant = (
-            self.document.resolver.as_dict(descendants[0])
-            if isinstance(descendants, (list, tuple)) and descendants
-            else None
-        )
-        if descendant is None:
-            return 500.0
-        default = resolve(descendant.get("DW"))
-        if isinstance(default, (int, float)) and not isinstance(default, bool) and default:
-            return float(default)
-        if not widths:
-            return 500.0
-        descriptor = resolve(descendant.get("FontDescriptor"))
-        flags = resolve(descriptor.get("Flags")) if isinstance(descriptor, dict) else 0
-        space = widths.get(space_code, 0)
-        if space:
-            return float(space if int(flags or 0) & 1 else int(2 * space))
-        positive = [width for width in widths.values() if width > 0]
-        return float(sum(positive) // len(positive)) if positive else 500.0
 
     def font_resource(self) -> Any:
         """The current font as pypdf's dictionary, which visitors receive."""
@@ -1388,12 +1406,22 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         return to_generic(font, self.options.reader) if font is not None else None
 
     def visit(
-        self, text: str, cm: list[float] | None = None, tm: list[float] | None = None
+        self,
+        text: str,
+        cm: list[float] | None = None,
+        tm: list[float] | None = None,
+        font_size: float | None = None,
     ) -> None:
         visitor = self.options.visitor_text
         if visitor is not None:
             cm, tm = cm or self.memo_cm, tm or self.memo_tm
-            visitor(text, cm, tm, self.font_resource(), self.font_size)
+            visitor(
+                text,
+                cm,
+                tm,
+                self.font_resource(),
+                self.font_size if font_size is None else font_size,
+            )
 
     def remember_position(self) -> None:
         if self.options.visitor_text is not None:
@@ -1416,31 +1444,84 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         current = multiply_affine(self.tm, self.cm)
         return orientation(current) in self.options.orientations
 
-    def positioned(self, string_width: float, *, known_visible: bool = False) -> None:
+    def positioned(
+        self,
+        string_width: float,
+        font_size: float | None = None,
+        threshold: float | None = None,
+        line_height: float | None = None,
+        *,
+        known_visible: bool = False,
+    ) -> None:
         if not known_visible and not self.visible():
             return
         text, parts = self.text, len(self.output_parts)
-        super().positioned(string_width)
+        super().positioned(string_width, font_size, threshold, line_height)
         if len(self.output_parts) > parts:
-            self.visit(text + "\n")
+            self.visit(text + "\n", font_size=font_size)
         if not text or not self.text:
             self.remember_position()
 
-    def show(self, data: bytes, *, known_visible: bool = False) -> None:
-        if not known_visible and not self.visible():
+    def moved(self) -> None:
+        if self.pending_move is None:
+            self.pending_font_name = self.font_name
+        super().moved()
+
+    def check_pending_move(self) -> None:
+        """Compare the moves made since the last text with it, as pypdf does before a Tj."""
+        pending = self.pending_move
+        if pending is None:
+            return
+        self.pending_move = None
+        # A line break goes to the visitor with the font the first move had.
+        font_name, self.font_name = self.font_name, self.pending_font_name
+        try:
+            self.positioned(pending[0], pending[1], pending[2], pending[3])
+        finally:
+            self.font_name = font_name
+
+    def show(self, data: bytes) -> None:
+        self.check_pending_move()
+        self.previous_threshold = None
+        if not self.visible():
+            # A string in an orientation that is not extracted adds no text and no width.
             self.actual_height = self.font_size
             return
+        spacing = 0.0
         if self.font is None:
             parts, width = tuple(data.decode("latin-1")), len(data) * 500.0
+            if self.char_spacing != 0.0 or self.word_spacing != 0.0:
+                spacing = self.char_spacing * len(data) + self.word_spacing * data.count(b" ")
         else:
             parts, width = self.font.decode_parts(data)
+            if self.char_spacing != 0.0 or self.word_spacing != 0.0:
+                count, spaces = self.font.spacing_counts(data)
+                spacing = self.char_spacing * count + self.word_spacing * spaces
         self.add_directional_parts(parts)
-        self.accumulated_width += width * self.font_size
+        self.accumulated_width += (width * self.font_size + spacing * 1000) * self.char_scale
         self.actual_height = self.font_size
         self.positioned(0.0, known_visible=True)
 
+    def show_gap(self, offset: float) -> None:
+        """pypdf's process_tj_offset: a number of a TJ array moves the pen, and is a word
+        gap when it moves it forward by the threshold or more."""
+        width = self.accumulated_width - offset * self.font_size * self.char_scale
+        previous = self.text or self.output_last
+        if -offset >= self.space_threshold and previous and previous[-1] not in " \n":
+            # pypdf shows a str " ", which it appends whatever the direction. Its width
+            # does not count: the offset moved the pen.
+            self.check_pending_move()
+            self.previous_threshold = None
+            self.actual_height = self.font_size
+            if self.visible():
+                self.text += " "
+                self.positioned(0.0, known_visible=True)
+        self.accumulated_width = width
+
     def show_name(self, name: PdfName) -> None:
         """pypdf shows a name operand as its own text, slash included, without the font."""
+        self.check_pending_move()
+        self.previous_threshold = None
         if not self.visible():
             self.actual_height = self.font_size
             return
@@ -1451,22 +1532,22 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         else:
             font = self.font
             space = font.space_code_bytes.decode("latin-1")
-            width = sum(
-                font.space_width
-                if character == space
-                else float(int(font.widths.get(ord(character), font.default_width)))
-                for character in text
-            )
+            for character in text:
+                width += (
+                    font.space_width
+                    if character == space
+                    else font.widths.get(ord(character), font.default_width)
+                )
         self.text += text
-        self.accumulated_width += width * self.font_size
+        # No code was shown, so the name gets no character or word spacing.
+        self.accumulated_width += width * self.font_size * self.char_scale
         self.actual_height = self.font_size
         self.positioned(0.0, known_visible=True)
 
     def move_text(self, tx: float, ty: float) -> None:
         self.tm[4] += tx * self.tm[0] + ty * self.tm[2]
         self.tm[5] += tx * self.tm[1] + ty * self.tm[3]
-        self.positioned(self.accumulated_width / 1000.0)
-        self.accumulated_width = 0.0
+        self.moved()
 
     def process(self, operator: str, operands: tuple[object, ...]) -> None:
         if operator == "q":
@@ -1482,6 +1563,7 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         match operator:
             case "Tf":
                 if self.text:
+                    self.previous_threshold = self.space_threshold
                     self.flush()
                 else:
                     self.remember_position()
@@ -1489,7 +1571,7 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
                 # pypdf shows the text of a font it cannot find with its "Unknown" font.
                 self.font = UNKNOWN_FONT if font is None else font
                 self.font_name = str(operands[0]) if font is not None else None
-                self.half_space_width = self.font.space_width / 2.0
+                self.space_threshold = 0.475 * self.font.space_width
                 with suppress(IndexError, TypeError, ValueError):
                     self.font_size = float(operands[1])  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
             case "Td":
@@ -1506,8 +1588,7 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
                 except TypeError, ValueError:
                     values = []
                 self.tm = values if len(values) == 6 else list(IDENTITY_MATRIX)
-                self.positioned(self.accumulated_width / 1000.0)
-                self.accumulated_width = 0.0
+                self.moved()
             case "T*":
                 self.move_text(0.0, -self.leading)
             case "Tj":
@@ -1518,49 +1599,26 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
                     self.show_name(value)
                 else:
                     # pypdf shows nothing for a missing or non-string operand
-                    # but still applies its positioning check.
+                    # but still applies its positioning checks.
+                    self.check_pending_move()
                     self.positioned(0.0)
             case "TJ" if operands and isinstance(operands[0], list):
-                threshold = self.half_space_width * 0.95
-                is_visible: bool | None = None
                 for item in operands[0]:
                     match item:
                         case PdfString(data=data):
-                            if is_visible is None:
-                                is_visible = self.visible()
-                            if is_visible:
-                                self.show(
-                                    data if type(data) is bytes else bytes(data), known_visible=True
-                                )
-                            else:
-                                self.actual_height = self.font_size
+                            self.show(data if type(data) is bytes else bytes(data))
                         case bool():
                             pass
-                        case int() | float() if (
-                            abs(float(item)) >= threshold
-                            and self.text
-                            and not self.text.endswith(" ")
-                        ):
-                            # pypdf shows a str " ", which it appends whatever the direction.
-                            if is_visible is None:
-                                is_visible = self.visible()
-                            if is_visible:
-                                self.text += " "
-                                self.accumulated_width += (
-                                    self.font.synthetic_space_width
-                                    if self.font is not None
-                                    else 250.0
-                                ) * self.font_size
-                                self.actual_height = self.font_size
-                                self.positioned(0.0, known_visible=True)
-                            else:
-                                self.actual_height = self.font_size
+                        case int() | float():
+                            self.show_gap(float(item))
             case "'":
                 self.process("T*", ())
                 self.process("Tj", operands)
             case '"' if len(operands) >= 3:
+                self.process("Tw", operands[0:1])
+                self.process("Tc", operands[1:2])
                 self.process("T*", ())
-                self.process("Tj", operands[2:3])
+                self.process("Tj", operands[2:])
 
     def extract(
         self, streams: tuple[PdfStream, ...] | None = None, data: bytes | None = None

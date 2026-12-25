@@ -1,6 +1,6 @@
 """Check that other readers open what the pypdf facade's PdfWriter.encrypt writes.
 
-uv run --all-packages --with "pypdf[full]==7.0.0" python scripts/check_encrypt_readers.py
+uv run --all-packages --with "pypdf[full]==7.4.2" python scripts/check_encrypt_readers.py
 
 Each sample file is cloned into the facade's PdfWriter, encrypted with each algorithm pypdf
 offers, and written. Every output must be encrypted and must open with the user password in

@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import functools
 import logging
-import re
 from io import BytesIO
 from typing import Any, cast
 
@@ -18,17 +17,14 @@ from core_pdf.impl.spec.s_07_filters.errors import FilterError
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf.impl.spec.s_07_syntax.xref import key_for
 from core_pdf_compat.pypdf._configuration import get_configuration
-from core_pdf_compat.pypdf._generic_read import (
-    read_non_whitespace,
-    read_object,
-    skip_over_whitespace,
-)
+from core_pdf_compat.pypdf._generic_read import read_non_whitespace, read_object
 from core_pdf_compat.pypdf._reader_scan import (
     DECODE_KEY_REFERENCE,
     INDIRECT_HEADER,
     NAME_INTO_NUL,
     OBJECT_VALUES_END,
     PYPDF_ONLY_ESCAPE,
+    find_objects,
     pypdf_stream_data,
     stream_keyword,
 )
@@ -77,6 +73,7 @@ class ObjectReader:
     _known_objects: set[tuple[int, int]]
     _checked_object_streams: dict[int, set[int] | None]
     _object_stream_resolution_stack: list[int]
+    _object_recovery_cache: dict[tuple[int, int], int] | None
 
     # Provided by PdfReader.
     get_object: Any
@@ -97,6 +94,18 @@ class ObjectReader:
             )
         stack.append(number)
         try:
+            container = self.xref_objStm[number][0]
+            if container in self.xref_objStm:
+                # An object stream is a stream, so it cannot be in another object stream
+                # (ISO 32000-2 7.5.7).
+                message = (
+                    f"Object stream {container} referenced by object {number} "
+                    "cannot be stored in another object stream"
+                )
+                if self.strict:
+                    raise PdfReadError(f"{message}.")
+                logger.warning("%s; ignoring it.", message)
+                return NullObject()
             return self._read_object_unchecked(number, generation, core)
         finally:
             stack.pop()
@@ -115,15 +124,25 @@ class ObjectReader:
             and (entry := source.xref.get(key_for(number, generation))) is not None
         ):
             if self.strict:
-                self._check_header_as_pypdf(entry)
+                header = self._check_header_as_pypdf(entry)
+                if header is not None and header != (number, generation):
+                    # Another object is there: pypdf searches the file, and fails in its way.
+                    return self._repaired_object(number, generation, None)
             core_offset = entry.offset
             gen_table = self.xref.get(generation)
             offset = gen_table.get(number) if gen_table is not None else None
+            if (
+                offset is None
+                and number not in self.xref_objStm
+                and not self.xref_free_entry.get(generation, {}).get(number, False)
+            ):
+                # pypdf's tables do not list it, so pypdf searches the file for it.
+                return self._found_object(number, generation)
             if isinstance(offset, int) and isinstance(core_offset, int) and offset != core_offset:
                 # Core recovered the object somewhere else than pypdf's xref walk found it.
                 return self._repaired_object(number, generation, None)
             if number in self.xref_objStm:
-                skipped = self._check_object_stream(self.xref_objStm[number][0])
+                skipped = self._check_object_stream(self.xref_objStm[number][0], number)
                 if skipped is None or number in skipped:
                     return NullObject()
             try:
@@ -188,7 +207,7 @@ class ObjectReader:
         # Core cannot read it: pypdf's get_object, from the object stream its xref names,
         # from its own xref, then by searching.
         if generation == 0 and number in self.xref_objStm:
-            skipped = self._check_object_stream(self.xref_objStm[number][0])
+            skipped = self._check_object_stream(self.xref_objStm[number][0], number)
             if skipped is None or number in skipped:
                 return NullObject()
             return self._object_from_stream_as_pypdf(number)
@@ -390,7 +409,7 @@ class ObjectReader:
         object its xref puts in an object stream is read from that stream.
         """
         if generation == 0 and number in self.xref_objStm:
-            skipped = self._check_object_stream(self.xref_objStm[number][0])
+            skipped = self._check_object_stream(self.xref_objStm[number][0], number)
             if skipped is None or number in skipped:
                 return NullObject()
             return self._object_from_stream_as_pypdf(number)
@@ -404,11 +423,11 @@ class ObjectReader:
             if (found_number, found_generation) != (number, generation):
                 raise PdfReadError("Not matching, we parse the file for it")
         except Exception:  # noqa: BLE001
-            match = re.search(rf"\s{number}\s+{generation}\s+obj".encode(), self._data)
-            if match is not None:
+            recovered = self._object_recovery_offset(number, generation)
+            if recovered is not None:
                 logger.warning("Object ID %d,%d ref repaired", number, generation)
-                self.xref[generation][number] = match.start(0) + 1
-                stream.seek(match.start(0) + 1)
+                self.xref[generation][number] = recovered
+                stream.seek(recovered)
                 found_number, found_generation = self.read_object_header(stream)
             else:
                 found_number = found_generation = -1
@@ -433,22 +452,31 @@ class ObjectReader:
         self._known_objects.remove(current)
         return self._decrypted_as_pypdf(found, number, generation)
 
+    def _object_recovery_offset(self, number: int, generation: int) -> int | None:
+        """Where the file first has `number generation obj`, from one search of the file for
+        all its objects (pypdf 7.4.0), not one search for each object asked for."""
+        cache = self._object_recovery_cache
+        if cache is None:
+            cache = self._object_recovery_cache = {}
+            for found_number, found_generation, start in find_objects(self._data):
+                cache.setdefault((found_number, found_generation), start)
+        return cache.get((number, generation))
+
     def _found_object(self, number: int, generation: int) -> Any:
         """pypdf's reading of an object its xref does not list: the first `number generation
         obj` in the file, or nothing.
         """
-        match = re.search(rf"\s{number}\s+{generation}\s+obj".encode(), self._data)
-        if match is None:
+        offset = self._object_recovery_offset(number, generation)
+        if offset is None:
             logger.warning("Object %d %d not defined.", number, generation)
             if self.strict:
                 raise PdfReadError("Could not find object.")
             return None
         logger.warning("Object %d %d found", number, generation)
-        self.xref.setdefault(generation, {})[number] = match.start(0) + 1
+        self.xref.setdefault(generation, {})[number] = offset
         stream = BytesIO(self._data)
-        stream.seek(match.end(0) + 1)
-        skip_over_whitespace(stream)
-        stream.seek(-1, 1)
+        stream.seek(offset)
+        self.read_object_header(stream)
         found = read_object(stream, self)
         return self._decrypted_as_pypdf(found, number, generation)
 
@@ -558,17 +586,25 @@ class ObjectReader:
         finally:
             self._stream.seek(position)
 
-    def _check_object_stream(self, number: int) -> set[int] | None:
-        """Check an object stream's header as pypdf 7.0.0 reads it.
+    def _check_object_stream(self, number: int, referrer: int) -> set[int] | None:
+        """Check an object stream's header as pypdf 7.4.2 reads it, for the object `referrer`
+        that the cross-reference data puts in it.
 
         The object numbers whose entries pypdf skips, or None when it ignores the stream.
         """
         if number in self._checked_object_streams:
             return self._checked_object_streams[number]
         stream = self.get_object(number)
-        if stream is None:
-            # pypdf checks obj_stm["/Type"] first, each time it reads from the stream.
-            raise TypeError("'NoneType' object is not subscriptable")
+        if not isinstance(stream, StreamObject) or stream.get("/Type") != "/ObjStm":
+            # A truncated file may lack the stream, or have another object under its number.
+            message = (
+                f"Object stream {number} referenced by object {referrer} "
+                "is missing or is not an object stream"
+            )
+            if self.strict:
+                raise PdfReadError(f"{message}.")
+            logger.warning("%s; ignoring it.", message)
+            return None
         data = stream.get_data()
         count, first = stream.get("/N"), stream.get("/First")
         if not isinstance(count, NumberObject) or not isinstance(first, NumberObject):

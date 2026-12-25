@@ -15,9 +15,9 @@ full: PDFReader(return_full_document=True).load_data(path), one Document for the
 extra: PDFReader().load_data(path, extra_info), with extra_info overriding file_name.
 
 pypdf is pinned, since llama_index's text is pypdf's extract_text(). The pypdf facade follows
-pypdf 7.0.0, but llama-index-readers-file 0.8.0 requires pypdf<7, so the real reader runs on
+pypdf 7.4.2, but llama-index-readers-file 0.8.0 requires pypdf<7, so the real reader runs on
 pypdf 6.21.4, the newest it accepts. The facade's PDFReader calls the pypdf facade, so its text
-is pypdf 7.0.0's, and the files where 7.0.0's text differs from 6.21.4's are DEPARTURES.
+is pypdf 7.4.2's, and the files where 7.4.2's text differs from 6.21.4's are DEPARTURES.
 
 llama_index wraps load_data in tenacity's @retry, so a file it cannot read raises
 tenacity.RetryError after three attempts. The facade cannot raise tenacity's class without
@@ -55,10 +55,13 @@ PATTERNS = (
 )
 EXTRA_INFO = {"source": "check", "file_name": "renamed.pdf"}
 # (mode, file name) -> why the facade's Documents differ from llama_index's there.
-# pypdf 7.0.0 separates a text fragment that the line span keeps on the current line but that
-# moved to another baseline with a space (#4254); 6.21.4 does not. Only this differs: with that
-# change left out, the facade matches llama_index on pypdf 6.21.4 on every file.
-PYPDF_7_SPACE = (
+# llama_index's text is pypdf's extract_text(), and pypdf 7 reworked how it places spaces and
+# line breaks. Only pypdf's text differs: with real pypdf 7.4.2 installed under the real
+# reader, which its requirement of pypdf<7 rules out, the facade matches it on every file.
+#
+# Since 7.0.0: a text fragment that the line span keeps on the current line but that moved to
+# another baseline is separated with a space (#4254).
+PYPDF_7_0_TEXT = (
     "issue-1061-colour-space-stack.pdf",
     "issue_495_pdfobjref.pdf",
     "issue-1279-example.pdf",
@@ -71,9 +74,61 @@ PYPDF_7_SPACE = (
     "GeoTopo-komprimiert.pdf",
     "GeoTopo.pdf",
 )
+# By 7.4.2: a space or a line break stands elsewhere than in 6.21.4's text, as in
+# "troublemakers" for "troublem akers" and "Foo:\tbar" for "Foo:\n\tbar".
+PYPDF_7_4_TEXT = (
+    "issue_566_test_2.pdf",
+    "issue-00352-asw-oct96-p41.pdf",
+    "issue-791-non-unicode-cmap.pdf",
+    "pr-00530-ml-lines.pdf",
+    "simple5.pdf",
+    "2023-06-20-PV.pdf",
+    "chelsea_pdta.pdf",
+    "cupertino_usd_4-6-16.pdf",
+    "federal-register-2020-17221.pdf",
+    "issue-1147-example.pdf",
+    "issue-13-151201DSP-Fond-581-90D.pdf",
+    "issue-316-example.pdf",
+    "issue-461-example.pdf",
+    "issue-463-example.pdf",
+    "issue-71-duplicate-chars.pdf",
+    "issue-842-example.pdf",
+    "issue-912.pdf",
+    "la-precinct-bulletin-2014-p1.pdf",
+    "nics-background-checks-2015-11-rotated.pdf",
+    "nics-background-checks-2015-11.pdf",
+    "page-boxes-example.pdf",
+    "pr-136-example.pdf",
+    "senate-expenditures.pdf",
+    "example.pdf",
+    "issue-301.pdf",
+    "outline-without-title.pdf",
+    "outlines-with-invalid-destinations.pdf",
+    "pdflatex-outline.pdf",
+    "reportlab-inline-image.pdf",
+    "Sample_Td-matrix.pdf",
+    "SF424_page2.pdf",
+    "superscript-pdftex.pdf",
+    "two-different-pages.pdf",
+    "visitor_text_position.pdf",
+    "inline-image.pdf",
+    "google-doc-document.pdf",
+    "reportlab-overlay.pdf",
+    "mistitled_outlines_example.pdf",
+    "habibi-oneline-cmap.pdf",
+    "habibi-rotated.pdf",
+    "habibi.pdf",
+    "crazyones-pdfa.pdf",
+    "pdfkit.pdf",
+    "multicolumn.pdf",
+)
 DEPARTURES: dict[tuple[str, str], str] = {
-    (mode, name): "pypdf 7.0.0 text: a space before a fragment on another baseline (#4254)"
-    for name in PYPDF_7_SPACE
+    (mode, name): reason
+    for names, reason in (
+        (PYPDF_7_0_TEXT, "pypdf 7 text: a space before a fragment on another baseline (#4254)"),
+        (PYPDF_7_4_TEXT, "pypdf 7.4.2 text: a space or line break placed differently"),
+    )
+    for name in names
     for mode in ("pages", "full", "extra")
 }
 

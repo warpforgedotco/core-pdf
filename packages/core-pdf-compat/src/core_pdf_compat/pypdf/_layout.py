@@ -1,4 +1,4 @@
-# Follows pypdf._text_extraction._layout_mode of pypdf 7.0.0, Copyright (c) 2006, Mathieu
+# Follows pypdf._text_extraction._layout_mode of pypdf 7.4.2, Copyright (c) 2006, Mathieu
 # Fenniak, under its BSD-style license.
 """pypdf's "layout" text extraction: a fixed-width page built from text positions."""
 
@@ -10,7 +10,6 @@ import logging
 import math
 from collections import Counter
 from collections.abc import Iterator, Mapping
-from copy import replace
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
@@ -46,37 +45,25 @@ class _FontView:
     """What layout needs from a font. ``font`` is None for one pypdf cannot read."""
 
     def __init__(self, font: Any) -> None:
-        self.font = (
-            None
-            if font is None
-            else (
-                font
-                if font.space_width == font.natural_space_width
-                else replace(
-                    font,
-                    space_width=font.natural_space_width,
-                    simple_byte_table=None,
-                    parts_cache=None,
-                    walker_glyphs=None,
-                )
-            )
-        )
+        self.font = font
         self.interpretable = font is not None and font.interpretable
-        self.space_width = 250.0 if font is None else font.natural_space_width
+        self.space_width = 250.0 if font is None else font.space_width
+        # The codes pypdf counts in the font's space, for Tc and Tw.
+        self.space_counts = (1, 1) if font is None else font.space_spacing_counts()
 
     def counted(self, value: bytes) -> tuple[int, int]:
-        """The characters and spaces pypdf's layout mode counts in the bytes, for Tc and Tw."""
+        """The codes pypdf counts in the bytes for Tc, and those it counts for Tw."""
         if self.font is None:
             return len(value), value.count(b" ")
-        word, space = self.font.layout_word(value)
-        return len(word), word.count(space) if space else 0
+        return self.font.spacing_counts(value)
 
     def shown(self, value: bytes) -> tuple[tuple[str, ...], float]:
-        return (
-            (tuple(value.decode("latin-1")), 0.0)
-            if self.font is None
-            else self.font.decode_parts(value)
-        )
+        if self.font is None:
+            # pypdf's placeholder font: every code 500 wide, but code 32, its space, 250.
+            spaces = value.count(b" ")
+            width = 500.0 * (len(value) - spaces) + 250.0 * spaces
+            return tuple(value.decode("latin-1")), width
+        return self.font.decode_parts(value)
 
 
 class _TextState:
@@ -225,23 +212,26 @@ class _Run:
         self.tx = self.transform[4]
         self.displaced_tx = self.displacement() * self.transform[0] + self.tx
         self.ty = self.rise * self.transform[3] + self.transform[5]
-        self.space_tx = round(self._advance(font.space_width, 1, 1), 3)
-        if self.space_tx < 1e-6:
-            self.space_tx = round(self._advance(font.space_width, 0, 0), 3)
+        # The unit gaps between shown strings are counted in: the space as drawn, but never
+        # narrower than the space glyph.
+        space_glyph_tx = font.space_width * self.font_size * (self.scaling / 100.0) / 1000.0
+        self.space_tx = round(
+            max(space_glyph_tx, self._advance(font.space_width, *font.space_counts)), 3
+        )
         self.font_height = self.font_size * math.hypot(self.transform[1], self.transform[3])
         self.flip_vertical = self.transform[3] < -1e-6
 
-    def _advance(self, width: float, characters: int, spaces: int) -> float:
-        # pypdf applies the character spacing to each character.
-        return (
-            self.font_size * (width / 1000.0)
-            + characters * self.character_spacing
-            + spaces * self.word_spacing
-        ) * (self.scaling / 100.0)
+    def _advance(self, width: float, characters: int, spaces: int, offset: float = 0.0) -> float:
+        """pypdf's word_tx: each code moves the text position by (w0 * Tfs + Tc + Tw) * Th
+        (ISO 32000-2:2020, 9.4.4), and a TJ array's number moves it back."""
+        scaling = self.scaling / 100.0
+        spacing = self.character_spacing * characters + self.word_spacing * spaces
+        advance = (width * self.font_size + spacing * 1000) * scaling
+        return (advance - offset * self.font_size * scaling) / 1000.0
 
     def displacement(self, offset: float = 0.0) -> float:
         """How far the run moves the text position along the line."""
-        return self._advance(self.width - offset, self.characters, self.spaces)
+        return self._advance(self.width, self.characters, self.spaces, offset)
 
     def to_dict(self) -> dict[str, Any]:
         """The fields of pypdf's TextStateParams.to_dict, for layout_mode_debug_path."""

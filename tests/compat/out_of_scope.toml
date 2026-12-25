@@ -70,6 +70,17 @@ names = [
     # PageObject's private resource renaming for merge_page, called directly by pypdf 7.0.0's
     # tests (merge_page itself, which renames through it, stays in scope)
     "_content_stream_rename",
+    # pypdf 7.4.2's tests of private helpers: the regular expression its content stream
+    # parser tries first, patched away to compare both paths; DictionaryObject's reader of
+    # a stream's data; and _join, a function test_utils.py makes with the private decorator
+    # behind add_outline_item's positional arguments (the warning add_outline_item gives
+    # stays in scope)
+    "_CONTENT_STREAM_SIMPLE_TOKEN", "_read_stream_data", "_join",
+    # pypdf 7.4.2's memos of where a writer's pages and named destinations are, compared
+    # with the walks they replace: private classes of pypdf._writer, PdfDocCommon's
+    # private tree walk, and the two helpers of test_writer.py that patch one for the other
+    "_RootPagePrefix", "_NamedDestinationIndex", "PdfDocCommon._get_page_in_node",
+    "_assert_page_positions_as_in_tree_walk", "_insert_into_incremental_writer",
 ]
 stubs = [
     "pypdf.generic._appearance_stream",
@@ -96,13 +107,22 @@ stubs = [
     "pypdf._text_extraction",
 ]
 files = ["tests/scripts/test_make_release.py"]
-partial = ["pypdf._page", "pypdf.filters"]
+partial = ["pypdf._page", "pypdf._writer", "pypdf.filters"]
 # These also touch a private name, but they are the only tests of public features the
 # facade lacks: viewer_preferences, attachment_list and named_destinations.
 keep = [
     "test_viewer_preferences__indirect_reference",
     "test_attachments",
     "test_named_destinations_cache",
+]
+# Tests of pypdf internals that `names` cannot drop, because in-scope tests use the same
+# private name: whether a text extraction with a visitor calls the private
+# ContentStream._parse_content_stream (the text it gives is compared by
+# scripts/check_pypdf_text.py), and the standard library's Ascii85 decoder given a
+# constant of the private pypdf._utils (the facade's own decoder runs in the other case).
+deselect = [
+    "tests/test_text_extraction.py::test_extract_text__content_without_text_operators_is_parsed_for_visitors",
+    "tests/test_filters.py::test_ascii85decode__decode_chunked__matches_upstream[stdlib]",
 ]
 
 [xray]

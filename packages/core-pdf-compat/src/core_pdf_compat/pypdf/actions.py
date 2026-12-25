@@ -42,7 +42,7 @@ def _chain_tail(head: DictionaryObject) -> DictionaryObject:
     """The last action reached through /Next, stopping at a cycle (ISO 32000-2 §12.6.2)."""
     current = head
     visited: set[int] = set()
-    while not is_null_or_none(following := current.get("/Next")):
+    while not is_null_or_none(following := current.get("/Next", NullObject()).get_object()):
         if not isinstance(following, (ArrayObject, DictionaryObject)):
             raise TypeError(
                 "An action dictionary’s Next entry must be an Action dictionary "
@@ -52,7 +52,7 @@ def _chain_tail(head: DictionaryObject) -> DictionaryObject:
             logger.warning("Detected cycle in the action tree for %s", current)
             break
         visited.add(id(following))
-        current = following[-1] if isinstance(following, ArrayObject) else following
+        current = following[-1].get_object() if isinstance(following, ArrayObject) else following
     return current
 
 
@@ -93,7 +93,8 @@ class Action(DictionaryObject, ABC):
                 raise ParseError(f"{_NOT_A_DICTIONARY}{received}.")
             logger.warning("%s%s.", _NOT_A_DICTIONARY, received)
             return
-        head = actions.get(name)
+        # pypdf 7.3.0: an action kept as an indirect object is extended where it is.
+        head = actions.get(name, NullObject()).get_object()
         if is_null_or_none(head):
             actions.update({name: action})
             return

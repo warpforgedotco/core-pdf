@@ -31,7 +31,6 @@ from ._page_merge import (
 )
 from ._text import (
     ALL_ORIENTATIONS,
-    DEFAULT_SPACE_WIDTH,
     TextOptions,
     counting_visitors,
     extract_form_text,
@@ -114,8 +113,8 @@ def _font_resources(resources: Any) -> Any:
 
 
 def _positional_text_arguments(
-    args: tuple[Any, ...], orientations: int | tuple[int, ...], space_width: float
-) -> tuple[tuple[int, ...], float]:
+    args: tuple[Any, ...], orientations: int | tuple[int, ...], space_width: float | None
+) -> tuple[tuple[int, ...], float | None]:
     # pypdf once took a leading string argument, and still accepts the old order.
     offset = None
     if args:
@@ -148,7 +147,7 @@ def _page_box(name: str, *fallbacks: str) -> property:
             if not is_null_or_none(box):
                 break
         if not isinstance(box, ArrayObject):
-            raise ValueError(f"Expected an array of four values for {name}, got {box}")
+            raise TypeError(f"Expected an array of four values for {name}, got {box}")
         length = len(box)
         if length > 4:
             # pypdf once wrote boxes this way, so files with them exist.
@@ -220,7 +219,9 @@ class PageObject(DictionaryObject):
 
     @property
     def rotation(self) -> int:
-        return int(self.get_resolved("/Rotate", 0))
+        angle = self.get_resolved("/Rotate", 0)
+        # A null /Rotate is a missing one (ISO 32000-2 7.3.9).
+        return 0 if is_null_or_none(angle) else int(angle)
 
     @rotation.setter
     def rotation(self, angle: int) -> None:
@@ -302,7 +303,7 @@ class PageObject(DictionaryObject):
         self,
         *args: Any,
         orientations: int | tuple[int, ...] = ALL_ORIENTATIONS,
-        space_width: float = 200.0,
+        space_width: float | None = None,
         visitor_operand_before: Any = None,
         visitor_operand_after: Any = None,
         visitor_text: Any = None,
@@ -321,16 +322,13 @@ class PageObject(DictionaryObject):
             for name, visitor in visitors.items():
                 if visitor:
                     logger.warning("Argument %s is ignored in layout mode", name)
+        resources = _page_resources(self)
         if extraction_mode == "layout":
-            self._check_layout_resources()
+            _font_resources(resources)
             contents = self.get_resolved("/Contents")
             if not isinstance(contents, (ArrayObject, StreamObject)):
                 return ""  # No content can be extracted (certainly an empty page).
-            resources = self.get_resolved("/Resources")
-            if not isinstance(resources, DictionaryObject):
-                resources = DictionaryObject()
         else:
-            resources = _page_resources(self)
             if not resources:
                 # pypdf reads no text, and no damage, from a page without resources.
                 return ""
@@ -344,7 +342,7 @@ class PageObject(DictionaryObject):
             visitor_operand_after,
             visitor_text,
             # pypdf's layout mode does not take it.
-            space_width=DEFAULT_SPACE_WIDTH if extraction_mode == "layout" else space_width,
+            space_width=None if extraction_mode == "layout" else space_width,
         )
         layout = (
             {
@@ -394,29 +392,6 @@ class PageObject(DictionaryObject):
             options = replace(options, reader=pdf)
             return extract_legacy_text(source, pdf.text_caches, options, data)
 
-    def _check_layout_resources(self) -> None:
-        """Warn where pypdf's layout mode does, looking for /Font in /Resources up the tree."""
-        node: Any = self
-        visited: set[int] = set()
-        while True:
-            if id(node) in visited:
-                logger.warning("Detected cycle in /Parent hierarchy when retrieving fonts.")
-                break
-            visited.add(id(node))
-            resources = node.get("/Resources", DictionaryObject())
-            if isinstance(resources, IndirectObject):
-                resources = resources.get_object()
-            if not isinstance(resources, DictionaryObject):
-                logger.warning("Page resources are not a dictionary: %s", resources)
-            elif self.pdf is not None:
-                _font_resources(resources)
-            parent = node.get("/Parent", NullObject())
-            if isinstance(parent, IndirectObject):
-                parent = parent.get_object()
-            if not isinstance(parent, DictionaryObject):
-                break
-            node = parent
-
     def _damaged_source(self) -> bool:
         """Whether the page comes from a file core recovered differently from pypdf's reader.
 
@@ -455,7 +430,7 @@ class PageObject(DictionaryObject):
         self,
         xform: Any,
         orientations: tuple[int, ...] = ALL_ORIENTATIONS,
-        space_width: float = 200.0,
+        space_width: float | None = None,
         visitor_operand_before: Any = None,
         visitor_operand_after: Any = None,
         visitor_text: Any = None,
@@ -473,7 +448,12 @@ class PageObject(DictionaryObject):
 
     def get_contents(self) -> ContentStream | None:
         contents = self.get_resolved("/Contents")
-        return None if is_null_or_none(contents) else ContentStream(contents, self.pdf)
+        if is_null_or_none(contents):
+            return None
+        if not isinstance(contents, (ArrayObject, StreamObject)):
+            logger.warning("Page contents are not a stream or an array: %s", contents)
+            return None
+        return ContentStream(contents, self.pdf)
 
     def compress_content_streams(self, level: int = -1) -> None:
         """Join this page's content streams into one Flate-encoded stream."""
@@ -556,6 +536,12 @@ class PageObject(DictionaryObject):
     def add_transformation(self, ctm: Any, expand: bool = False) -> None:
         transform_page(self, as_matrix(ctm), expand)
 
+    @staticmethod
+    def _add_transformation_matrix(contents: Any, pdf: Any, ctm: Any) -> ContentStream:
+        """The contents as a content stream that starts with the matrix."""
+        stream = contents if isinstance(contents, ContentStream) else ContentStream(contents, pdf)
+        return add_cm(stream, ctm)
+
     def add_action(self, trigger: Any, action: Any) -> None:
         Action._create_new(self, trigger, action)
 
@@ -626,12 +612,13 @@ class PdfWriter(
         # While the writer opens and while it writes: each object's core form by index, and
         # the changed objects. Nothing changes the objects meanwhile, so the steps share them.
         self._write_cores: dict[int, Any] | None = None
-        self._write_increment: list[IndirectObject] | None = None
+        self._increment_cache: list[IndirectObject] | None = None
         self.last_save: SaveReport | None = None
         self._objects_written = 0
         self._info_obj: Any = None
-        self._ID: Any = None
+        self._file_identifiers: Any = None
         self.flattened_pages: list[PageObject] = []
+        self._page_id2num: dict[int, int] = {}
         # Links on added pages, and where each added page went, for _resolve_links.
         self._unresolved_links: list[tuple[ReferenceLink, ReferenceLink]] = []
         self._merged_in_pages: dict[Any, Any] = {}
@@ -651,7 +638,8 @@ class PdfWriter(
         source = self._clone_source(fileobj, clone_from)
         self.temp_fileobj = fileobj
         self.fileobj: Any = fileobj if isinstance(fileobj, (str, Path)) else ""
-        self._cloned = False
+        # A document cloned from fileobj is not written back to it by __exit__.
+        self._is_cloned_from_fileobj = source is not None and source is fileobj
         if source is None:
             self._pages = self._add_object(
                 DictionaryObject(
@@ -669,7 +657,6 @@ class PdfWriter(
         else:
             reader: Any = source if isinstance(source, PdfDocCommon) else self._reader_for(source)
             self.clone_document_from_reader(reader)
-            self._cloned = True
             if keep_initial_header and not self.incremental:
                 self._header = reader.pdf_header.encode()
         if full and not incremental:
@@ -739,14 +726,16 @@ class PdfWriter(
             stream[NameObject("/Type")] = NameObject("/Metadata")
             stream[NameObject("/Subtype")] = NameObject("/XML")
             catalog[NameObject("/Metadata")] = self._add_object(stream)
-        stream.set_data(value if isinstance(value, bytes) else value.stream.get_data())
+        stream.set_data(
+            value if isinstance(value, bytes) else value.stream._get_data_without_caching()
+        )
 
     def __enter__(self) -> PdfWriter:
         return self
 
     def __exit__(self, *_: object) -> None:
         # An existing file was the source. pypdf leaves it alone, so it is not overwritten.
-        if self.temp_fileobj and not self._cloned:
+        if self.temp_fileobj and not self._is_cloned_from_fileobj:
             self.write(self.temp_fileobj)
 
     def close(self) -> None:
@@ -881,13 +870,30 @@ class PdfWriter(
     def _get_page_number_by_indirect(self, indirect_reference: Any) -> int | None:
         if is_null_or_none(indirect_reference):
             return None
-        if isinstance(indirect_reference, int):
-            indirect_reference = IndirectObject(indirect_reference, 0, self)
-        target = indirect_reference.get_object()
-        return target.page_number if isinstance(target, PageObject) else None
+        if isinstance(indirect_reference, IndirectObject):
+            if indirect_reference.pdf is not self:
+                # A page of another document is no page of this one.
+                return None
+            idnum = indirect_reference.idnum
+        else:
+            idnum = indirect_reference
+        pages = self.flattened_pages
+        # A remembered number still holds if the page there has this object number.
+        number = self._page_id2num.get(idnum)
+        if number is not None and number < len(pages):
+            reference = pages[number].indirect_reference
+            if reference is not None and reference.idnum == idnum:
+                return number
+        # Pages were added, inserted or removed since, or this is no page of the writer.
+        # A page that appears twice keeps its first position.
+        self._page_id2num = {}
+        for index, page in enumerate(pages):
+            if (reference := page.indirect_reference) is not None:
+                self._page_id2num.setdefault(reference.idnum, index)
+        return self._page_id2num.get(idnum)
 
     def get_page_number(self, page: Any) -> int | None:
-        return page.page_number if isinstance(page, PageObject) else None
+        return self._get_page_number_by_indirect(page.indirect_reference)
 
     def _get_page_in_node(self, page_number: int) -> tuple[DictionaryObject, int]:
         """The tree node and /Kids position of a page, or the top node and -1 past the end."""
@@ -1114,8 +1120,8 @@ class PdfWriter(
 
     def list_objects_in_increment(self) -> list[IndirectObject]:
         """The new and changed objects an incremental save writes."""
-        if self._write_increment is not None:
-            return list(self._write_increment)
+        if self._increment_cache is not None:
+            return list(self._increment_cache)
         known = len(self._original_hash)
         changed = [
             item.indirect_reference
@@ -1126,7 +1132,7 @@ class PdfWriter(
             )
         ]
         if self._write_cores is not None:
-            self._write_increment = changed
+            self._increment_cache = changed
         return list(changed)
 
     def _core_form(self, index: int) -> Any:
@@ -1143,7 +1149,7 @@ class PdfWriter(
     ) -> dict[str, Any]:
         output = BytesIO()
         self.write(output)
-        data = {"application/pdf": output}
+        data = {"application/pdf": output.getvalue()}
         if include is not None:
             data = {key: value for key, value in data.items() if key in include}
         if exclude is not None:

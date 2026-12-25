@@ -1,4 +1,4 @@
-# The decoders' error, limit and logging behaviour is ported from pypdf 7.0.0, Copyright (c)
+# The decoders' error, limit and logging behaviour is ported from pypdf 7.4.2, Copyright (c)
 # 2006, Mathieu Fenniak and 2006-2008, Martin Thoma, under its BSD-style license.
 # core_pdf.impl.spec does the LZW and predictor decoding where the two agree.
 """Stream filters with pypdf's signatures and limits."""
@@ -347,16 +347,58 @@ def warn_missing_ascii85_end(data: bytes) -> None:
 
 
 class ASCII85Decode:
+    # The input decoded at a time, a multiple of a group's five characters.
+    _CHUNK_SIZE = 65_535
+
     @staticmethod
     def decode(data: str | bytes, decode_parms: Any = None, **kwargs: Any) -> bytes:  # noqa: ARG004
         encoded = _ascii85_input(data.encode() if isinstance(data, str) else data)
+        limit = get_configuration().ascii85_maximum_output_length
+        # pypdf 7.4.1: each z is four zero bytes, counted before anything is decoded.
+        if encoded.count(b"z") * 4 > limit:
+            raise LimitReachedError("Limit reached while decompressing.")
         try:
-            return a85decode(encoded, adobe=True, ignorechars=ASCII_WHITESPACE)
+            return ASCII85Decode._decode_chunked(encoded, adobe=True, limit=limit)
         except ValueError as error:
             if error.args[0] != "Ascii85 encoded byte sequences must end with b'~>'":
-                raise
+                raise PdfStreamError(f"Invalid Ascii85 encoded data: {error}") from error
         logger.warning("Ignoring missing Ascii85 end marker.")
-        return a85decode(encoded, adobe=False, ignorechars=ASCII_WHITESPACE)
+        try:
+            return ASCII85Decode._decode_chunked(encoded, adobe=False, limit=limit)
+        except ValueError as error:
+            raise PdfStreamError(f"Invalid Ascii85 encoded data: {error}") from error
+
+    @staticmethod
+    def _decode_chunked(data: bytes, *, adobe: bool, limit: int) -> bytes:
+        """Decode a chunk of whole groups at a time, so that data past the limit is refused
+        before all of it is decoded (pypdf 7.4.1)."""
+        if adobe:
+            if not data.endswith(b"~>"):
+                raise ValueError("Ascii85 encoded byte sequences must end with b'~>'")
+            data = data[2:-2] if data.startswith(b"<~") else data[:-2]
+        data = data.translate(None, ASCII_WHITESPACE)
+        output = bytearray()
+        offset = 0
+        pending = b""
+        while offset < len(data) or pending:
+            chunk = pending + data[offset : offset + ASCII85Decode._CHUNK_SIZE]
+            offset = min(offset + ASCII85Decode._CHUNK_SIZE, len(data))
+            pending = b""
+            if offset < len(data):
+                # Cut the chunk after its last whole group: a z is a group of its own, and
+                # only the data's end may hold a group of fewer than five characters.
+                whole = chunk
+                for _ in range((len(chunk) - chunk.count(b"z")) % 5):
+                    whole = whole.rstrip(b"z")[:-1]
+                if not whole:
+                    pending = chunk
+                    continue
+                pending = chunk[len(whole) :]
+                chunk = whole
+            output += a85decode(chunk, adobe=False)
+            if len(output) > limit:
+                raise LimitReachedError("Limit reached while decompressing.")
+        return bytes(output)
 
 
 class DCTDecode:

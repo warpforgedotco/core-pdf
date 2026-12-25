@@ -40,7 +40,7 @@ class CloneWriter:
     _root_object: DictionaryObject
     _pages: Any
     _info_obj: Any
-    _ID: Any
+    _file_identifiers: Any
     _id_translated: dict[int, dict[Any, Any]]
     _chain_visited: set[tuple[int, int]]
     _superseded_pages: set[int]
@@ -76,9 +76,9 @@ class CloneWriter:
             # A copy a link made earlier stays in the file unreached once the link is
             # patched to this one, as in pypdf. It duplicates a page still in the document,
             # so its being written hides nothing removed, and _report_save does not warn.
-            if (earlier := translated.get(reference.idnum)) is not None:
+            if (earlier := translated.get((reference.idnum, reference.generation))) is not None:
                 self._superseded_pages.add(earlier)
-            translated[reference.idnum] = number
+            translated[(reference.idnum, reference.generation)] = number
         for key, value in dict.items(page):
             if key not in excluded:
                 dict.__setitem__(output, key, self._import(value, owner, fields))
@@ -130,8 +130,8 @@ class CloneWriter:
             # A page built outside a writer can hold references from several documents.
             owner = value.pdf
             translated = self._translation(owner)
-            if value.idnum in translated:
-                return self._numbered_reference(translated[value.idnum])
+            if (key := (value.idnum, value.generation)) in translated:
+                return self._numbered_reference(translated[key])
             if target is None:
                 target = value.get_object()
             if target is None:
@@ -142,7 +142,7 @@ class CloneWriter:
                 duplicate = copy(target)
                 duplicate.indirect_reference = None
             reference = self._add_object(duplicate)
-            translated[value.idnum] = reference.idnum
+            translated[key] = reference.idnum
             if isinstance(target, (DictionaryObject, ArrayObject)):
                 pending.append(self._fill_copy(duplicate, target, owner, pending, fields))
             return reference
@@ -214,7 +214,12 @@ class CloneWriter:
         item then follows its back link to `value`, so `value` finishes before the items, and
         that item holds the back link second. pypdf does this unless `value` was itself reached
         along a list, which its clone tracks in `visited`.
+
+        Only an indirect object is a node of a list, as in pypdf: a direct dictionary has no
+        object number to know it by, so its links are copied in the order of its entries.
         """
+        if getattr(value, "indirect_reference", None) is None:
+            return
         kind_resolved = False
         kind: Any = None
         for key, back in (("/Next", "/Prev"), ("/Prev", "/Next"), ("/N", "/V"), ("/V", "/N")):
@@ -237,7 +242,7 @@ class CloneWriter:
                 other = current.get_resolved("/Type")
                 if kind is not None and other is not None and kind != other:
                     break
-                if link.idnum in self._translation(link.pdf):
+                if (link.idnum, link.generation) in self._translation(link.pdf):
                     break
                 reference = self._bring(link, owner, pending, fields)
                 if not isinstance(holder, DictionaryObject) or key in holder:
@@ -363,8 +368,12 @@ class CloneWriter:
     def _clone_in_place(self, reader: Any) -> None:
         """Copy every object under its own number, as an update has to refer to them."""
         numbers = self._collect_incremental_clone_object_ids(reader)
+        # A generation only grows when a number is reused, so the highest one listed is the
+        # one references point to.
         generations = {
-            number: generation for generation, entry in reader.xref.items() for number in entry
+            number: generation
+            for generation in sorted(reader.xref)
+            for number in reader.xref[generation]
         }
         self._objects = [None] * (numbers[-1] if numbers else 0)
         for number in numbers:
@@ -440,10 +449,10 @@ class CloneWriter:
                 self._info_obj = self._import(info, reader)
             else:
                 self._info_obj = self._add_object(self._import(target, reader))
-        identifier = reader.trailer.get_resolved("/ID")
-        if isinstance(identifier, ArrayObject):
-            self._ID = ArrayObject(
-                ByteStringObject(item.get_original_bytes())
+        identifier = reader._file_identifiers
+        if identifier is not None:
+            self._file_identifiers = ArrayObject(
+                ByteStringObject(item.original_bytes)
                 if isinstance(item, TextStringObject)
                 else item
                 for item in identifier

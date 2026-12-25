@@ -45,6 +45,8 @@ from functools import cached_property
 from typing import Any, cast
 
 from core_pdf.impl.spec.s_07_syntax_primitives.text_string import PDFDOC_ENCODING_TABLE
+from core_pdf_compat.pypdf._configuration import get_configuration
+from core_pdf_compat.pypdf._deprecation import deprecate_no_replacement
 from core_pdf_compat.pypdf.constants import (
     CheckboxRadioButtonAttributes,
     FieldDictionaryAttributes,
@@ -60,6 +62,7 @@ from core_pdf_compat.pypdf.generic import (
     DictionaryObject,
     EncodedStreamObject,
     FloatObject,
+    IndirectObject,
     NameObject,
     NullObject,
     NumberObject,
@@ -118,9 +121,9 @@ def decode_pdfdocencoding(byte_array: bytes) -> str:
     except UnicodeDecodeError as exc:
         raise UnicodeDecodeError(
             "pdfdocencoding",
-            byte_array[exc.start : exc.end],
-            -1,
-            -1,
+            bytes(byte_array),
+            exc.start,
+            exc.start + 1,
             "does not exist in translation table",
         ) from None
 
@@ -370,38 +373,51 @@ class TreeObject(DictionaryObject):
             child_obj[NameObject("/Parent")] = self.indirect_reference
             child_obj.pop("/Next", None)
             child_obj.pop("/Prev", None)
-        else:
-            self._link_child(child_obj, reference, before)
-            # After the links, as in pypdf, so a new child's keys come in pypdf's order.
-            child_obj[NameObject("/Parent")] = self.indirect_reference
+            increment(self, child_obj.get_resolved("/Count", 1))
+            return reference
+        child_obj[NameObject("/Parent")] = self.indirect_reference
+        if before is None or not self._link_child_before(child_obj, reference, before):
+            # No `before`, or one that is no child of this node: the child goes last.
+            last = self["/Last"]
+            visited: set[int] = set()
+            while "/Next" in last:
+                if id(last) in visited:
+                    raise LimitReachedError("Detected cycle in tree structure.")
+                visited.add(id(last))
+                last = last["/Next"]
+            last[NameObject("/Next")] = reference
+            child_obj[NameObject("/Prev")] = last.indirect_reference
+            child_obj.pop("/Next", None)
+            self[NameObject("/Last")] = reference
         increment(self, child_obj.get_resolved("/Count", 1))
         return reference
 
-    def _link_child(self, child_obj: Any, reference: Any, before: Any) -> None:
-        after = self["/Last"]
+    def _link_child_before(self, child_obj: Any, reference: Any, before: Any) -> bool:
+        """Link a child in front of the child `before` refers to. The children are linked
+        from /First to /Last by /Next (ISO 32000-2 12.3.3); False if `before` is none of them.
+        """
+        previous: Any = None
+        node = self["/First"]
         visited: set[int] = set()
-        # pypdf starts this walk at /Last, so a `before` other than the last child appends.
-        while after.indirect_reference != before:
-            if id(after) in visited:
+        while True:
+            if id(node) in visited:
                 raise LimitReachedError("Detected cycle in tree structure.")
-            visited.add(id(after))
-            if "/Next" not in after:
-                after[NameObject("/Next")] = reference
-                child_obj[NameObject("/Prev")] = after.indirect_reference
-                child_obj.pop("/Next", None)
-                self[NameObject("/Last")] = reference
-                return
-            after = after["/Next"]
-        previous = _none_if_null(_raw(after, "/Prev"))
+            visited.add(id(node))
+            if node.indirect_reference == before:
+                break
+            if "/Next" not in node:
+                return False
+            previous = node
+            node = node["/Next"]
         if previous is None:
-            # pypdf leaves /First on the old first child, which orphans this one.
-            child_obj.pop("/Prev", None)
             self[NameObject("/First")] = reference
+            child_obj.pop("/Prev", None)
         else:
-            previous.get_object()[NameObject("/Next")] = reference
-            child_obj[NameObject("/Prev")] = previous
-        child_obj[NameObject("/Next")] = after.indirect_reference
-        after[NameObject("/Prev")] = reference
+            previous[NameObject("/Next")] = reference
+            child_obj[NameObject("/Prev")] = previous.indirect_reference
+        child_obj[NameObject("/Next")] = node.indirect_reference
+        node[NameObject("/Prev")] = reference
+        return True
 
     def _unlink_child(self, previous: Any, previous_ref: Any, current: Any) -> None:
         following = _none_if_null(_raw(current, "/Next"))
@@ -532,12 +548,27 @@ class Destination(TreeObject):
 
     def __init__(self, title: str | bytes, page: Any, fit: Fit) -> None:
         self._filtered_children: list[Any] = []
+        if isinstance(page, DictionaryObject):
+            page = self._get_page_reference(title, page)
         DictionaryObject.__init__(self)
         self[NameObject("/Title")] = TextStringObject(title)
         self[NameObject("/Page")] = page
         self[NameObject("/Type")] = fit.fit_type
         for key, value in self._fit_entries(fit.fit_type, fit.fit_args).items():
             self[NameObject(key)] = value
+
+    @staticmethod
+    def _get_page_reference(title: str | bytes, page: DictionaryObject) -> Any:
+        """A destination names a page by reference or, in a remote go-to action, by number
+        (ISO 32000-2 12.3.2.2), never by a dictionary: its reference, or null without one."""
+        reference = getattr(page, "indirect_reference", None)
+        if reference is not None:
+            return reference
+        logger.warning(
+            "The page of destination %r is not an indirect object; the destination points to null",
+            title,
+        )
+        return NullObject()
 
     @staticmethod
     def _fit_entries(kind: str, args: list[Any]) -> dict[str, Any]:
@@ -658,7 +689,7 @@ def _array(key: str, *, empty_default: bool = False) -> property:
         if value is None:
             self.pop(key, None)
         elif not isinstance(value, ArrayObject):
-            raise ValueError("ArrayObject is expected")
+            raise TypeError("ArrayObject is expected")
         elif key == "/PrintPageRange" and len(value) % 2:
             # The array holds first/last page pairs, so an odd length leaves a
             # range without its end.
@@ -698,6 +729,7 @@ class ViewerPreferences(DictionaryObject):
 
     @property
     def PRINT_SCALING(self) -> NameObject:  # noqa: N802
+        deprecate_no_replacement("ViewerPreferences.PRINT_SCALING", "8.0.0")
         return NameObject("/PrintScaling")
 
     hide_toolbar = _flag("/HideToolbar", NOT_SET)
@@ -767,6 +799,75 @@ def _none_if_null(value: Any) -> Any:
     return None if is_null_or_none(value) else value
 
 
+def iter_name_tree(
+    tree: DictionaryObject, on_revisit: Callable[[], None] | None = None
+) -> Iterator[tuple[Any, int]]:
+    """pypdf's _iter_name_tree: the nodes of a name tree in key order, each object once.
+
+    Each node comes with its depth, the number of /Kids entries followed from ``tree`` to
+    reach it. A node reached again, as in a cycle, is skipped; a dictionary is also reported
+    to ``on_revisit``. The nodes are not checked: one can be any object, and a /Kids entry
+    that is not an array is ignored, so that callers can report both. A /Kids array shared
+    by several nodes is walked once, and a leaf whose /Names array came with another leaf
+    is skipped, so the work is linear in the number of distinct nodes and arrays.
+    """
+    # Depth first, a node before its kids: one iterator per level, from the root down.
+    levels: list[Iterator[Any]] = [iter((tree,))]
+    exhausted = object()
+    visited: set[int] = set()
+    while levels:
+        entry: Any = next(levels[-1], exhausted)
+        if entry is exhausted:
+            levels.pop()
+            continue
+        depth = len(levels) - 1
+        node = entry.get_object()
+        if id(node) in visited:
+            if on_revisit is not None and isinstance(node, DictionaryObject):
+                on_revisit()
+            continue
+        visited.add(id(node))
+        if not isinstance(node, DictionaryObject):
+            yield node, depth
+            continue
+        names = node.get("/Names", NullObject()).get_object()
+        if not isinstance(names, ArrayObject):
+            yield node, depth
+        elif id(names) not in visited:
+            visited.add(id(names))
+            yield node, depth
+        kids = node.get("/Kids", NullObject()).get_object()
+        if isinstance(kids, ArrayObject) and id(kids) not in visited:
+            visited.add(id(kids))
+            levels.append(iter(kids))
+
+
+def flatten_name_tree(tree: DictionaryObject, *, maximum_entries: int | None = None) -> ArrayObject:
+    """pypdf's _flatten_name_tree: turn a name tree into one node holding all its names.
+
+    A node holds either /Kids or /Names (ISO 32000-2, 7.9.6), so a name added next to /Kids
+    would be ignored by readers. A /Names array shared by several nodes is copied once.
+    With ``maximum_entries``, a pair past that many raises LimitReachedError.
+    """
+    names = ArrayObject()
+    remaining = maximum_entries
+    for node, _ in iter_name_tree(tree):
+        if not isinstance(node, DictionaryObject):
+            continue
+        node_names = node.get("/Names", NullObject()).get_object()
+        if not isinstance(node_names, ArrayObject):
+            continue
+        if remaining is not None:
+            remaining -= len(node_names) // 2
+            if remaining < 0:
+                raise LimitReachedError("Maximum name tree entry limit reached.")
+        names.extend(node_names)
+    tree.pop(NameObject("/Kids"), None)
+    tree.pop(NameObject("/Limits"), None)
+    tree[NameObject("/Names")] = names
+    return names
+
+
 class EmbeddedFile:
     """A file embedded in the document (ISO 32000-2 7.11)."""
 
@@ -806,20 +907,22 @@ class EmbeddedFile:
         if "/Names" not in root:
             root[NameObject("/Names")] = writer._add_object(DictionaryObject())
         names_dict = root["/Names"]
-        if "/EmbeddedFiles" in names_dict:
-            tree = names_dict["/EmbeddedFiles"]
-            if "/Names" in tree:
-                return tree["/Names"]
-            if "/Kids" not in tree:
-                raise PdfReadError("Got neither Names nor Kids in embedded files tree.")
-        names = ArrayObject()
-        if "/EmbeddedFiles" in names_dict:
-            # A flat list keeps insertion simple. The file objects stay where they are.
-            for kid in names_dict["/EmbeddedFiles"]["/Kids"].get_object():
-                names.extend(kid.get_object().get_resolved("/Names", []))
-        flat = DictionaryObject({NameObject("/Names"): names})
-        names_dict[NameObject("/EmbeddedFiles")] = writer._add_object(flat)
-        return names
+        if "/EmbeddedFiles" not in names_dict:
+            names = ArrayObject()
+            flat = DictionaryObject({NameObject("/Names"): names})
+            names_dict[NameObject("/EmbeddedFiles")] = writer._add_object(flat)
+            return names
+        maximum = get_configuration().embedded_files_maximum_count
+        tree = names_dict["/EmbeddedFiles"]
+        if "/Names" in tree:
+            names = tree["/Names"]
+            if len(names) // 2 > maximum:
+                raise LimitReachedError("Maximum embedded file entry limit reached.")
+            return names
+        if "/Kids" not in tree:
+            raise PdfReadError("Got neither Names nor Kids in embedded files tree.")
+        # A flat list keeps insertion simple. The file objects stay where they are.
+        return flatten_name_tree(tree, maximum_entries=maximum)
 
     @classmethod
     def _get_insertion_index(cls, names_array: ArrayObject, name: str) -> int:
@@ -893,12 +996,27 @@ class EmbeddedFile:
 
     @property
     def content(self) -> bytes:
-        return self._embedded_file.get_data()
+        return self._get_content()
 
     @content.setter
     def content(self, value: str | bytes) -> None:
         data = value.encode("latin-1") if isinstance(value, str) else value
         self._embedded_file.set_data(data)
+
+    def _get_content(self, traversal_state: Any = None) -> bytes:
+        """The file's content, taken from the budget of ``traversal_state`` if one is given."""
+        content = self._embedded_file.get_data()
+        if traversal_state is not None:
+            traversal_state.entry_count -= len(content)
+            if traversal_state.entry_count < 0:
+                raise LimitReachedError("Maximum aggregate attachment content size exceeded.")
+        return content
+
+    @property
+    def _names(self) -> Iterator[str]:
+        yield self.name
+        if self.alternative_name is not None and self.alternative_name != self.name:
+            yield self.alternative_name
 
     @property
     def size(self) -> int | None:
@@ -960,8 +1078,11 @@ class EmbeddedFile:
         logger.warning(message)
 
     @classmethod
-    def _load_from_names(cls, names: ArrayObject, strict: bool = False) -> Iterator[EmbeddedFile]:
-        # A name tree leaf is [name_1, reference_1, name_2, reference_2, ...].
+    def _load_from_names(
+        cls, names: ArrayObject, strict: bool = False, *, counted: list[int], limit: int
+    ) -> Iterator[EmbeddedFile]:
+        # A name tree leaf is [name_1, reference_1, name_2, reference_2, ...]. ``counted``
+        # holds the files found so far, across the leaves.
         for index, entry in enumerate(names):
             if not isinstance(entry, str):
                 file_dictionary = entry.get_object()
@@ -974,13 +1095,16 @@ class EmbeddedFile:
                         strict=strict,
                     )
                     continue
+                counted[0] += 1
+                if counted[0] > limit:
+                    raise LimitReachedError("Maximum embedded file entry limit exceeded.")
                 name = names[index - 1].get_object()
                 yield cls(name=name, pdf_object=file_dictionary, parent=names)
 
     @classmethod
     def _load(cls, catalog: DictionaryObject, strict: bool = False) -> Iterator[EmbeddedFile]:
-        # pypdf 7.0.0 skips (or in strict mode raises on) malformed name tree parts,
-        # and treats a null entry as an omitted one.
+        # pypdf skips (or in strict mode raises on) malformed name tree parts, and treats a
+        # null entry as an omitted one.
         if "/Names" not in catalog:
             return
         names = catalog["/Names"]
@@ -999,43 +1123,28 @@ class EmbeddedFile:
                 f"Embedded files entry is not a dictionary: {container}", strict=strict
             )
             return
-        if "/Kids" in container:
-            kids = container["/Kids"].get_object()
-            if isinstance(kids, NullObject):
-                kids = ArrayObject()
-            elif not isinstance(kids, ArrayObject):
+        counted = [0]
+        limit = get_configuration().embedded_files_maximum_count
+        for node, _ in iter_name_tree(container):
+            if not isinstance(node, DictionaryObject):
+                cls._report_malformed(
+                    f"Embedded files kid is not a dictionary: {node}", strict=strict
+                )
+                continue
+            kids = node.get("/Kids", NullObject()).get_object()
+            if not isinstance(kids, (ArrayObject, NullObject)):
                 cls._report_malformed(
                     f"Embedded files /Kids is not an array: {kids}", strict=strict
                 )
-                return
-            for reference in kids:
-                kid = reference.get_object()
-                if not isinstance(kid, DictionaryObject):
-                    cls._report_malformed(
-                        f"Embedded files kid is not a dictionary: {kid}", strict=strict
-                    )
-                    continue
-                if "/Names" not in kid:
-                    continue
-                kid_names = kid["/Names"].get_object()
-                if isinstance(kid_names, NullObject):
-                    continue
-                if not isinstance(kid_names, ArrayObject):
-                    cls._report_malformed(
-                        f"Embedded files name list is not an array: {kid_names}", strict=strict
-                    )
-                    continue
-                yield from cls._load_from_names(kid_names, strict=strict)
-        if "/Names" in container:
-            container_names = container["/Names"].get_object()
-            if isinstance(container_names, NullObject):
-                return
-            if not isinstance(container_names, ArrayObject):
+            node_names = node.get("/Names", NullObject()).get_object()
+            if isinstance(node_names, NullObject):
+                continue
+            if not isinstance(node_names, ArrayObject):
                 cls._report_malformed(
-                    f"Embedded files name list is not an array: {container_names}", strict=strict
+                    f"Embedded files name list is not an array: {node_names}", strict=strict
                 )
-                return
-            yield from cls._load_from_names(container_names, strict=strict)
+                continue
+            yield from cls._load_from_names(node_names, strict=strict, counted=counted, limit=limit)
 
 
 class NamedReferenceLink:
@@ -1047,7 +1156,11 @@ class NamedReferenceLink:
 
     def find_referenced_page(self) -> Any:
         destination = self._source_pdf.named_destinations.get(str(self._reference))
-        return destination.page if destination else None
+        if not destination:
+            return None
+        page = destination.page
+        # pypdf 7.3.0: a page number or null is none of the pages merged into a writer.
+        return page if isinstance(page, IndirectObject) else None
 
     def patch_reference(
         self, target_pdf: Any, new_page: Any, *, known_names: set[str] | None = None
@@ -1108,10 +1221,12 @@ def extract_links(new_page: Any, old_page: Any) -> list[tuple[ReferenceLink, Ref
     new_annotations = ArrayObject() if is_null_or_none(new_annotations) else new_annotations
     old_annotations = ArrayObject() if is_null_or_none(old_annotations) else old_annotations
     if not isinstance(new_annotations, ArrayObject) or not isinstance(old_annotations, ArrayObject):
+        malformed = new_annotations if isinstance(old_annotations, ArrayObject) else old_annotations
+        page_index = old_page.page_number
         logger.warning(
-            "Expected annotation arrays: %s %s. Ignoring annotations.",
-            old_annotations,
-            new_annotations,
+            "Ignoring the links on %s: its /Annots is a %s, not an array.",
+            "a page" if page_index is None else f"the page with index {page_index}",
+            type(malformed).__name__,
         )
         return []
     new_links = _page_links(new_annotations, new_page)

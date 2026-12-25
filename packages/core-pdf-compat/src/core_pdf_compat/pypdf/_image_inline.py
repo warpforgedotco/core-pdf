@@ -1,5 +1,5 @@
-# Ported from pypdf.generic._image_inline and ContentStream._read_inline_image of pypdf
-# 7.0.0, Copyright (c) 2024, pypdf contributors, under its BSD-style license. Where an
+# Ported from pypdf.generic._image_inline of pypdf
+# 7.4.2, Copyright (c) 2024, pypdf contributors, under its BSD-style license. Where an
 # inline image's data ends is pypdf's guess, not the specification's, so it is followed
 # step by step: images found with EI inside their data, or without a delimited EI, end
 # where pypdf ends them.
@@ -12,8 +12,9 @@ from io import BytesIO
 from math import ceil
 from typing import IO, Any
 
+from core_pdf_compat.pypdf._configuration import get_configuration
 from core_pdf_compat.pypdf._generic_read import read_non_whitespace
-from core_pdf_compat.pypdf.errors import PdfReadError, PdfStreamError
+from core_pdf_compat.pypdf.errors import LimitReachedError, PdfReadError, PdfStreamError
 
 logger = logging.getLogger(__name__)
 
@@ -278,10 +279,50 @@ def _first_name(value: Any, default: str) -> Any:
     return value if isinstance(value, str) else default
 
 
-def read_inline_image_data(stream: IO[bytes], settings: Any) -> bytes:
+def extract_inline__not_set(
+    stream: IO[bytes], settings: Any, data_length: int, saved_position: int
+) -> bytes:
+    """The data of an image without a filter: its samples, if the dictionary tells how many
+    bytes they are and the content has that many left, and otherwise the bytes up to the EI.
+    """
+    cs = _first_name(settings.get("/CS", ""), "")
+    if "RGB" in cs:
+        bytes_per_pixel: float = 3
+    elif "CMYK" in cs:
+        bytes_per_pixel = 4
+    else:
+        bits = settings.get("/BPC", 8 if cs in {"/I", "/G", "/Indexed", "/DeviceGray"} else -1)
+        if isinstance(bits, (int, float)) and bits > 0:
+            bytes_per_pixel = bits / 8.0
+        else:
+            data = extract_inline_default(stream)
+            read_non_whitespace(stream)
+            stream.seek(-1, 1)
+            return data
+    width = settings.get("/W")
+    height = settings.get("/H")
+    if not isinstance(width, int) or not isinstance(height, int) or not bytes_per_pixel:
+        sample_length = -1
+    else:
+        sample_length = ceil(width * bytes_per_pixel) * height
+    if sample_length > get_configuration().image_maximum_buffer_size:
+        raise LimitReachedError("Requested image size exceeds total limit.")
+    if 0 < sample_length < data_length - saved_position:
+        data = stream.read(sample_length)
+    else:
+        # No usable dimensions, or more samples than the content has left: the length is
+        # unknown, so the data ends at the EI.
+        data = extract_inline_default(stream)
+    read_non_whitespace(stream)
+    stream.seek(-1, 1)
+    return data
+
+
+def read_inline_image_data(stream: IO[bytes], settings: Any, data_length: int) -> bytes:
     """An inline image's data, read from just after the byte that follows its ID.
 
-    The stream is left after the EI, as pypdf's ContentStream._read_inline_image leaves it.
+    ``data_length`` is the length of the content stream's data. The stream is left after
+    the EI, as pypdf's read_inline_image leaves it.
     """
     filtr = _first_name(settings.get("/F", settings.get("/Filter", "not set")), "not set")
     savpos = stream.tell()
@@ -294,26 +335,7 @@ def read_inline_image_data(stream: IO[bytes], settings: Any) -> bytes:
     elif "DCT" in filtr or "DCTDecode" in filtr:
         data = extract_inline__dct_decode(stream)
     elif filtr == "not set":
-        cs = _first_name(settings.get("/CS", ""), "")
-        if "RGB" in cs:
-            lcs: float = 3
-        elif "CMYK" in cs:
-            lcs = 4
-        else:
-            bits = settings.get("/BPC", 8 if cs in {"/I", "/G", "/Indexed", "/DeviceGray"} else -1)
-            if isinstance(bits, (int, float)) and bits > 0:
-                lcs = bits / 8.0
-            else:
-                data = extract_inline_default(stream)
-                lcs = -1
-        width = settings.get("/W")
-        height = settings.get("/H")
-        if lcs > 0 and isinstance(width, int) and isinstance(height, int):
-            data = stream.read(ceil(width * lcs) * height)
-        elif lcs > 0:
-            data = extract_inline_default(stream)
-        read_non_whitespace(stream)
-        stream.seek(-1, 1)
+        data = extract_inline__not_set(stream, settings, data_length, savpos)
     else:
         data = extract_inline_default(stream)
 

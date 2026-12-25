@@ -1,4 +1,4 @@
-# Follows pypdf 7.0.0's pypdf._reader.PdfReader.read, Copyright (c) 2006, Mathieu Fenniak,
+# Follows pypdf 7.4.2's pypdf._reader.PdfReader.read, Copyright (c) 2006, Mathieu Fenniak,
 # under its BSD-style license.
 """pypdf's walk over a file's cross-reference data.
 
@@ -23,7 +23,15 @@ from typing import Any
 from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
-from core_pdf_compat.pypdf.generic import DictionaryObject, NameObject, read_object, to_generic
+from core_pdf_compat.pypdf._configuration import get_configuration
+from core_pdf_compat.pypdf.generic import (
+    DictionaryObject,
+    IndirectObject,
+    NameObject,
+    StreamObject,
+    read_object,
+    to_generic,
+)
 lazy from core_pdf_compat.pypdf.errors import (
     STREAM_TRUNCATED_PREMATURELY,
     EmptyFileError,
@@ -42,6 +50,7 @@ TRUNCATED_EOF_MARKERS = (b"%%EO", b"%%E", b"%%", b"%")
 WHITESPACE = b"\x00\t\n\f\r "
 XREF_STREAM_TRAILER_KEYS = ("/Root", "/Encrypt", "/Info", "/ID", "/Size")
 XREF_ENTRY_TYPE_COMPRESSED = 2
+XREF_STREAM_FIELDS = 3
 FREE_GENERATION = 65535
 XREF_ENTRY_SIZE = 20
 # The kernel takes object numbers up to this.
@@ -142,6 +151,9 @@ class XrefScan:
         self.xref_stream_entries = 0
         self.xref_stream_maximum_entries: int = getattr(
             pdf, "_xref_stream_maximum_entries", 2_000_000
+        )
+        self.xref_rebuild_maximum_entries: int = getattr(
+            pdf, "_xref_rebuild_maximum_entries", 2_000_000
         )
 
     def read(self) -> None:
@@ -348,9 +360,7 @@ class XrefScan:
                         break
                     raise PdfReadError(f"Trailer cannot be read: {error!s}") from error
                 self._merge_xref_stream(dictionary)
-                if "/Prev" not in dictionary:
-                    break
-                startxref = dictionary["/Prev"]
+                startxref = self._trailer_offset(dictionary, "/Prev")
             else:
                 startxref = self._after_bad_xref_character(startxref)
 
@@ -373,6 +383,19 @@ class XrefScan:
         previous_position: int | None = None
         while True:
             number = read_object(stream, self.pdf)
+            if not isinstance(number, int):
+                if self.strict:
+                    raise PdfReadError(
+                        f"Invalid xref subsection header: expected an object number, got {number!r}"
+                    )
+                logger.warning(
+                    "Invalid xref subsection header: expected an object number, got %s. "
+                    "Rebuilding xref table.",
+                    number,
+                )
+                self._rebuild()
+                stream.read()
+                return
             if first_time and number != 0:
                 self.xref_index = number
                 if self.strict:
@@ -448,6 +471,8 @@ class XrefScan:
             offset_text, generation_text = line[:16].split(b" ")
             kind = line[17:18]
             offset, generation = int(offset_text), int(generation_text)
+            if offset < 0 and kind == b"n":
+                raise ValueError(f"negative offset {offset}")
         except ValueError:
             if recovered is None:
                 recovered = {}
@@ -455,7 +480,7 @@ class XrefScan:
                     recovered.setdefault(found, (start, found_generation))
             if number in recovered:
                 logger.warning("entry %d in Xref table invalid but object found", number)
-                generation, offset = recovered[number]
+                offset, generation = recovered[number]
                 kind = b"n"
             else:
                 logger.warning("entry %d in Xref table invalid; object not found", number)
@@ -476,21 +501,50 @@ class XrefScan:
         stream.seek(-1, 1)
         _skip_whitespace(stream)
         trailer = self._read_object()
+        if not isinstance(trailer, DictionaryObject):
+            raise PdfReadError(
+                f"Expected a dictionary object in the trailer, got {trailer.__class__.__name__}"
+            )
         for key, value in trailer.items():
             if key not in self.trailer:
                 self.trailer[key] = value
-        if "/XRefStm" in trailer:
-            position = stream.tell()
-            stream.seek(trailer["/XRefStm"] + 1, 0)
-            try:
-                self._read_xref_stream()
-            except PdfReadError, LimitReachedError, PdfParseError, ValueError:
-                logger.warning(
-                    "XRef object at %d can not be read, some object may be missing",
-                    trailer["/XRefStm"],
-                )
-            stream.seek(position, 0)
-        return trailer.get("/Prev")
+        self._read_hybrid_stream(trailer)
+        return self._trailer_offset(trailer, "/Prev")
+
+    def _trailer_offset(self, trailer: DictionaryObject, key: str) -> int | None:
+        """The byte offset a trailer gives under `key`, which must be a direct integer: the
+        cross-reference data is not complete yet, so a reference is not followed."""
+        if key not in trailer:
+            return None
+        value = trailer.raw_get(key)
+        if isinstance(value, int):
+            return value
+        description = (
+            f"{value.idnum} {value.generation} R"
+            if isinstance(value, IndirectObject)
+            else repr(value)
+        )
+        if self.strict:
+            raise PdfReadError(f"{key} in the trailer is not an integer: {description}")
+        logger.warning("%s in the trailer is not an integer: %s, ignoring it", key, description)
+        return None
+
+    def _read_hybrid_stream(self, trailer: DictionaryObject) -> None:
+        """Read the cross-reference stream a trailer names under /XRefStm, if it can be."""
+        offset = self._trailer_offset(trailer, "/XRefStm")
+        if offset is None:
+            return
+        stream = self.stream
+        position = stream.tell()
+        try:
+            stream.seek(offset + 1, 0)
+            self._read_xref_stream()
+        except LimitReachedError:
+            # A limit ends the reading; it is not a table that cannot be read.
+            raise
+        except Exception:  # noqa: BLE001 - as pypdf, whatever else fails is reported
+            logger.warning("XRef object at %d can not be read, some object may be missing", offset)
+        stream.seek(position, 0)
 
     def _after_bad_xref_character(self, startxref: int) -> int | None:
         if startxref == 0:
@@ -532,7 +586,9 @@ class XrefScan:
         if "/Size" not in dictionary:
             raise PdfReadError(f"Size missing from XRef stream {dictionary!r}!")
         widths = dictionary.get("/W")
-        if self.strict and len(widths) > 3:
+        if not isinstance(widths, list) or len(widths) < XREF_STREAM_FIELDS:
+            raise PdfReadError(f"XRef stream /W must have at least 3 entries, got {widths!r}.")
+        if self.strict and len(widths) > XREF_STREAM_FIELDS:
             raise PdfReadError(f"Too many entry sizes: {widths}")
         data = to_generic(value, self.pdf).get_data()
         pairs = self._sanitized_pairs(
@@ -636,18 +692,32 @@ class XrefScan:
         for key in XREF_STREAM_TRAILER_KEYS:
             if key in dictionary and key not in self.trailer:
                 self.trailer[NameObject(key)] = dictionary.raw_get(key)
-        if "/XRefStm" in dictionary:
-            position = self.stream.tell()
-            self.stream.seek(dictionary["/XRefStm"] + 1, 0)
-            self._read_xref_stream()
-            self.stream.seek(position, 0)
+        self._read_hybrid_stream(dictionary)
+
+    def _check_rebuild_entries(self, count: int) -> None:
+        if count > self.xref_rebuild_maximum_entries:
+            raise LimitReachedError(
+                f"Maximum xref rebuild entry limit exceeded: "
+                f"{count} > {self.xref_rebuild_maximum_entries}."
+            )
 
     def _rebuild(self) -> None:
         self.xref = {}
-        objects = sorted(find_objects(self.data), key=itemgetter(2))
+        # The rebuild goes through the whole file, so the limit of a stream's length bounds it.
+        maximum_length = get_configuration().maximum_declared_stream_length
+        if len(self.data) > maximum_length:
+            raise LimitReachedError(
+                f"Maximum xref rebuild input length exceeded: {len(self.data)} > {maximum_length}."
+            )
+        objects: list[tuple[int, int, int]] = []
+        for found in find_objects(self.data):
+            objects.append(found)
+            self._check_rebuild_entries(len(objects))
+        objects.sort(key=itemgetter(2))
         for number, generation, start in objects:
             self.xref.setdefault(generation, {})[number] = start
         logger.warning("parsing for Object Streams")
+        self._read_object_streams(objects)
         trailers = [*self._xref_stream_trailers(objects), *self._literal_trailers()]
         for _, trailer in sorted(trailers, key=itemgetter(0)):
             self.trailer.update(trailer)
@@ -672,6 +742,35 @@ class XrefScan:
                     if key in value:
                         trailer[NameObject(key)] = value.raw_get(key)
                 yield starts[index], trailer
+
+    def _read_object_streams(self, objects: list[tuple[int, int, int]]) -> None:
+        """Put the objects the file's object streams list into xref_objStm, as pypdf's
+        rebuild does: under the stream's number and their offset in it. They count towards
+        the rebuild's limit."""
+        starts = [start for _, _, start in objects]
+        count = len(objects)
+        seen: set[int] = set()
+        for match in re.finditer(rb"/ObjStm\b", self.data):
+            index = bisect_right(starts, match.start()) - 1
+            if index < 0 or starts[index] in seen:
+                continue
+            seen.add(starts[index])
+            try:
+                value = to_generic(self._read_indirect(starts[index]), self.pdf)
+                if not isinstance(value, StreamObject) or value.get("/Type") != "/ObjStm":
+                    continue
+                words = value.get_data().split()
+            except LimitReachedError:
+                raise
+            except Exception:  # noqa: BLE001, S112 - as pypdf, whatever fails is skipped
+                continue
+            # The header's pairs of object number and offset, up to the first other word.
+            for number, offset in batched(words, 2, strict=False):
+                if not (number.isdigit() and offset.isdigit()):
+                    break
+                self.xref_objStm[int(number)] = (objects[index][0], int(offset))
+                count += 1
+                self._check_rebuild_entries(count)
 
     def _literal_trailers(self) -> Iterator[tuple[int, DictionaryObject]]:
         for match in re.finditer(rb"trailer[\x00\t\n\f\r ]*<<", self.data):

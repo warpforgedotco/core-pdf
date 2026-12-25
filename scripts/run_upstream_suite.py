@@ -50,7 +50,7 @@ SUITES = {
         "pypdf",
         ("tests",),
         "pypdf=pypdf",
-        ("pypdf[full]==7.0.0",),
+        ("pypdf[full]==7.4.2",),
         ("pyyaml", "pillow", "cryptography", "fpdf2", "defusedxml", "pytest-socket", "brotli"),
     ),
     # x-ray 0.4.0 pins PyMuPDF 1.24.14; on PyMuPDF 2.1 its own tests fail (see check_xray_output).
@@ -89,7 +89,7 @@ SUITES = {
         (f"{LLAMA_READERS}/tests",),
         "llama_index.readers.file=llamaindex",
         # pypdf pinned, so its text changes don't show up here. llama-index-readers-file 0.8.0
-        # requires pypdf<7, so this is 6.21.4, not the pypdf suite's 7.0.0.
+        # requires pypdf<7, so this is 6.21.4, not the pypdf suite's 7.4.2.
         ("llama-index-readers-file==0.8.0", "pypdf[full]==6.21.4"),
         ("llama-index-core==0.14.25", "pytest-mock"),
     ),
@@ -101,7 +101,7 @@ SUITES = {
 RELEASES = {
     "pdfminer.six": ("20260107", "9e1243c4ad000bf9bbe60e81fc8dde2fccc0ed3b"),
     "pdfplumber": ("v0.11.11", "9478f2d99d63bf118ff953ee0691a105307e1db7"),
-    "pypdf": ("7.0.0", "8eeb0509d712e324e68e2bd38aff69e3b672e0cd"),
+    "pypdf": ("7.4.2", "ae69d622c51237f0cc75dd35ae28b7c0552bc5b2"),
     "x-ray": ("v0.4.0", "4dd5b0bcc5cdd774b9e82fc47b1d7208e92e4779"),
     "unstructured": ("0.27.40", "825335118a5dc634babe5edd9df5eaec4ef03c44"),
     # llama_index tags only its core releases, and no core tag yet holds llama-index-readers-file

@@ -1,4 +1,4 @@
-# The tables follow pypdf._codecs.symbol and pypdf._codecs.zapfding of pypdf 7.0.0, Copyright
+# The tables follow pypdf._codecs.symbol and pypdf._codecs.zapfding of pypdf 7.4.2, Copyright
 # (c) 2006, Mathieu Fenniak, under its BSD-style license. pypdf 7.0.0 generates them from the
 # character codes and glyph names of Adobe's core 14 AFM files (Symbol.afm, ZapfDingbats.afm)
 # and the Unicode values of the Adobe Glyph List, Copyright 2002-2019 Adobe, under its

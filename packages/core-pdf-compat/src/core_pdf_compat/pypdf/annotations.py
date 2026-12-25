@@ -98,7 +98,7 @@ class MarkupAnnotation(AnnotationDictionary, ABC):
             else getattr(in_reply_to, "indirect_reference", None)
         )
         if not isinstance(reference, IndirectObject):
-            raise ValueError(
+            raise TypeError(
                 "in_reply_to must be a registered annotation "
                 "(added via writer.add_annotation() first)"
             )

@@ -10,6 +10,7 @@ from typing import Any, NoReturn
 
 from core_pdf.impl.document.object_writer import serialize_object
 
+from ._deprecation import deprecate_with_replacement
 from .annotations import border_array
 from .constants import ImageType, ObjectDeletionFlag, PageLabelStyle
 from .errors import DeprecationError
@@ -69,6 +70,22 @@ def _nums_insert(key: NumberObject, value: DictionaryObject, nums: ArrayObject) 
         nums.insert(index + 1, value)
 
 
+def _collect_page_label_nums(node: DictionaryObject, nums: ArrayObject) -> None:
+    """Add the /Nums of every leaf under node to nums, in the order of the tree, each
+    node once."""
+    visited: set[int] = set()
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if id(current) in visited:
+            continue
+        visited.add(id(current))
+        if not is_null_or_none(current.get("/Kids")):
+            stack.extend(kid.get_object() for kid in reversed(current["/Kids"]))
+        else:
+            nums.extend(current["/Nums"])
+
+
 def _nums_clear_range(key: NumberObject, last: int, nums: ArrayObject) -> None:
     index = nums.index(key) + 2
     while index < len(nums) and nums[index] <= last:
@@ -104,7 +121,7 @@ class EditWriter:
     _objects: list[Any]
     _root_object: DictionaryObject
     _info: Any
-    _ID: Any
+    _file_identifiers: Any
     _idnum_hash: dict[bytes, Any]
     pages: Any
     _add_object: Any
@@ -208,13 +225,16 @@ class EditWriter:
         if start is not None and start != 0:
             label[NameObject("/St")] = NumberObject(start)
         catalog = self._root_object
-        if "/PageLabels" not in catalog:
+        labels = catalog.get("/PageLabels", TreeObject()).get_object()
+        if "/Nums" in labels:
+            nums = labels["/Nums"]
+        else:
+            # pypdf 7.1.1: a tree of /Kids is read into one /Nums array, which replaces it.
             nums = ArrayObject()
-            _nums_insert(NumberObject(0), default, nums)
-            labels = TreeObject()
-            labels[NameObject("/Nums")] = nums
-            catalog[NameObject("/PageLabels")] = labels
-        nums = catalog["/PageLabels"]["/Nums"]
+            if "/Kids" in labels:
+                _collect_page_label_nums(labels, nums)
+            if not nums:
+                _nums_insert(NumberObject(0), default, nums)
         first = NumberObject(page_index_from)
         _nums_insert(first, label, nums)
         _nums_clear_range(first, page_index_to, nums)
@@ -222,6 +242,9 @@ class EditWriter:
         following = nums[index] if index < len(nums) else None
         if following != page_index_to + 1 and page_index_to + 1 < len(self.pages):
             _nums_insert(NumberObject(page_index_to + 1), default, nums)
+        labels.pop(NameObject("/Kids"), None)
+        labels[NameObject("/Nums")] = nums
+        catalog[NameObject("/PageLabels")] = labels
 
     def remove_links(self) -> None:
         for page in self.pages:
@@ -236,11 +259,16 @@ class EditWriter:
         if "/Annots" not in page:
             return
         annots = page["/Annots"]
+        if not isinstance(annots, ArrayObject):
+            logger.warning("Annotations are not an array: %s", annots)
+            return
         index = 0
         while index < len(annots):
             item = annots[index]
             target = item.get_object()
-            if subtypes is None or target.get_resolved("/Subtype") in subtypes:
+            # An entry that is no dictionary has no subtype: it goes only with all of them.
+            subtype = target.get("/Subtype") if isinstance(target, DictionaryObject) else None
+            if subtypes is None or (subtype is not None and subtype in subtypes):
                 if isinstance(item, IndirectObject):
                     self._objects[item.idnum - 1] = NullObject()
                 del annots[index]
@@ -254,8 +282,9 @@ class EditWriter:
 
         if isinstance(to_delete, (list, tuple)):
             for flag in to_delete:
-                self.remove_objects_from_page(page, flag)
+                self.remove_objects_from_page(page, flag, text_filters)
             return
+        # pypdf 7.1.0: every flag given takes effect, not the first one alone.
         for flag, subtypes in (
             (ObjectDeletionFlag.LINKS, ("/Link",)),
             (ObjectDeletionFlag.ATTACHMENTS, ATTACHMENT_ANNOTATIONS),
@@ -264,12 +293,13 @@ class EditWriter:
         ):
             if to_delete & flag:
                 self._remove_annots_from_page(page, subtypes)
-                return
+        if not to_delete & (ObjectDeletionFlag.TEXT | ObjectDeletionFlag.IMAGES):
+            return
         operators: tuple[bytes, ...] = ()
         if to_delete & ObjectDeletionFlag.DRAWING_IMAGES:
-            operators = DRAWING_OPERATORS
+            operators += DRAWING_OPERATORS
         if to_delete & ObjectDeletionFlag.TEXT:
-            operators = TEXT_OPERATORS
+            operators += TEXT_OPERATORS
         if not isinstance(page, PageObject):
             page = PageObject(self, page.indirect_reference)
         if "/Contents" not in page:
@@ -292,10 +322,17 @@ class EditWriter:
         deleting_text = bool(to_delete & ObjectDeletionFlag.TEXT)
         fonts = (text_filters or {}).get("font_ids", []) if deleting_text else []
         font = None
+        # The font is part of the graphics state, which q saves and Q restores.
+        saved_fonts: list[Any] = []
         kept = []
         for operation in content.operations:
             operands, operator = operation
-            if operator == b"Tf":
+            if operator == b"q":
+                saved_fonts.append(font)
+            elif operator == b"Q":
+                if saved_fonts:
+                    font = saved_fonts.pop()
+            elif operator == b"Tf":
                 font = operands[0]
             matches = (
                 (operator == b"INLINE IMAGE" and to_delete & ObjectDeletionFlag.INLINE_IMAGES)
@@ -306,7 +343,10 @@ class EditWriter:
                     and operands[0] in images
                 )
             )
-            removed = matches and (not deleting_text or not text_filters or font in fonts)
+            # The filters narrow the text shown, and nothing else that is removed.
+            removed = matches and not (
+                operator in TEXT_OPERATORS and text_filters and font not in fonts
+            )
             if not removed:
                 kept.append(operation)
         content.operations = kept
@@ -376,6 +416,10 @@ class EditWriter:
         return content
 
     def remove_images(self, to_delete: Any = None) -> None:
+        if isinstance(to_delete, bool):
+            deprecate_with_replacement(
+                "Passing a boolean to remove_images", "ImageType.ALL", "8.0.0"
+            )
         chosen = ImageType.ALL if to_delete is None or isinstance(to_delete, bool) else to_delete
         flags = ObjectDeletionFlag.NONE
         for name in ("XOBJECT_IMAGES", "INLINE_IMAGES", "DRAWING_IMAGES"):
@@ -419,7 +463,6 @@ class EditWriter:
             else:
                 first_seen[form] = item.indirect_reference
         self._idnum_hash = {}
-        referenced: set[int] = set()
 
         def replace(value: Any) -> None:
             if isinstance(value, DictionaryObject):
@@ -430,10 +473,8 @@ class EditWriter:
                 return
             for key, item in entries:
                 if isinstance(item, IndirectObject):
-                    referenced.add(item.idnum)
                     if item.idnum in moved:
                         target = moved[item.idnum]
-                        referenced.add(target.idnum)
                         if isinstance(value, DictionaryObject):
                             dict.__setitem__(value, key, target)
                         else:
@@ -444,16 +485,30 @@ class EditWriter:
         for item in self._objects:
             replace(item)
         if remove_unreferenced:
-            roots = [self._root_object, self._info, self._ID]
-            referenced.update(
-                reference.idnum
-                for item in roots
-                if item is not None
-                and (reference := getattr(item, "indirect_reference", None)) is not None
-            )
+            reachable = self._find_reachable_objects()
             for index in range(len(self._objects)):
-                if index + 1 not in referenced:
+                if index + 1 not in reachable:
                     self._objects[index] = None
+
+    def _find_reachable_objects(self) -> set[int]:
+        """The numbers of the objects the trailer leads to (ISO 32000-2 7.5.5)."""
+        reachable: set[int] = set()
+        count = len(self._objects)
+        pending: list[Any] = []
+        for item in (self._root_object, self._info, self._file_identifiers):
+            reference = getattr(item, "indirect_reference", None)
+            pending.append(item if reference is None else reference)
+        while pending:
+            item = pending.pop()
+            if isinstance(item, IndirectObject):
+                if item.pdf is self and item.idnum not in reachable and 0 < item.idnum <= count:
+                    reachable.add(item.idnum)
+                    pending.append(self._objects[item.idnum - 1])
+            elif isinstance(item, DictionaryObject):
+                pending.extend(dict.values(item))
+            elif isinstance(item, ArrayObject):
+                pending.extend(list.__iter__(item))
+        return reachable
 
 
 def _deprecated(old: str, new: str) -> NoReturn:

@@ -594,9 +594,13 @@ def check_numbers() -> list[str]:
     return failures
 
 
-def packed_document(packed: int, dictionary: bytes) -> bytes:
+def packed_document(packed: int, dictionary: bytes, *, holder: int | None = None) -> bytes:
     """A page of TEXT in a file with a cross-reference stream, whose object of number packed
-    (3 its page, 5 its font) is in object stream 6, which has dictionary's entries too."""
+    (3 its page, 5 its font) is in object stream 6, which has dictionary's entries too.
+
+    With holder, the table lists object stream 6 as held in the object stream of that number,
+    where no stream can be (ISO 32000-2 7.5.7).
+    """
     bodies = {
         1: b"<</Type/Catalog/Pages 2 0 R>>",
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
@@ -615,6 +619,8 @@ def packed_document(packed: int, dictionary: bytes) -> bytes:
         rows[number] = b"\x01%b\x00" % len(data).to_bytes(2)
         data += b"%d 0 obj\n%b\nendobj\n" % (number, body)
     rows[7] = b"\x01%b\x00" % len(data).to_bytes(2)
+    if holder is not None:
+        rows[6] = b"\x02%b\x00" % holder.to_bytes(2)
     table = b"\x00\x00\x00\xff" + b"".join(rows[number] for number in sorted(rows))
     section = stream(b"/Type/XRef/Size 8/W[1 2 1]/Root 1 0 R", table)
     return data + b"7 0 obj\n%b\nendobj\nstartxref\n%d\n%%%%EOF\n" % (section, len(data))
@@ -640,6 +646,22 @@ def check_object_streams() -> list[str]:
     text, found = read(packed_document(5, b""))
     if text != "Text" or found:
         failures.append(f"a sound object stream: text {text!r}, diagnostics {found}")
+    # A stream is never in an object stream, so a table that lists one there is wrong, and
+    # following it from stream to stream would not end in a file that lists each in the next.
+    for holder, where in ((6, "itself"), (4, "a stream that is not one"), (9, "a missing object")):
+        for packed, held, text in ((5, "font", "Text"), (3, "page", "")):
+            name = f"an object stream listed as held in {where}, holding the {held}"
+            try:
+                found_text, found = read(packed_document(packed, b"", holder=holder))
+            except Exception as error:  # noqa: BLE001
+                failures.append(f"{name}: {type(error).__name__}: {error}")
+                continue
+            if found_text != text or ("malformed", "object-stream") not in {
+                entry[:2] for entry in found
+            }:
+                failures.append(
+                    f"{name}: text {found_text!r}, diagnostics {sorted(found, key=str)}"
+                )
     return failures
 
 

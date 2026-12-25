@@ -210,18 +210,20 @@ def ensure_line_break(output_parts: list[str], output_last: str) -> str:
 
 
 def type1_encoding_entries(segment: bytes) -> Iterator[tuple[int, str]]:
+    """The (code, glyph name) pairs pypdf reads from a Type 1 font program's encoding."""
     for line in segment.replace(b"\r", b"\n").split(b"\n"):
+        # A line of the form "dup 63 /question put".
         if not line.startswith(b"dup"):
             continue
-        words = [word for word in line.split(b" ") if word]
-        if len(words) < 3 or (len(words) > 3 and words[3] != b"put"):
+        words = line.replace(b"/", b" /").split()
+        if len(words) < 4 or words[3] != b"put":
             continue
         try:
             code = int(words[1])
         except ValueError:
             continue
-        if 0 <= code <= 255:
-            yield code, words[2].removeprefix(b"/").decode("latin-1")
+        if 0 <= code <= 255 and words[2].startswith(b"/"):
+            yield code, words[2][1:].decode("latin-1")
 
 
 class TextMachine[FontT]:
@@ -229,13 +231,21 @@ class TextMachine[FontT]:
         self.fonts = fonts
         self.font: FontT | None = None
         self.font_size = 12.0
-        self.half_space_width = 500.0  # pypdf starts with 500 before any Tf.
+        # pypdf's threshold between kerning and a word gap, 0.475 of the font's space width;
+        # it starts at 119 before any Tf.
+        self.space_threshold = 119.0
+        # The threshold from before the last Tf that had text to move to the output, until
+        # a string is shown.
+        self.previous_threshold: float | None = None
+        self.char_scale = 1.0
+        self.char_spacing = 0.0
+        self.word_spacing = 0.0
         self.leading = 0.0
         self.cm = list(IDENTITY_MATRIX)
         self.tm = list(IDENTITY_MATRIX)
         self.previous_cm = self.cm.copy()
         self.previous_tm = self.tm.copy()
-        self.stack: list[tuple[list[float], FontT | None, float, float]] = []
+        self.stack: list[tuple[list[float], FontT | None, float, float, float, float, float]] = []
         self.text = ""
         self.output_parts: list[str] = []
         self.output_last = ""
@@ -243,6 +253,27 @@ class TextMachine[FontT]:
         self.accumulated_width = 0.0
         self.actual_height = 0.0
         self.line_span: LineSpan = None
+        # A Td, Tm or T* no text has been shown after yet: the width of the text shown before
+        # the first of them, and the font size, threshold and text height it had. A move
+        # counts only once text is shown from where it leads.
+        self.pending_move: list[float] | None = None
+
+    def check_threshold(self) -> float:
+        """The threshold a line and word-gap check uses: the lower one across a font change."""
+        previous = self.previous_threshold
+        if previous is not None and previous < self.space_threshold:
+            return previous
+        return self.space_threshold
+
+    def moved(self) -> None:
+        """What Td, Tm and T* do once they have set the text matrix."""
+        width = self.accumulated_width / 1000.0
+        self.accumulated_width = 0.0
+        pending = self.pending_move
+        if pending is None:
+            self.pending_move = [width, self.font_size, self.check_threshold(), self.actual_height]
+        else:
+            pending[0] += width
 
     def flush(self) -> None:
         self.text, self.output_last = flush_text(self.output_parts, self.text, self.output_last)
@@ -282,7 +313,14 @@ class TextMachine[FontT]:
             self.output_parts.append(completed)
             self.output_last = completed[-1]
 
-    def positioned(self, string_width: float) -> None:
+    def positioned(
+        self,
+        string_width: float,
+        font_size: float | None = None,
+        threshold: float | None = None,
+        line_height: float | None = None,
+    ) -> None:
+        """pypdf's check of the text position, with the font values of a pending move if given."""
         self.text, self.output_last, self.line_span = positioned_text(
             self.output_parts,
             self.text,
@@ -291,9 +329,9 @@ class TextMachine[FontT]:
             previous_current_matrix=self.previous_cm,
             text_matrix=self.tm,
             current_matrix=self.cm,
-            line_height=self.actual_height,
-            font_size=self.font_size,
-            space_width=self.half_space_width,
+            line_height=self.actual_height if line_height is None else line_height,
+            font_size=self.font_size if font_size is None else font_size,
+            space_width=self.check_threshold() if threshold is None else threshold,
             string_width=string_width,
             line_span=self.line_span,
         )
@@ -310,10 +348,28 @@ class TextMachine[FontT]:
             case "ET":
                 self.flush()
             case "q":
-                self.stack.append((self.cm.copy(), self.font, self.font_size, self.leading))
+                self.stack.append(
+                    (
+                        self.cm.copy(),
+                        self.font,
+                        self.font_size,
+                        self.char_scale,
+                        self.char_spacing,
+                        self.word_spacing,
+                        self.leading,
+                    )
+                )
             case "Q":
                 if self.stack:
-                    self.cm, self.font, self.font_size, self.leading = self.stack.pop()
+                    (
+                        self.cm,
+                        self.font,
+                        self.font_size,
+                        self.char_scale,
+                        self.char_spacing,
+                        self.word_spacing,
+                        self.leading,
+                    ) = self.stack.pop()
                 else:
                     self.cm = list(IDENTITY_MATRIX)
             case "cm":
@@ -330,6 +386,12 @@ class TextMachine[FontT]:
             case "TL":
                 # The leading is in unscaled text space units; T* applies the text matrix.
                 self.leading = number_operand(operands, 0, 0.0)
+            case "Tz":
+                self.char_scale = number_operand(operands, 0, 100.0) / 100
+            case "Tc":
+                self.char_spacing = number_operand(operands, 0, 0.0)
+            case "Tw":
+                self.word_spacing = number_operand(operands, 0, 0.0)
             case _:
                 return False
         return True

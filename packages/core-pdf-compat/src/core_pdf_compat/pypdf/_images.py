@@ -7,11 +7,16 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any
 
 from core_pdf_compat.pypdf._generic_content import image_operations
-from core_pdf_compat.pypdf.constants import _INLINE_IMAGE_KEY_MAPPING, _INLINE_IMAGE_VALUE_MAPPING
+from core_pdf_compat.pypdf.constants import (
+    _INLINE_IMAGE_KEY_MAPPING,
+    _INLINE_IMAGE_VALUE_MAPPING,
+    ImageAttributes,
+)
 from core_pdf_compat.pypdf.errors import PdfReadError
 from core_pdf_compat.pypdf.generic import (
     ArrayObject,
@@ -49,22 +54,86 @@ def xobject_image(
     return _xobj_to_image(x_object, pillow_parameters, visited)
 
 
+def _human_readable_bytes(count: int) -> str:
+    if count < 10**3:
+        return f"{count} Byte"
+    if count < 10**6:
+        return f"{count / 10**3:.1f} kB"
+    if count < 10**9:
+        return f"{count / 10**6:.1f} MB"
+    return f"{count / 10**9:.1f} GB"
+
+
+@dataclass
+class _ImageData:
+    """What converting an image gave: its file extension, file bytes and Pillow image."""
+
+    extension: str
+    data: bytes | None
+    image: Any
+
+
+@dataclass
 class ImageFile:
-    def __init__(
-        self,
-        name: str = "",
-        data: bytes = b"",
-        image: Any = None,
-        indirect_reference: IndirectObject | None = None,
-        is_inline: bool = False,
-        is_displayed: bool = False,
-    ) -> None:
-        self.name = name
-        self.data = data
-        self.image = image
-        self.indirect_reference = indirect_reference
-        self.is_inline = is_inline
-        self.is_displayed = is_displayed
+    """An image of a page. It is converted when its name, data or image is first read."""
+
+    _name_stem: str = field(default="", init=False, repr=False)
+    _inline_image_data: Any = field(default=None, init=False, repr=False)
+    _image_data: _ImageData | None = field(default=None, init=False, repr=False)
+
+    _indirect_reference: IndirectObject | None = None
+    _is_inline: bool = False
+    _is_displayed: bool = False
+
+    @property
+    def indirect_reference(self) -> IndirectObject | None:
+        return self._indirect_reference
+
+    @property
+    def is_inline(self) -> bool:
+        return self._is_inline
+
+    @property
+    def is_displayed(self) -> bool:
+        return self._is_displayed
+
+    @property
+    def _stream(self) -> Any:
+        if self.is_inline:
+            if self._inline_image_data is None:
+                raise ValueError("Inline image data is missing.")
+            return self._inline_image_data
+        if self.indirect_reference is None:
+            raise ValueError("Image indirect reference is missing.")
+        return self.indirect_reference.get_object()
+
+    def _load(self) -> _ImageData:
+        if self._image_data is None:
+            extension, data, image = xobject_image(self._stream)
+            self._image_data = _ImageData(extension=extension or "", data=data, image=image)
+        return self._image_data
+
+    @property
+    def name(self) -> str:
+        return f"{self._name_stem}{self._load().extension}"
+
+    @property
+    def data(self) -> bytes | None:
+        return self._load().data
+
+    @property
+    def image(self) -> Any:
+        return self._load().image
+
+    @property
+    def width(self) -> int | None:
+        """The width the stream declares, read without converting the image."""
+        return self._stream.get(ImageAttributes.WIDTH)
+
+    @property
+    def height(self) -> int | None:
+        """The height the stream declares, read without converting the image."""
+        return self._stream.get(ImageAttributes.HEIGHT)
 
     def replace(self, new_image: Any, **kwargs: Any) -> None:
         from . import PdfReader  # noqa: PLC0415
@@ -72,9 +141,9 @@ class ImageFile:
         image = _pillow()
         reference = self.indirect_reference
         if reference is None:
-            raise TypeError("Cannot update an inline image.")
-        if not hasattr(reference.pdf, "_objects"):
-            raise TypeError("Cannot update an image not belonging to a PdfWriter.")
+            raise TypeError("Cannot replace an inline image.")
+        if not hasattr(reference.pdf, "_id_translated"):
+            raise TypeError("Cannot replace an image not belonging to a PdfWriter.")
         if not isinstance(new_image, image.Image):
             raise TypeError("new_image shall be a PIL Image")
         output = BytesIO()
@@ -82,16 +151,23 @@ class ImageFile:
         replacement = PdfReader(output).pages[0].images[0]
         assert replacement.indirect_reference is not None
         reference.pdf._replace_object(reference, replacement.indirect_reference.get_object())
-        extension, self.data, self.image = xobject_image(
-            reference.get_object(), pillow_parameters=kwargs
-        )
-        self.name = self.name[: self.name.rfind(".")] + str(extension)
+        extension, data, converted = xobject_image(reference.get_object(), pillow_parameters=kwargs)
+        assert extension is not None
+        self._image_data = _ImageData(extension=extension, data=data, image=converted)
 
     def __str__(self) -> str:
-        return f"{type(self).__name__}(name={self.name}, data: {len(self.data)} Byte)"
+        data = self._load().data
+        if data is None:
+            return f"{type(self).__name__}(name={self.name}, data: unavailable)"
+        return f"{type(self).__name__}(name={self.name}, data: {_human_readable_bytes(len(data))})"
 
     def __repr__(self) -> str:
-        return f"{str(self)[:-1]}, hash: {hash(self.data)})"
+        if self._image_data is None:
+            return (
+                f"{type(self).__name__}(is_inline={self.is_inline}, "
+                f"is_displayed={self.is_displayed}, loaded=False)"
+            )
+        return f"{str(self)[:-1]}, hash: {hash(self._image_data.data)})"
 
 
 class VirtualListImages(Sequence[ImageFile]):
@@ -100,6 +176,7 @@ class VirtualListImages(Sequence[ImageFile]):
     ) -> None:
         self.ids_function = ids_function
         self.get_function = get_function
+        self.current = -1
 
     def __len__(self) -> int:
         return len(self.ids_function())
@@ -108,7 +185,7 @@ class VirtualListImages(Sequence[ImageFile]):
         return self.ids_function()
 
     def items(self) -> list[tuple[Any, ImageFile]]:
-        return [(key, self[key]) for key in self.ids_function()]
+        return [(key, self.get_function(key)) for key in self.ids_function()]
 
     def __getitem__(self, index: Any) -> Any:
         keys = self.ids_function()
@@ -125,7 +202,9 @@ class VirtualListImages(Sequence[ImageFile]):
         return self.get_function(keys[position])
 
     def __iter__(self) -> Iterator[ImageFile]:
-        return (self[index] for index in range(len(self)))
+        # The identifiers are listed once, not once per image.
+        for key in self.ids_function():
+            yield self.get_function(key)
 
     def __str__(self) -> str:
         names = (f"Image_{index}={key}" for index, key in enumerate(self.ids_function()))
@@ -138,10 +217,15 @@ def _inline_value(page: Any, key: str, value: Any) -> Any:
     except TypeError, KeyError:
         pass
     if isinstance(value, NameObject):
-        try:
-            return page["/Resources"]["/ColorSpace"][value]
-        except KeyError as error:
-            raise PdfReadError(f"Cannot find resource entry {value} for {key}") from error
+        # A custom name: only a colour space can be one, and the resources hold it.
+        resources = page.get("/Resources", NullObject()).get_object()
+        if not isinstance(resources, DictionaryObject):
+            if not is_null_or_none(resources):
+                logger.warning("Resources are not a dictionary: %s", resources)
+            resources = DictionaryObject()
+        if "/ColorSpace" in resources and value in (spaces := resources["/ColorSpace"]):
+            return spaces[value]
+        raise PdfReadError(f"Cannot find resource entry {value} for {key}")
     return value
 
 
@@ -173,10 +257,10 @@ def content_stream_images(page: Any) -> dict[str, ImageFile | None]:
         elif operator == b"Do" and operands:
             files[str(operands[0])] = None
     for number, operand in enumerate(inline):
-        extension, data, image = xobject_image(_inline_object(page, operand))
-        files[f"~{number}~"] = ImageFile(
-            name=f"~{number}~{extension}", data=data, image=image, is_inline=True, is_displayed=True
-        )
+        file = ImageFile(_indirect_reference=None, _is_inline=True, _is_displayed=True)
+        file._inline_image_data = _inline_object(page, operand)
+        file._name_stem = f"~{number}~"
+        files[f"~{number}~"] = file
     return files
 
 
@@ -213,12 +297,17 @@ def image_ids(
         x_object = x_objects[name]
         if not isinstance(x_object, StreamObject):
             continue
-        if x_object["/Subtype"] == "/Image":
+        if x_object.get("/Subtype", "") == "/Image":
             ids.append(name if not ancestors else [*ancestors, name])
         else:
             ids.extend(image_ids(page, x_object, [*ancestors, name], call_stack))
+    # A form with its own XObject resources returned the inline names already.
     known = {name for name in ids if isinstance(name, str)}
-    return [*ids, *(name for name in inline if name not in known)]
+    for name in inline:
+        if name not in known:
+            ids.append(name)
+            known.add(name)
+    return ids
 
 
 def page_image(page: Any, key: Any, node: DictionaryObject | None = None) -> ImageFile:
@@ -247,11 +336,8 @@ def page_image(page: Any, key: Any, node: DictionaryObject | None = None) -> Ima
     if x_object.get("/Subtype", "") != "/Image":
         raise KeyError(f"XObject {key} is not an image")
     displayed = page._content_stream_images is not None and key in page._content_stream_images
-    extension, data, image = xobject_image(x_object)
-    return ImageFile(
-        name=f"{key[1:]}{extension}",
-        data=data,
-        image=image,
-        indirect_reference=x_object.indirect_reference,
-        is_displayed=displayed,
+    file = ImageFile(
+        _indirect_reference=x_object.indirect_reference, _is_inline=False, _is_displayed=displayed
     )
+    file._name_stem = key[1:]
+    return file

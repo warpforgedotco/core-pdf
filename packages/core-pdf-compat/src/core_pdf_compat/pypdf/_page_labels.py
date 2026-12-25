@@ -1,4 +1,4 @@
-# The logic of this module is pypdf._page_labels of pypdf 7.0.0, Copyright (c) 2006,
+# The logic of this module is pypdf._page_labels of pypdf 7.4.2, Copyright (c) 2006,
 # Mathieu Fenniak, under its BSD-style license. pypdf reads the /PageLabels number tree in its
 # own way, not quite as ISO 32000-2 12.4.2 describes it, so that reading is followed here
 # rather than core-pdf's, and page_labels are pypdf's for every file.
@@ -13,7 +13,14 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
 from typing import Any, NamedTuple
 
-from .generic import ArrayObject, DictionaryObject, NullObject, is_null_or_none
+from .generic import (
+    ArrayObject,
+    DictionaryObject,
+    NullObject,
+    NumberObject,
+    TextStringObject,
+    is_null_or_none,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +45,15 @@ _ROMAN = (
     (4, "IV"),
     (1, "I"),
 )
+
+
+def number2decimal_arabic_numeral(number: int) -> str:
+    # A page label is a page number, so the non-positive values the other styles refuse
+    # are refused here: a malformed /St, or a /Nums range that does not start at the first
+    # page, would give labels like "0".
+    if number <= 0:
+        raise ValueError("Expecting a positive number.")
+    return str(number)
 
 
 def number2uppercase_roman_numeral(num: int) -> str:
@@ -72,7 +88,7 @@ def number2lowercase_letter(number: int) -> str:
 
 _STYLES: dict[Any, Callable[[int], str]] = {
     None: lambda _: "",
-    "/D": str,
+    "/D": number2decimal_arabic_numeral,
     "/R": number2uppercase_roman_numeral,
     "/r": number2lowercase_roman_numeral,
     "/A": number2uppercase_letter,
@@ -84,14 +100,20 @@ def _get_label(value: Any, start_index: Any, index: int) -> str:
     # /Nums is empty, or does not follow the specification.
     if not isinstance(value, dict):
         return str(index + 1)
-    start = value.get("/St", 1)
-    prefix = value.get("/P", "")
-    mapping_function = _STYLES.get(value.get("/S"))
+    # Any of these may be an indirect reference, which dict.get gives as it is. The
+    # fallbacks are PdfObjects so that every value is resolved the same way.
+    start = value.get("/St", NumberObject(1)).get_object()
+    prefix = value.get("/P", TextStringObject("")).get_object()
+    style = value.get("/S", NullObject()).get_object()
+    # A null /S is the same as none (ISO 32000-1, 7.3.9).
+    mapping_function = _STYLES.get(None if isinstance(style, NullObject) else style)
     if mapping_function is None:
-        logger.warning("Ignoring unknown page label numbering style %r in /Nums.", value.get("/S"))
+        logger.warning("Ignoring unknown page label numbering style %r in /Nums.", style)
         return str(index + 1)
     try:
-        return prefix + mapping_function(index - start_index + start)
+        label = prefix + mapping_function(index - start_index + start)
+        if len(label) > MAXIMUM_PAGE_LABEL_LENGTH:
+            raise ValueError("Page label is too long.")
     except (TypeError, ValueError) as exception:
         logger.warning(
             "Ignoring malformed page label entry in /Nums (/St=%r, /P=%r): %s",
@@ -99,12 +121,16 @@ def _get_label(value: Any, start_index: Any, index: int) -> str:
             prefix,
             exception,
         )
+    else:
+        return label
     return str(index + 1)
 
 
 def get_label_from_nums(dictionary_object: Any, index: int) -> str:
     # /Nums is [key_1 value_1 ... key_n value_n], keys sorted (ISO 32000-2 7.9.7).
-    nums = dictionary_object["/Nums"]
+    nums = dictionary_object.get("/Nums")
+    if nums is not None:
+        nums = nums.get_object()
     if not isinstance(nums, ArrayObject):
         logger.warning("Page label numbers are not an array: %s", nums)
         return str(index + 1)
@@ -148,6 +174,10 @@ def index2label(reader: Any, index: int) -> str:
             if not isinstance(kids, ArrayObject):
                 logger.warning("Page label kids are not an array: %s", kids)
                 break
+            # The keys are the page indices where a range of labels starts, so a page
+            # between the /Limits of two kids is in the range the last key before it
+            # starts, which is the last key of the kid before.
+            preceding_kid = None
             for reference in kids:
                 kid = reference.get_object()
                 if not isinstance(kid, DictionaryObject):
@@ -158,15 +188,21 @@ def index2label(reader: Any, index: int) -> str:
                     logger.warning("Ignoring kid with missing or malformed /Limits in /PageLabels.")
                     continue
                 if limits[0] <= index <= limits[1]:
-                    if not is_null_or_none(kid.get("/Kids", None)):
-                        level += 1
-                        if level == 100:  # pragma: no cover
-                            raise NotImplementedError("Too deep nesting is not supported.")
-                        number_tree = kid
-                        break
-                    return get_label_from_nums(kid, index)
+                    break
+                if limits[0] <= index:
+                    preceding_kid = kid
             else:
-                break
+                if preceding_kid is None:
+                    # No kid starts at or before the index.
+                    break
+                kid = preceding_kid
+            if not is_null_or_none(kid.get("/Kids", None)):
+                level += 1
+                if level == 100:  # pragma: no cover
+                    raise NotImplementedError("Too deep nesting is not supported.")
+                number_tree = kid
+                continue
+            return get_label_from_nums(kid, index)
     logger.warning("Could not reliably determine page label for %d.", index)
     return str(index + 1)
 
@@ -238,6 +274,9 @@ class _FirstKidFinder:
         self._starts: list[int] = []
         self._ends: list[int] = []
         self._first_kids: list[DictionaryObject | Exception] = []
+        # Kids read so far with valid /Limits and their lower limits, in order.
+        self._read_kids: list[DictionaryObject] = []
+        self._read_lows: list[float] = []
 
     def find(self, index: int) -> DictionaryObject | Exception | None:
         while True:
@@ -250,6 +289,16 @@ class _FirstKidFinder:
             self._next_kid += 1
             if kid_range is not None:
                 self._cover(*kid_range)
+
+    def find_preceding(self, index: int) -> DictionaryObject | None:
+        """The kid index2label picks for a page index no kid contains: the last kid in
+        order whose /Limits start before it. Only valid once find has returned None for
+        the index, which means that every kid has been read.
+        """
+        position = bisect_right(self._read_lows, index) - 1
+        if position < 0:
+            return None
+        return self._read_kids[position]
 
     def _read_kid(self, kid: Any) -> tuple[int, int, DictionaryObject | Exception] | None:
         try:
@@ -273,6 +322,8 @@ class _FirstKidFinder:
         ):
             logger.warning("Ignoring kid with missing or malformed /Limits in /PageLabels.")
             return None
+        self._read_kids.append(kid)
+        self._read_lows.append(limits[0])
         page_range = _get_page_range(limits, self._page_count)
         return None if page_range is None else (*page_range, kid)
 
@@ -351,6 +402,8 @@ def _get_labels_from_kids(number_tree: DictionaryObject, page_count: int) -> lis
             if isinstance(kid, Exception):
                 raise kid
             if kid is None:
+                kid = finder.find_preceding(index)
+            if kid is None:
                 unmatched.append(index)
             else:
                 kid_pages.setdefault(id(kid), _KidPages(kid, [])).indexes.append(index)
@@ -362,7 +415,9 @@ def _get_labels_from_kids(number_tree: DictionaryObject, page_count: int) -> lis
                 nodes.append(_TreeNode(kid, indexes, node.level + 1))
                 continue
             # Leaves sharing a /Nums array are read together.
-            nums = kid["/Nums"]
+            nums = kid.get("/Nums")
+            if nums is not None:
+                nums = nums.get_object()
             if isinstance(nums, ArrayObject):
                 leaves.setdefault(id(nums), _LeafPages(nums, kid, [])).indexes.extend(indexes)
             else:
@@ -371,11 +426,13 @@ def _get_labels_from_kids(number_tree: DictionaryObject, page_count: int) -> lis
     labels = [""] * page_count
     for leaf_nums, leaf, leaf_indexes in leaves.values():
         leaf_indexes.sort()
-        leaf_labels = (
-            _get_labels_for_page_indexes(leaf_nums, leaf_indexes)
-            if leaf_nums is not None
-            else [get_label_from_nums(leaf, index) for index in leaf_indexes]
-        )
+        if leaf_nums is not None:
+            leaf_labels = _get_labels_for_page_indexes(leaf_nums, leaf_indexes)
+        else:
+            leaf_labels = [
+                get_label_from_nums(leaf, leaf_indexes[0]),
+                *(str(index + 1) for index in leaf_indexes[1:]),
+            ]
         for index, label in zip(leaf_indexes, leaf_labels, strict=True):
             labels[index] = label
     for index in sorted(unmatched):

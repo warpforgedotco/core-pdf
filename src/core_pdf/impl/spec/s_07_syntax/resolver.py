@@ -232,6 +232,18 @@ class ObjectResolver:
             return container
         if failure is not None and failure[0] is self.decipher:
             raise failure[1].with_traceback(None)
+        entry = self.xref_entry(PdfReference(stream_number))
+        if entry is not None and entry.object_stream is not None:
+            # A stream is never stored in an object stream (ISO 32000-2 7.5.7), so an entry
+            # that puts this one there is wrong. Following it could go from stream to stream
+            # through the whole table, once for each object.
+            nested = PdfParseError(
+                f"object stream {stream_number} is itself listed in object stream "
+                f"{entry.object_stream}"
+            )
+            with self.lock:
+                self.failed_object_streams[stream_number] = (self.decipher, nested)
+            raise nested
         stream = self.resolve(PdfReference(stream_number))
         if type(stream) is not PdfStream:
             return None

@@ -25,7 +25,7 @@ from core_pdf_compat.pypdf._configuration import (
     get_configuration,
     overwrite_configuration,
 )
-from core_pdf_compat.pypdf._doc_common import DocumentInformation, PdfDocCommon, TraversalState
+from core_pdf_compat.pypdf._doc_common import DocumentInformation, PdfDocCommon
 from core_pdf_compat.pypdf._encryption import (
     PasswordType,
     check_encryption_entry,
@@ -117,6 +117,7 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         *,
         root_object_recovery_limit: int | None = 10_000,
         xref_stream_maximum_entries: int = 2_000_000,
+        xref_rebuild_maximum_entries: int = 2_000_000,
     ) -> None:
         self.strict = strict
         self.flattened_pages: list[PageObject] | None = None
@@ -134,9 +135,12 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         # pypdf ignores the whole stream.
         self._checked_object_streams: dict[int, set[int] | None] = {}
         self._object_stream_resolution_stack: list[int] = []
+        # Where each object's header is, by number and generation, once a search was needed.
+        self._object_recovery_cache: dict[tuple[int, int], int] | None = None
         self._known_objects: set[tuple[int, int]] = set()
         self._permissions_tampered = False
         self._xref_stream_maximum_entries = xref_stream_maximum_entries
+        self._xref_rebuild_maximum_entries = xref_rebuild_maximum_entries
         self._override_encryption = False
         self._encrypts_metadata = True
         self._file_identifier_usable = True
@@ -152,6 +156,14 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         self.xref_free_entry = scan.xref_free_entry
         self.xref_objStm = scan.xref_objStm  # noqa: N815
         self._scan_trailer = scan.trailer
+        self.xref_index = scan.xref_index
+
+    def _rebuild_xref_table(self, stream: Any) -> None:
+        """pypdf's rebuild of the cross-reference table, from the objects found in `stream`."""
+        stream.seek(0, 0)
+        scan = XrefScan(stream.read(), self.strict, self)
+        scan._rebuild()
+        self.xref = scan.xref
 
     def _check_encryption(self) -> None:
         """pypdf 7.0.0's checks of the trailer's /ID and /Encrypt when opening (#4197).
@@ -198,23 +210,8 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
             raise PdfReadError("Not an encrypted file")
         self._align_core_xref()
 
-    def _get_named_destinations(
-        self,
-        *,
-        tree: Any = None,
-        retval: dict[str, Destination] | None = None,
-        visited: set[int] | None = None,
-        depth: int = 0,
-        traversal_state: TraversalState | None = None,
-    ) -> dict[str, Destination]:
-        if tree is not None or retval is not None or visited is not None:
-            return super()._get_named_destinations(
-                tree=tree,
-                retval=retval,
-                visited=visited,
-                depth=depth,
-                traversal_state=traversal_state,
-            )
+    def _get_named_destinations(self) -> dict[str, Destination]:
+        # A reader's destinations do not change; a writer's can.
         if self._named_destinations_cache is None:
             self._named_destinations_cache = super()._get_named_destinations()
         return self._named_destinations_cache
@@ -431,16 +428,18 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
             obj.indirect_reference = IndirectObject(idnum, generation, self)
         return obj
 
-    def _check_header_as_pypdf(self, entry: Any) -> None:
-        """In strict mode, read the object header as pypdf does, for its warnings."""
+    def _check_header_as_pypdf(self, entry: Any) -> tuple[int, int] | None:
+        """In strict mode, read the object header as pypdf does, for its warnings: the
+        object number and generation it gives, or None when there is none to read."""
         offset = getattr(entry, "offset", None)
         if not isinstance(offset, int) or getattr(entry, "object_stream", None) is not None:
-            return
+            return None
         stream = BytesIO(self._data)
         stream.seek(offset)
         # pypdf goes on to search for the object after any error reading its header.
         with contextlib.suppress(ValueError, PdfStreamError, LimitReachedError):
-            self.read_object_header(stream)
+            return self.read_object_header(stream)
+        return None
 
     def read_object_header(self, stream: Any) -> tuple[int, int]:
         # pypdf's: white-space before the header is tolerated, and reported when strict.
@@ -577,7 +576,9 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         else:
             logger.warning("Invalid Root object in trailer")
         logger.warning('Searching object with "/Catalog" key')
-        for number in range(1, self.trailer.get("/Size", 0) + 1):
+        size = self.trailer.get("/Size", 0)
+        # A damaged trailer may give a /Size that is no integer: read as a missing one.
+        for number in range(1, size + 1 if isinstance(size, int) else 1):
             if number > self._root_object_recovery_limit:
                 raise LimitReachedError("Maximum Root object recovery limit reached.")
             try:
@@ -620,6 +621,17 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         if self._pdf is None:
             return []
         return index2labels(self, len(self.pages))
+
+    @property
+    def _file_identifiers(self) -> ArrayObject | None:
+        """The trailer's /ID array, or None without one."""
+        identifiers = self.trailer.get("/ID", None)
+        if is_null_or_none(identifiers):
+            return None
+        identifiers = identifiers.get_object()
+        if not isinstance(identifiers, ArrayObject):
+            raise PdfReadError("Trailer /ID entry does not point to an array")
+        return identifiers
 
     @property
     def pdf_header(self) -> str:

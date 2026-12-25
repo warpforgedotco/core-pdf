@@ -1,4 +1,4 @@
-# Follows pypdf 7.0.0's outline handling, Copyright (c) 2006-2008, Mathieu Fenniak,
+# Follows pypdf 7.4.2's outline handling, Copyright (c) 2006-2008, Mathieu Fenniak,
 # under its BSD-style license.
 """The parts of PdfWriter that build the outline and named destinations."""
 
@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from ._deprecation import deprecate_positional_arguments
 from .constants import OutlineFontFlag
 from .errors import LimitReachedError
 from .generic import (
@@ -130,8 +131,10 @@ class OutlineWriter:
             return NullObject()
         return reference
 
+    @deprecate_positional_arguments("8.0.0", "PdfWriter.add_outline_item")
     def add_outline_item(
         self,
+        *,
         title: str,
         page_number: Any,
         parent: Any = None,
@@ -142,12 +145,6 @@ class OutlineWriter:
         fit: Fit = PAGE_FIT,
         is_open: bool = True,
     ) -> IndirectObject:
-        if isinstance(italic, Fit):
-            # The arguments of earlier versions, which had no `before`.
-            old_fit = italic
-            return self.add_outline_item(
-                title, page_number, parent, None, before, color, bold, old_fit, is_open=is_open
-            )
         action = None
         if page_number is not None:
             destination = Destination(
@@ -208,12 +205,12 @@ class OutlineWriter:
         return reference
 
     def _get_page_reference(self, page_number: int) -> Any:
-        """A kid of the root page tree node, reporting a bad index as pypdf does."""
-        kids = self._root_object["/Pages"]["/Kids"]
-        count = len(kids)
+        """A page's reference by its number, reporting a bad index as pypdf does."""
+        pages = self.pages
+        count = len(pages)
         if not (-count <= page_number < count):
             raise IndexError(f"Page number {page_number} is out of range")
-        return kids[page_number]
+        return pages[page_number].indirect_reference
 
     def add_named_destination(
         self, title: str, page_number: int, fit: Fit | None = None
