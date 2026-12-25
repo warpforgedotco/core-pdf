@@ -22,7 +22,6 @@ from core_pdf.impl.render.commands import append_captured_program
 from core_pdf.impl.render.display import DisplayList
 from core_pdf.impl.render.model import (
     DisplayItem,
-    DisplayListItem,
     GlyphRunItem,
     GroupBeginItem,
     PathPaintItem,
@@ -98,8 +97,6 @@ class RenderedPage:
             return self.display_list.items
         selected: list[DisplayItem] = []
         for item in self.display_list.items:
-            if type(item) is DisplayListItem and item.kind == "text":
-                continue
             if type(item) is GlyphRunItem:
                 # Each glyph is a fill with a box, kept as its own item would be.
                 kept = [

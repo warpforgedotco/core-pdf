@@ -84,7 +84,7 @@ class DisplayListItem:
     def page_box(self, scale: float = 1.0) -> tuple[float, float, float, float] | None:  # noqa: ARG002
         data = self.data
         kind = self.kind
-        if kind in {"text", "glyph"}:
+        if kind == "glyph":
             value = data.get("bbox")
         elif kind in {"annotation", "widget"}:
             value = data.get("rect")
@@ -327,8 +327,7 @@ class GlyphRunItem:
     showing of the glyph) and the matrix that places them. A glyph's path and edge array
     are that outline under that matrix (glyph_outline_edges): member makes them, and so
     does the rasterizer for each glyph it fills, so a run holds no placed outline but its
-    first's. A display list holds a run where it would hold its glyphs' items; the item of
-    a text run that came between two of them follows the run."""
+    first's. A display list holds a run where it would hold its glyphs' items."""
 
     __slots__ = ("first", "glyphs")
 

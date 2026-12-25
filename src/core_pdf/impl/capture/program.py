@@ -18,7 +18,7 @@ from core_pdf.impl.capture.records import (
 )
 
 PageCommand: TypeAlias = (
-    TextRun | GlyphObservation | CapturedDrawing | CapturedInlineImage | CapturedTextBoundary
+    GlyphObservation | CapturedDrawing | CapturedInlineImage | CapturedTextBoundary
 )
 
 
@@ -35,6 +35,8 @@ class CaptureOptions:
 
 DEFAULT_CAPTURE = CaptureOptions()
 EXTRACTION_CAPTURE = CaptureOptions(render_details=False, soft_mask_alpha=False)
+# A page is drawn from its glyphs, drawings and images: no display item is made of a text run.
+RENDER_CAPTURE = CaptureOptions(text_runs=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +70,7 @@ class CapturedProgram:
                     "page program was captured without render details and cannot be drawn; "
                     "capture it with CaptureOptions(render_details=True)"
                 )
-            ordered: list[PageCommand] = [*self.text_boundaries, *self.runs]
+            ordered: list[PageCommand] = [*self.text_boundaries]
             ordered.extend(glyph for glyph in self.glyphs if glyph.has_paint)
             ordered.extend(self.drawings)
             ordered.extend(self.inline_images)
