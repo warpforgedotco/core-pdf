@@ -21,6 +21,7 @@ from core_pdf.impl.graphics.icc_profiles import (
 )
 from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_08_graphics.color_rendering import DEFAULT_COLOR_RENDERING, ColorRendering
+lazy from core_pdf_cythonized._distinct_rows import distinct_srgb_rows, gather_uint8_rows
 
 INTERNAL_DEFAULT_CMYK_PROFILE = "SWOP2006_Coated5v2.icc"
 
@@ -86,8 +87,9 @@ def cmyk_bytes_to_srgb(
 # closes. Each table holds packed 0xRRGGBB keys and packed 0xCCMMYYKK values, at most
 # SRGB_CMYK_MEMO_LIMIT of them, and is dropped whole when full, as BoundedDict does; the
 # profiles' tables are bounded by SRGB_CMYK_MEMO_PROFILES the same way. Entries are only ever
-# added whole, so concurrent renders at worst convert a colour twice. Images, whose colours
-# rarely repeat across calls, convert through srgb_bytes_to_cmyk without it.
+# added whole, so concurrent renders at worst convert a colour twice. An image of at most
+# SRGB_CMYK_MEMO_BATCH distinct colours (an icon, a rule, a flat tint) uses it too, as a page
+# of them repeats their few colours; one of more converts without it.
 SRGB_CMYK_MEMO_BATCH = 4096
 SRGB_CMYK_MEMO_LIMIT = 16384
 SRGB_CMYK_MEMO_PROFILES = 8
@@ -120,7 +122,7 @@ def srgb_bytes_to_cmyk(
     if len(rows) == 0:
         return numpy.empty((0, 4), dtype=numpy.uint8)
     distinct, inverse = distinct_srgb(rows)
-    return convert_distinct_srgb(distinct, profile, rendering)[inverse.reshape(-1)]
+    return gather_uint8_rows(convert_distinct_srgb(distinct, profile, rendering), inverse)
 
 
 def srgb_colors_to_cmyk(
@@ -129,15 +131,15 @@ def srgb_colors_to_cmyk(
     *,
     rendering: ColorRendering = DEFAULT_COLOR_RENDERING,
 ) -> ByteSamples:
-    """srgb_bytes_to_cmyk of a few colours painted one by one, the same bytes, the ones
-    converted before taken from SRGB_CMYK_MEMO; more than SRGB_CMYK_MEMO_BATCH distinct
-    colours convert without it."""
+    """srgb_bytes_to_cmyk of a few colours painted one by one, or of an image's samples,
+    the same bytes, the ones converted before taken from SRGB_CMYK_MEMO; more than
+    SRGB_CMYK_MEMO_BATCH distinct colours convert without it."""
     rows = numpy.ascontiguousarray(samples, dtype=numpy.uint8).reshape(-1, 3)
     if len(rows) == 0:
         return numpy.empty((0, 4), dtype=numpy.uint8)
     distinct, inverse = distinct_srgb(rows)
     if len(distinct) > SRGB_CMYK_MEMO_BATCH:
-        return convert_distinct_srgb(distinct, profile, rendering)[inverse.reshape(-1)]
+        return gather_uint8_rows(convert_distinct_srgb(distinct, profile, rendering), inverse)
     transform = cmyk_profile_transform(profile)
     intent, flags = cms_options(rendering)
     key = srgb_cmyk_memo_key(None if transform is None else transform.digest, intent, flags)
@@ -153,18 +155,26 @@ def srgb_colors_to_cmyk(
         for index, word in zip(missing, words, strict=True):
             found[index] = memo.put(packed_colors[index], word)
     table = numpy.array(found, dtype=">u4").view(numpy.uint8).reshape(-1, 4)
-    return table[inverse.reshape(-1)]
+    return gather_uint8_rows(table, inverse)
+
+
+# The fewest rows whose colours distinct_srgb finds in the kernel, which marks them in a set
+# of all 2**24: that costs about 0.25 ms whatever the rows, sorting them about 30 ns a row.
+DISTINCT_KERNEL_ROWS = 1 << 14
 
 
 def distinct_srgb(rows: ByteSamples) -> tuple[numpy.ndarray, numpy.ndarray]:
     """The distinct colours of (n, 3) sRGB bytes, packed as 0xRRGGBB and sorted, and each
-    row's index among them."""
+    row's index among them, as uint32 for gather_uint8_rows."""
+    if len(rows) >= DISTINCT_KERNEL_ROWS:
+        return distinct_srgb_rows(rows)
     packed = (
         rows[:, 0].astype(numpy.uint32) << 16
         | rows[:, 1].astype(numpy.uint32) << 8
         | rows[:, 2].astype(numpy.uint32)
     )
-    return numpy.unique(packed, return_inverse=True)
+    distinct, inverse = numpy.unique(packed, return_inverse=True)
+    return distinct, inverse.reshape(-1).astype(numpy.uint32)
 
 
 def convert_distinct_srgb(

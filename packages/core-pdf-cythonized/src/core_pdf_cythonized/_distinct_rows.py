@@ -5,10 +5,10 @@ import typing
 import cython
 import numpy
 from cython.cimports.libc.stdint import int32_t, uint16_t, uint32_t, uint64_t
-from cython.cimports.libc.stdlib import free, malloc, realloc
+from cython.cimports.libc.stdlib import calloc, free, malloc, realloc
 from cython.cimports.libc.string import memcpy
 
-__all__ = ("code_presence", "distinct_uint16_rows", "gather_uint8_rows")
+__all__ = ("code_presence", "distinct_srgb_rows", "distinct_uint16_rows", "gather_uint8_rows")
 
 MULTIPLIER = cython.declare(uint64_t, 0x9E3779B97F4A7C15)
 
@@ -209,3 +209,92 @@ def code_presence(codes: cython.const[uint16_t][::1]):
             if code > largest:
                 largest = code
     return present, largest
+
+
+# The 2**24 colours of three bytes, a bit each, 64 to a word.
+SRGB_WORDS = cython.declare(cython.Py_ssize_t, 1 << 18)
+ODD_BITS = cython.declare(uint64_t, 0x5555555555555555)
+PAIR_BITS = cython.declare(uint64_t, 0x3333333333333333)
+NIBBLE_BITS = cython.declare(uint64_t, 0x0F0F0F0F0F0F0F0F)
+BYTE_ONES = cython.declare(uint64_t, 0x0101010101010101)
+
+
+@cython.cfunc
+@cython.inline
+@cython.nogil
+@cython.exceptval(check=False)
+def bit_count(word: uint64_t) -> uint32_t:
+    word = word - ((word >> 1) & ODD_BITS)
+    word = (word & PAIR_BITS) + ((word >> 2) & PAIR_BITS)
+    word = (word + (word >> 4)) & NIBBLE_BITS
+    return cython.cast(uint32_t, (word * BYTE_ONES) >> 56)
+
+
+def distinct_srgb_rows(rows: cython.const[cython.uchar][:, ::1]):
+    """The distinct colours of (n, 3) sRGB bytes, packed as 0xRRGGBB and ascending, and each
+    row's index among them: numpy.unique's of the packed colours, the indices as uint32.
+
+    Each colour is marked in a set of all 2**24, a bit each, and a colour's index is the
+    number of bits below its own, so nothing is sorted, and the set and the counts before
+    each of its words take 3 MB whatever the rows."""
+    count: cython.Py_ssize_t = rows.shape[0]
+    if rows.shape[1] != 3:
+        raise ValueError("rows must have three channels")
+    if count >= 0xFFFFFFFF:
+        raise ValueError("too many rows for uint32 indices")
+    inverse = numpy.empty(count, dtype=numpy.uint32)
+    index_out: uint32_t[::1] = inverse
+    bits: cython.pointer[uint64_t] = cython.cast(
+        cython.pointer[uint64_t], calloc(SRGB_WORDS, cython.sizeof(uint64_t))
+    )
+    below: cython.pointer[uint32_t] = cython.cast(
+        cython.pointer[uint32_t], malloc(SRGB_WORDS * cython.sizeof(uint32_t))
+    )
+    if bits == cython.NULL or below == cython.NULL:
+        free(bits)
+        free(below)
+        raise MemoryError()
+    data: cython.p_const_uchar = cython.address(rows[0, 0]) if count else cython.NULL
+    i: cython.Py_ssize_t
+    j: cython.Py_ssize_t = 0
+    w: cython.Py_ssize_t
+    color: uint32_t
+    total: uint32_t = 0
+    word: uint64_t
+    lowest: uint64_t
+    one: uint64_t = 1
+    try:
+        with cython.nogil:
+            for i in range(count):
+                color = (
+                    (cython.cast(uint32_t, data[3 * i]) << 16)
+                    | (cython.cast(uint32_t, data[3 * i + 1]) << 8)
+                    | data[3 * i + 2]
+                )
+                bits[color >> 6] |= one << (color & 63)
+            for w in range(SRGB_WORDS):
+                below[w] = total
+                total += bit_count(bits[w])
+        distinct = numpy.empty(total, dtype=numpy.uint32)
+        colors_out: uint32_t[::1] = distinct
+        with cython.nogil:
+            for w in range(SRGB_WORDS):
+                word = bits[w]
+                while word:
+                    lowest = word & (~word + 1)
+                    colors_out[j] = (cython.cast(uint32_t, w) << 6) | bit_count(lowest - 1)
+                    j += 1
+                    word ^= lowest
+            for i in range(count):
+                color = (
+                    (cython.cast(uint32_t, data[3 * i]) << 16)
+                    | (cython.cast(uint32_t, data[3 * i + 1]) << 8)
+                    | data[3 * i + 2]
+                )
+                index_out[i] = below[color >> 6] + bit_count(
+                    bits[color >> 6] & ((one << (color & 63)) - 1)
+                )
+        return distinct, inverse
+    finally:
+        free(bits)
+        free(below)
