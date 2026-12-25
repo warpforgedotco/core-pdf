@@ -358,6 +358,7 @@ jobs:
           $run/check_srgb_cmyk_memo.py
           $run/check_char_gaps.py
           $run/check_glyph_outline_edges.py
+          $run/check_type1_glyphs.py
           $run/check_pdfminer_chars.py
           $run/check_plumber_direct_chars.py
           $run/check_plumber_words.py

@@ -14,7 +14,8 @@ the upstream corpora, and on OpenType CFF and CFF2 fonts built from the corpora'
   and fonts built with a table running past the end of the data, which both must fail to
   load, not pad or cut;
 - OpenType: the glyph names, and each sampled glyph's decomposed drawing and bounds;
-- Type 1: each sampled glyph's drawing, and its bounds drawn in Python; and the bounds and
+- Type 1: each sampled glyph's drawing, and its bounds drawn in Python, against fontTools
+  given the sbw it lacks (SideBearingExtractor); and the bounds and
   contours core-pdf-cythonized's type1_glyph_bounds and type1_glyph_contours give, where
   they do not decline, against the Python bounds and the contours recording_to_contours and
   transform_contours make of the Python drawing. It fails if either kernel took no glyph.
@@ -39,7 +40,7 @@ from typing import Any
 
 from fontTools.cffLib.CFFToCFF2 import convertCFFToCFF2  # ty: ignore[unresolved-import]
 from fontTools.fontBuilder import FontBuilder  # ty: ignore[unresolved-import]
-from fontTools.misc.psCharStrings import T1CharString, T2CharString  # ty: ignore[unresolved-import]
+from fontTools.misc.psCharStrings import T1CharString, T1OutlineExtractor, T2CharString  # ty: ignore[unresolved-import]
 from fontTools.pens.boundsPen import BoundsPen  # ty: ignore[unresolved-import]
 from fontTools.pens.recordingPen import DecomposingRecordingPen, RecordingPen  # ty: ignore[unresolved-import]
 from fontTools.pens.transformPen import TransformPen  # ty: ignore[unresolved-import]
@@ -670,15 +671,35 @@ def float_bits(bounds: Any) -> Any:
     )
 
 
+class SideBearingExtractor(T1OutlineExtractor):
+    """fontTools' Type 1 extractor with the one operator it leaves undone: its op_sbw drops
+    the operands, so a glyph that starts with sbw is drawn from the origin. sbw sets the
+    current point to (sbx, sby) as hsbw sets it to (sbx, 0) (Adobe Type 1 Font Format 6.4),
+    which is where FreeType and MuPDF draw such a glyph, and where core does."""
+
+    def op_sbw(self, index: int) -> None:
+        operands = self.popall()
+        if len(operands) == 4:
+            self.sbx = operands[0]
+            self.currentPoint = operands[0], operands[1]
+
+
+class ReferenceCharString(T1CharString):
+    def draw(self, pen: Any) -> None:
+        extractor = SideBearingExtractor(pen, self.subrs)
+        extractor.execute(self)
+        self.width = extractor.width
+
+
 def check_type1(data: bytes, length1: int | None) -> list[str]:
     core = outcome(lambda: Type1FontProgram(data, length1=length1))
     if failed(core):
         return []
     program = core[1]
     subrs: list[T1CharString] = []
-    subrs.extend(T1CharString(subr, subrs=subrs) for subr in program.subr_data)
+    subrs.extend(ReferenceCharString(subr, subrs=subrs) for subr in program.subr_data)
     charstrings = {
-        name: T1CharString(charstring, subrs=subrs)
+        name: ReferenceCharString(charstring, subrs=subrs)
         for name, charstring in program.charstring_data.items()
     }
     problems = []

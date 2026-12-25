@@ -675,7 +675,8 @@ class Type1Outline(Type2Outline):
     """Draws one Type 1 charstring (decrypted) into a recording, the way fontTools'
     Type 1 outline extractor does: subroutines by plain index, flex through othersubrs
     0 and 1, the start point set by hsbw, and seac as two components whose accent is
-    offset by its adx plus the glyph's side bearing minus asb."""
+    offset by its adx plus the glyph's side bearing minus asb. sbw sets the start point
+    as well, which fontTools leaves at the origin."""
 
     __slots__ = ("subrs", "flexing", "sbx")
 
@@ -758,7 +759,14 @@ class Type1Outline(Type2Outline):
                 sbx, _width = self.popall()
                 self.sbx = sbx
                 self.current = (sbx, self.current[1])
-            case "sbw" | "dotsection" | "hstem3" | "vstem3":
+            case "sbw":
+                # Adobe Type 1 Font Format, sbw: the current point becomes (sbx, sby).
+                # fontTools drops the operands; FreeType and MuPDF place the glyph there.
+                operands = self.popall()
+                if len(operands) == 4:
+                    self.sbx = operands[0]
+                    self.current = (operands[0], operands[1])
+            case "dotsection" | "hstem3" | "vstem3":
                 self.popall()
             case "hstem" | "vstem":
                 self.hint_count += len(self.popall()) // 2
