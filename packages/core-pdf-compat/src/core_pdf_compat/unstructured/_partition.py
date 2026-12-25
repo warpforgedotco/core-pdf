@@ -31,7 +31,7 @@ from ._regions import (
 )
 from .errors import UnprocessableEntityError
 
-# unstructured 0.27.39's pdf_complexity constants (Apache-2.0).
+# unstructured 0.27.40's pdf_complexity constants (Apache-2.0).
 GRAPHICS_OPS_PATTERN = re.compile(
     rb"(?:^|(?<=\s))(?:m|l|c|v|y|h|re|S|s|f|F|f\*|B|B\*|b|b\*|n|W|W\*|cm|q|Q|"
     rb"Do|g|G|rg|RG|k|K|cs|CS|w|J|j|M|d|i|gs)(?=\s|$)",
@@ -86,7 +86,7 @@ def pdf_complexity(
 ) -> PdfComplexity | None:
     """Return why PDFMiner text extraction should be avoided for a PDF, or None.
 
-    Ported from unstructured 0.27.39's pdf_complexity (Apache-2.0), reading the file with
+    Ported from unstructured 0.27.40's pdf_complexity (Apache-2.0), reading the file with
     the pypdf facade as unstructured reads it with pypdf. A page is vector-heavy when its
     content holds over max_graphics_ops graphics operators and min_graphics_to_text_ratio
     for each text operator; a vector-heavy page does not end the scan, because the
@@ -326,7 +326,7 @@ def partition_pdf(
         )
         if value is not None
     }
-    # unstructured 0.27.39: the fast strategy reads text only through PDFMiner, so a
+    # unstructured 0.27.40: the fast strategy reads text only through PDFMiner, so a
     # vector-heavy PDF is still extracted and one over the decoding limits is refused rather
     # than returned empty. The other strategies skip PDFMiner on either, and their hi_res
     # and OCR fallbacks need models the facade has none of.

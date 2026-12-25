@@ -36,7 +36,7 @@ def check_languages_argument(languages: object) -> None:
         )
 
 
-# unstructured 0.27.39's Tesseract language names (Apache-2.0), from
+# unstructured 0.27.40's Tesseract language names (Apache-2.0), from
 # unstructured.partition.utils.constants: a caller's language is looked up here first.
 TESSERACT_LANGUAGES_AND_CODES = {
     "afrikaans": "afr",
