@@ -7,7 +7,7 @@ milliseconds; device_profiles.srgb_colors_to_cmyk, which converts the colours pa
 by one, keeps the colours it converted in SRGB_CMYK_MEMO, per destination profile (by its
 SHA-256), intent and flags, and a shading in a CMYK group converts its colours together
 (raster_shading.device_palette, and where it gives none, raster_spaces.shading_space_colors).
-Neither may change a byte. Four parts:
+Neither may change a byte. Five parts:
 
 - Conversions: random sRGB colours, the corners of the cube, and the bytes color_rgba gives
   components of 0, 1 and out of range (NaN and infinity have none), converted through
@@ -32,6 +32,13 @@ Neither may change a byte. Four parts:
   none: the pixels the target holds when the shading stops there, and the error it
   stops on, must be those of converting each colour alone, which paints the colours
   before it.
+
+- Distinct colours: device_profiles.distinct_srgb, which both conversions find their
+  colours with, sorts the rows of a small image and marks those of a large one in a set of
+  every colour (the kernel distinct_srgb_rows): around DISTINCT_KERNEL_ROWS rows, of one
+  colour, of a few, of random ones, of black and white alone, of colours a word of the
+  set apart and of colours beside an alpha channel (rows that are not packed), the
+  colours, their order and each row's index must be numpy.unique's, both as uint32.
 
 uv run --all-packages python scripts/check_srgb_cmyk_memo.py
 """
@@ -381,8 +388,53 @@ def compare_failures() -> list[str]:
     return failures
 
 
+def compare_distinct() -> list[str]:
+    random = numpy.random.default_rng(1)
+    rows = device_profiles.DISTINCT_KERNEL_ROWS
+    failures = []
+    for count in (rows - 1, rows, rows + 1, rows * 3):
+        cases = {
+            "one colour": numpy.full((count, 3), 7, dtype=numpy.uint8),
+            "a few colours": random.integers(0, 4, (count, 3), dtype=numpy.uint8) * 85,
+            "random colours": random.integers(0, 256, (count, 3), dtype=numpy.uint8),
+            "black and white": random.integers(0, 2, (count, 1), dtype=numpy.uint8).repeat(3, 1)
+            * 255,
+            # Not packed: the kernel reads packed rows, which distinct_srgb must give it.
+            "colours beside an alpha channel": random.integers(
+                0, 256, (count, 4), dtype=numpy.uint8
+            )[:, :3],
+            # Blues 62 to 65 lie either side of the end of a 64-colour word of the set.
+            "colours a word apart": numpy.column_stack(
+                (
+                    random.integers(0, 2, count, dtype=numpy.uint8) * 255,
+                    numpy.zeros(count, dtype=numpy.uint8),
+                    random.integers(62, 66, count, dtype=numpy.uint8),
+                )
+            ),
+        }
+        for name, colors in cases.items():
+            packed = (
+                colors[:, 0].astype(numpy.uint32) << 16
+                | colors[:, 1].astype(numpy.uint32) << 8
+                | colors[:, 2].astype(numpy.uint32)
+            )
+            for found, expected in zip(
+                device_profiles.distinct_srgb(colors),
+                numpy.unique(packed, return_inverse=True),
+                strict=True,
+            ):
+                if (
+                    found.dtype != numpy.uint32
+                    or found.shape != expected.reshape(-1).shape
+                    or not numpy.array_equal(found, expected.reshape(-1))
+                ):
+                    failures.append(f"distinct colours of {count} rows of {name} differ")
+    return failures
+
+
 def main() -> int:
     failures = compare_conversions(seed=0)
+    failures += compare_distinct()
     failures += check_mutations()
     failures += compare_pages()
     failures += compare_failures()

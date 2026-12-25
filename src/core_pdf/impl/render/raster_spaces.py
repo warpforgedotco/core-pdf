@@ -275,17 +275,14 @@ def space_samples(
     *,
     process: bool = False,
 ) -> tuple[UInt8Array, int]:
-    """An image's decoded samples, sRGB (components 3) or gray (1), in the current space's
-    components. A CMYK image keeps its own components in a CMYK group; a CMYK group finds
-    each image's CMYK once for both of its passes. process: the image overprints in a
-    space naming process colorants alone, whose tints a CMYK group takes directly
-    (images.decode_process_samples)."""
+    """An image's decoded samples, sRGB (components 3) or gray (1), flat or as rows of
+    pixels, in the current space's components. A CMYK image keeps its own components in a
+    CMYK group; a CMYK group finds each image's CMYK once for both of its passes. process:
+    the image overprints in a space naming process colorants alone, whose tints a CMYK group
+    takes directly (images.decode_process_samples)."""
     mode = self.space_mode
-    cmyk = (
-        self.process_samples(source, len(samples) // components)
-        if process and mode is not SpaceMode.GRAY
-        else None
-    )
+    pixels = samples.size // components
+    cmyk = self.process_samples(source, pixels) if process and mode is not SpaceMode.GRAY else None
     if cmyk is not None:
         if mode is SpaceMode.CMY:
             return numpy.ascontiguousarray(255 - cmyk[:, :3]).reshape(-1), 3
@@ -294,17 +291,18 @@ def space_samples(
         if mode is SpaceMode.CMY:
             return numpy.full(samples.shape, 255, dtype=numpy.uint8), 1
         return samples, 1
-    rgb = samples.reshape(-1, 3)
     if mode is SpaceMode.GRAY:
-        return gray_bytes(rgb), 1
-    key = (id(source), len(rgb))
+        return gray_bytes(samples.reshape(-1, 3)), 1
+    key = (id(source), pixels)
     cached = self.space_images.get(key)
     if cached is None or cached[0] is not source:
         native = decode_cmyk_samples(source, self.space_profile)
+        # A page's small images often share their few colours (icons, rules, flat tints), and
+        # each conversion builds a transform, so those take the colours converted before.
         cmyk = (
             native.reshape(-1, 4)
-            if native is not None and native.size == len(rgb) * 4
-            else srgb_bytes_to_cmyk(rgb, self.space_profile)
+            if native is not None and native.size == pixels * 4
+            else srgb_colors_to_cmyk(samples.reshape(-1, 3), self.space_profile)
         )
         cached = self.space_images[key] = (source, cmyk)
     cmyk = cached[1]

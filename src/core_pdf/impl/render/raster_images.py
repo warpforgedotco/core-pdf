@@ -479,7 +479,9 @@ def blit_image(self: RasterTarget, item: ImagePaintItem) -> None:
     width_px, height_px = raster.width, raster.height
     interpolate = image_interpolates(item, quad, width_px, height_px, self.scale)
     components = 1 if raster.color_model == "gray" else 3
-    converted = raster.array[:, :, :components].reshape(-1)
+    # The colours beside an alpha channel are not packed, and to flatten them copies them:
+    # box_downsample and space_samples read them where they are.
+    converted = raster.array[:, :, :components]
     native_soft_mask = prepared.soft_mask
     soft_mask = native_soft_mask.array[:, :, 0] if native_soft_mask is not None else None
     mask_interpolate = native_soft_mask is not None and soft_mask_interpolates(
@@ -510,6 +512,8 @@ def blit_image(self: RasterTarget, item: ImagePaintItem) -> None:
             )[0]
         converted = reduced
         width_px, height_px = reduced_width, reduced_height
+    else:
+        converted = converted.reshape(-1)
     if source_alpha is not None:
         source_alpha = source_alpha.reshape(height_px, width_px)
     source_shape = source_alpha if image_color_key_mask_is_shape(item.source.dictionary) else None
