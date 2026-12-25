@@ -36,9 +36,9 @@ Neither may change a byte. Five parts:
 - Distinct colours: device_profiles.distinct_srgb, which both conversions find their
   colours with, sorts the rows of a small image and marks those of a large one in a set of
   every colour (the kernel distinct_srgb_rows): around DISTINCT_KERNEL_ROWS rows, of one
-  colour, of a few, of random ones, of black and white alone and of colours a word of the
-  set apart, the colours, their order and each row's index must be numpy.unique's, both
-  as uint32.
+  colour, of a few, of random ones, of black and white alone, of colours a word of the
+  set apart and of colours beside an alpha channel (rows that are not packed), the
+  colours, their order and each row's index must be numpy.unique's, both as uint32.
 
 uv run --all-packages python scripts/check_srgb_cmyk_memo.py
 """
@@ -399,6 +399,10 @@ def compare_distinct() -> list[str]:
             "random colours": random.integers(0, 256, (count, 3), dtype=numpy.uint8),
             "black and white": random.integers(0, 2, (count, 1), dtype=numpy.uint8).repeat(3, 1)
             * 255,
+            # Not packed: the kernel reads packed rows, which distinct_srgb must give it.
+            "colours beside an alpha channel": random.integers(
+                0, 256, (count, 4), dtype=numpy.uint8
+            )[:, :3],
             # Blues 62 to 65 lie either side of the end of a 64-colour word of the set.
             "colours a word apart": numpy.column_stack(
                 (

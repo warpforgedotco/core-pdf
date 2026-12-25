@@ -167,7 +167,7 @@ def distinct_srgb(rows: ByteSamples) -> tuple[numpy.ndarray, numpy.ndarray]:
     """The distinct colours of (n, 3) sRGB bytes, packed as 0xRRGGBB and sorted, and each
     row's index among them, as uint32 for gather_uint8_rows."""
     if len(rows) >= DISTINCT_KERNEL_ROWS:
-        return distinct_srgb_rows(rows)
+        return distinct_srgb_rows(numpy.ascontiguousarray(rows))
     packed = (
         rows[:, 0].astype(numpy.uint32) << 16
         | rows[:, 1].astype(numpy.uint32) << 8
