@@ -41,6 +41,7 @@ class StreamState:
     initial_text_knockout: bool = field(default=True, kw_only=True)
     in_text_object: bool = field(default=False, kw_only=True)
     stream_ctm: Matrix = field(default=IDENTITY_MATRIX, kw_only=True)
+    marked_content_floor: int = field(default=0, kw_only=True)
 
     __match_args__ = (
         "graphics_state",
@@ -194,6 +195,7 @@ class ContentStreamExecutor:
         state.initial_text_knockout = state.graphics.text_knockout
         state.op_q((), frame.depth)
         state.graphics_stack_floor = len(state.stack)
+        state.marked_content_floor = len(state.marked_content_stack)
         state.compatibility_depth = 0
         state.pending_clip_rule_value = None
         state.in_text_object = False

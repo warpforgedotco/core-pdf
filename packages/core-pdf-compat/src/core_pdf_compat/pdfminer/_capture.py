@@ -19,6 +19,7 @@ from core_pdf.impl.capture.glyphs import (
     place_glyphs,
     run_matrices,
 )
+from core_pdf.impl.capture.path_painting import empty_clip_bbox
 from core_pdf.impl.capture.program import CapturedProgram, CaptureOptions
 from core_pdf.impl.capture.recording import TextState
 from core_pdf.impl.capture.recording_support import flatten_path
@@ -217,8 +218,13 @@ class PdfminerTextState(TextState):
         super().__init__(
             document,
             page_clip=page_clip,
+            # pdfminer reads every layer, whatever the document turns off.
             options=CaptureOptions(
-                ink_bounds=False, text_runs=False, render_details=False, soft_mask_alpha=False
+                ink_bounds=False,
+                text_runs=False,
+                render_details=False,
+                soft_mask_alpha=False,
+                optional_content=False,
             ),
         )
         self.cursor = 0.0
@@ -364,11 +370,13 @@ class PdfminerTextState(TextState):
             return
         # path_painting.clip_path without its CapturedDrawing, which the layout never reads:
         # the clip box and the sequence move as they would.
-        path = flatten_path(source, self.graphics.ctm)
-        if not path.has_segments():
+        if not source.ops:
             return
+        path = flatten_path(source, self.graphics.ctm)
         clip_bbox = path.bbox()
         if clip_bbox is not None:
+            if not path.has_segments():
+                clip_bbox = empty_clip_bbox(clip_bbox)
             self.clip_bbox = intersect_bbox(self.clip_bbox, clip_bbox)
         if self.is_graphics_visible():
             self.emit_clip_scope_push()

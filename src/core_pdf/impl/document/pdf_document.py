@@ -19,7 +19,7 @@ from core_pdf.impl.base.exceptions import (
     PdfError,
     PdfParseError,
 )
-from core_pdf.impl.base.types import PageScoped, PdfReference, PdfSource
+from core_pdf.impl.base.types import PageScoped, PdfSource
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.document.metadata import MetadataRecord, resolve_metadata
 from core_pdf.impl.document.pdf_page import PdfPage
@@ -471,14 +471,6 @@ class PdfDocument(Generic[PageT]):
     @property
     def outlines(self) -> tuple[Any, ...]:
         return tuple(self.iter_outlines())
-
-    @staticmethod
-    def ocg_key(ref: object, resolved: object) -> tuple[int, int] | int | None:
-        if isinstance(ref, PdfReference):
-            return (ref.object_number, ref.generation_number)
-        if isinstance(resolved, dict):
-            return id(resolved)
-        return None
 
     @property
     def security_handler(self) -> StandardSecurityHandler | None:

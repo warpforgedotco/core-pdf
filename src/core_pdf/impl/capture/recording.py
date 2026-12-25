@@ -54,13 +54,14 @@ from core_pdf.impl.spec.s_08_graphics.default_spaces import (
     without_device,
 )
 from core_pdf.impl.spec.s_08_graphics.matrix import IDENTITY_MATRIX, Matrix
+from core_pdf.impl.spec.s_08_graphics.optional_content import LayerKey
 lazy from core_pdf.impl.graphics.icc_profiles import readable_icc_profile
 lazy from core_pdf.impl.spec.s_11_transparency.blending_space import (
     blending_profile,
     blending_space_of,
 )
 lazy from core_pdf.impl.spec.s_11_transparency.soft_masks import SoftMask, colorimetric_luminosity
-lazy from core_pdf_cythonized._content import NativeOperators
+lazy from core_pdf_cythonized._content import OPERANDS_KEPT, NativeOperators
 lazy from core_pdf_cythonized._text_array import RunAccumulator
 
 if TYPE_CHECKING:
@@ -222,7 +223,10 @@ class CaptureStreamExecutor(ContentStreamExecutor):
     _operator_names: frozenset[bytes] | None = None
     _native_operators: tuple[object, frozenset[str], NativeOperators | None] | None = None
 
-    max_depth = 10
+    # How deep forms that draw forms are followed: ISO 32000-2 sets no limit (Annex C), and
+    # this is the deepest any reader measured goes. A stream past it costs nothing, and
+    # those within it are bounded by the page's work limit like any others.
+    max_depth = 100
 
     def reject_reentry(self, frame: ContentStreamFrame) -> bool:
         limit = self.max_depth
@@ -292,17 +296,25 @@ class CaptureStreamExecutor(ContentStreamExecutor):
             state.content_recovery,
             self.operator_names(handlers).__contains__,
         )
-        return scanner.run(
-            lexer,
-            cast("dict[str, OperationHandler]", handlers)
-            if type(handlers) is dict
-            else dict(handlers),
-            fallback,
-            state,
-            frame.depth,
-            GLYPH_PAINT_KEEPING_OPERATORS,
-            TEXT_LAYOUT_KEEPING_OPERATORS,
-        )
+        try:
+            return scanner.run(
+                lexer,
+                cast("dict[str, OperationHandler]", handlers)
+                if type(handlers) is dict
+                else dict(handlers),
+                fallback,
+                state,
+                frame.depth,
+                GLYPH_PAINT_KEEPING_OPERATORS,
+                TEXT_LAYOUT_KEEPING_OPERATORS,
+            )
+        finally:
+            if scanner.dropped or fallback.dropped:
+                report(
+                    LIMIT,
+                    "content-stream",
+                    f"operands before the last {OPERANDS_KEPT} of an operator were left out",
+                )
 
     def handle_parse_error(self, frame: ContentStreamFrame, error: PdfParseError) -> None:
         if not frame.is_form:
@@ -335,7 +347,7 @@ class TextState(RecoveringTextState):
     lines: StrokeLineRows
     drawings: list[CapturedDrawing]
     inline_images: list[CapturedInlineImage]
-    hidden_layers: frozenset[str]
+    hidden_layers: frozenset[LayerKey] | None
     page_clip: Rectangle | None
     options: CaptureOptions
     clip_bbox: Rectangle | None
@@ -393,7 +405,7 @@ class TextState(RecoveringTextState):
     def __init__(
         self,
         document: PdfDocument[Any],
-        hidden_layers: frozenset[str] = frozenset(),
+        hidden_layers: frozenset[LayerKey] = frozenset(),
         page_clip: Rectangle | None = None,
         *,
         options: CaptureOptions = DEFAULT_CAPTURE,
@@ -410,7 +422,6 @@ class TextState(RecoveringTextState):
         self.lines = StrokeLineRows()
         self.drawings = []
         self.inline_images = []
-        self.hidden_layers = hidden_layers
         self.page_clip = page_clip
         self.options = options
         self.clip_bbox = None
@@ -465,6 +476,8 @@ class TextState(RecoveringTextState):
             caches=caches,
         )
 
+        # The optional content groups that are off, unless the capture reads every layer.
+        self.hidden_layers = hidden_layers if options.optional_content else None
         self.content_recovery = CaptureRecovery()
         self.scale_cache = None
         self.shared_glyph_paint = None
@@ -517,17 +530,14 @@ class TextState(RecoveringTextState):
         self.default_handlers.clear()
 
     def is_graphics_visible(self) -> bool:
-        for entry in self.marked_content_stack:
-            if entry.layer and entry.layer in self.hidden_layers:
-                return False
-        return True
+        return not self.hidden_content
 
     def nested_capture_state(self) -> TextState:
         """A state for a tiling cell or a soft mask's group. What it runs counts as this
         page's content: a state of its own would otherwise start with nothing spent."""
         nested = TextState(
             self.document,
-            hidden_layers=self.hidden_layers,
+            hidden_layers=self.hidden_layers or frozenset(),
             options=self.options,
             caches=self.caches,
         )

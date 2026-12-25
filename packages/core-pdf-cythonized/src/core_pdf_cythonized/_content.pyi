@@ -4,6 +4,7 @@ from collections.abc import Callable, Set
 from typing import Any
 
 NATIVE_OPERANDS: bool
+OPERANDS_KEPT: int
 
 class NativeOperators:
     def __init__(
@@ -21,6 +22,8 @@ class ContentScanner:
     pos: int
     @property
     def operands(self) -> list[Any]: ...
+    @property
+    def dropped(self) -> int: ...
     def __init__(
         self,
         data: Any,

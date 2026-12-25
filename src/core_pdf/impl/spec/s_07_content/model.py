@@ -151,7 +151,8 @@ class Expansion:
 
 @dataclass(slots=True)
 class MarkedContentEntry:
-    layer: str | None = None
+    # Whether the sequence is optional content that is off (8.11.3.2).
+    hidden: bool = False
     actual_text: str | None = None
     mcid: int | None = None
     expansion: Expansion | None = field(default=None, kw_only=True)

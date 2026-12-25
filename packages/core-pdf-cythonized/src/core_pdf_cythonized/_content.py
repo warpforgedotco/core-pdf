@@ -58,6 +58,8 @@ from cython.cimports.cpython.object import PyTypeObject
 from cython.cimports.libc.math import fabs, isfinite
 
 OPERAND_LIMIT = cython.declare(cython.Py_ssize_t, OPERAND_CAPACITY)
+# The same number for what pushes operands on a scanner's list itself.
+OPERANDS_KEPT: int = OPERAND_CAPACITY
 # Whether the scanners made from now on make operands natively: strings without calling
 # string_type, integers without a bytes copy, and plain dictionaries without the Python
 # lexer. False reads as the scanner did before, for scripts/check_dispatch_events.py to
@@ -292,6 +294,8 @@ class ContentScanner:
     names: dict
     operators: dict
     operands = cython.declare(list, visibility="readonly")
+    # How many operands were dropped from a full stack, for the caller to report.
+    dropped = cython.declare(cython.Py_ssize_t, visibility="readonly")
     string_type: object
     # Where string_type's data and is_literal slots are, to fill a new instance without
     # calling the class; -1 when the caller did not vouch for it, or it is not a plain class
@@ -687,6 +691,17 @@ class ContentScanner:
         for q in range(start + (1 if negative or b[start] == 0x2B else 0), end):
             value = value * 10 + (b[q] - 0x30)
         return PyLong_FromLongLong(-value if negative else value)
+
+    @cython.cfunc
+    @cython.exceptval(-1, check=False)
+    def drop_operand(self) -> cython.int:
+        # The stack is full, and its oldest operand makes room for the next: an operator
+        # with more operands than any takes still gets those written just before it.
+        if self.pending:
+            self.materialize()
+        PyList_SetSlice(self.operands, 0, 1, cython.NULL)
+        self.dropped += 1
+        return 0
 
     @cython.cfunc
     @cython.exceptval(-1, check=False)
@@ -1256,24 +1271,25 @@ class ContentScanner:
                 if p - start >= NUMBER_LIMIT:
                     return start
                 self.cursor = p
-                if PyList_GET_SIZE(operands) + self.pending < OPERAND_LIMIT:
-                    slot = self.pending
-                    self.pending_start[slot] = start
-                    self.pending_end[slot] = p
-                    self.pending_integer[slot] = not has_dot
-                    if has_dot:
-                        self.pending_value[slot] = PyOS_string_to_double(
-                            cython.cast(cython.p_const_char, (b + start)), cython.address(end), None
-                        )
-                    else:
-                        negative = b[start] == 0x2D
-                        integer = 0
-                        for q in range(start + (1 if b[start] == 0x2B or negative else 0), p):
-                            integer = integer * 10 + (b[q] - 0x30)
-                        self.pending_value[slot] = cython.cast(
-                            cython.double, (-integer if negative else integer)
-                        )
-                    self.pending += 1
+                if PyList_GET_SIZE(operands) + self.pending >= OPERAND_LIMIT:
+                    self.drop_operand()
+                slot = self.pending
+                self.pending_start[slot] = start
+                self.pending_end[slot] = p
+                self.pending_integer[slot] = not has_dot
+                if has_dot:
+                    self.pending_value[slot] = PyOS_string_to_double(
+                        cython.cast(cython.p_const_char, (b + start)), cython.address(end), None
+                    )
+                else:
+                    negative = b[start] == 0x2D
+                    integer = 0
+                    for q in range(start + (1 if b[start] == 0x2B or negative else 0), p):
+                        integer = integer * 10 + (b[q] - 0x30)
+                    self.pending_value[slot] = cython.cast(
+                        cython.double, (-integer if negative else integer)
+                    )
+                self.pending += 1
                 continue
 
             if c == 0x2F:
@@ -1288,10 +1304,11 @@ class ContentScanner:
                 )
                 self.cursor = p
                 value = self.name(word)
-                if PyList_GET_SIZE(operands) + self.pending < OPERAND_LIMIT:
-                    if self.pending:
-                        self.materialize()
-                    PyList_Append(operands, value)
+                if PyList_GET_SIZE(operands) + self.pending >= OPERAND_LIMIT:
+                    self.drop_operand()
+                if self.pending:
+                    self.materialize()
+                PyList_Append(operands, value)
                 continue
 
             if c == 0x3C and p + 1 < n and b[p + 1] == 0x3C:
@@ -1301,10 +1318,11 @@ class ContentScanner:
                 if value is None:
                     return p
                 self.cursor = q
-                if PyList_GET_SIZE(operands) + self.pending < OPERAND_LIMIT:
-                    if self.pending:
-                        self.materialize()
-                    PyList_Append(operands, value)
+                if PyList_GET_SIZE(operands) + self.pending >= OPERAND_LIMIT:
+                    self.drop_operand()
+                if self.pending:
+                    self.materialize()
+                PyList_Append(operands, value)
                 continue
 
             if c == 0x28 or c == 0x3C:
@@ -1312,20 +1330,22 @@ class ContentScanner:
                 if value is None:
                     return p
                 self.cursor = q
-                if PyList_GET_SIZE(operands) + self.pending < OPERAND_LIMIT:
-                    if self.pending:
-                        self.materialize()
-                    PyList_Append(operands, value)
+                if PyList_GET_SIZE(operands) + self.pending >= OPERAND_LIMIT:
+                    self.drop_operand()
+                if self.pending:
+                    self.materialize()
+                PyList_Append(operands, value)
                 continue
 
             if c == 0x5B:
                 value = self.scan_numeric_array(p)
                 if value is None:
                     return p
-                if PyList_GET_SIZE(operands) + self.pending < OPERAND_LIMIT:
-                    if self.pending:
-                        self.materialize()
-                    PyList_Append(operands, value)
+                if PyList_GET_SIZE(operands) + self.pending >= OPERAND_LIMIT:
+                    self.drop_operand()
+                if self.pending:
+                    self.materialize()
+                PyList_Append(operands, value)
                 continue
 
             if IS_DELIM[c]:

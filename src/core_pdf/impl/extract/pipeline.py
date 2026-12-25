@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from core_pdf.impl.document.pdf_page import PdfPage
     from core_pdf.impl.document.structure import PageStructure
     from core_pdf.impl.extract.capture import StructureUnset
+    from core_pdf.impl.spec.s_08_graphics.optional_content import LayerKey
 
 
 def collected_records[Record, T](
@@ -189,7 +190,7 @@ class PageExtraction:
         capture: PageAnalysis | None = None,
         fields: Iterable[RawFormField] | None = None,
         structure: PageStructure | None | StructureUnset = STRUCTURE_UNSET,
-        hidden_layers: frozenset[str] | None = None,
+        hidden_layers: frozenset[LayerKey] | None = None,
     ) -> None:
         self.page = page
         self.structure_value = structure

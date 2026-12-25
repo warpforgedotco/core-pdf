@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from core_pdf.impl.document.pdf_document import PdfDocument
     from core_pdf.impl.document.pdf_page import PdfPage
     from core_pdf.impl.document.structure import PageStructure
+    from core_pdf.impl.spec.s_08_graphics.optional_content import LayerKey
 
 Extraction = TypeVar("Extraction", bound=PageExtraction, covariant=True)
 
@@ -27,7 +28,7 @@ class ExtractionBuilder(Protocol[Extraction]):
         *,
         fields: Iterable[RawFormField],
         structure: PageStructure | None,
-        hidden_layers: frozenset[str],
+        hidden_layers: frozenset[LayerKey],
     ) -> Extraction: ...
 
 

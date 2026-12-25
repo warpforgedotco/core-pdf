@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from core_pdf.impl.document.pdf_page import PdfPage
     from core_pdf.impl.document.structure import PageStructure
     from core_pdf.impl.extract.capture import StructureUnset
+    from core_pdf.impl.spec.s_08_graphics.optional_content import LayerKey
     from core_pdf_ocr.impl.extract.ocr.strokes import StrokedTextProfile
 
 
@@ -90,7 +91,7 @@ class PageExtraction(extract_pipeline.PageExtraction):
         recognition: RecognitionResult | None = None,
         fields: Iterable[RawFormField] | None = None,
         structure: PageStructure | None | StructureUnset = STRUCTURE_UNSET,
-        hidden_layers: frozenset[str] | None = None,
+        hidden_layers: frozenset[LayerKey] | None = None,
         stroked_profile: StrokedTextProfile | None = None,
     ) -> None:
         super().__init__(

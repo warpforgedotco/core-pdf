@@ -96,7 +96,16 @@ class PathBuilder:
             return self.move_to(x, y)
         if not self.current_closed:
             return self.append(x, y)
-        return 0
+        return self.line_from_start(x, y)
+
+    @cython.cfunc
+    @cython.exceptval(-1, check=False)
+    def line_from_start(self, x: cython.double, y: cython.double) -> cython.int:
+        """A line to (x, y) after h or re: the current point is then the closed subpath's
+        first, and a segment appended there begins a new subpath from it (ISO 32000-2
+        8.5.2.1). Apart from line_to, which every segment goes through."""
+        self.move_to(self.points.x[self.current_start], self.points.y[self.current_start])
+        return self.append(x, y)
 
     @cython.cfunc
     @cython.exceptval(-1, check=False)

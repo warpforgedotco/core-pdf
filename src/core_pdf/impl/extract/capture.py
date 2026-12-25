@@ -34,6 +34,7 @@ from core_pdf.impl.extract.contracts import (
     run_expansion,
 )
 from core_pdf.impl.spec.s_07_content.model import Expansion
+from core_pdf.impl.spec.s_08_graphics.optional_content import LayerKey
 
 
 @dataclass(frozen=True, slots=True)
@@ -676,7 +677,7 @@ def capture_page(
     page: Any,
     *,
     structure: Any = STRUCTURE_UNSET,
-    hidden_layers: frozenset[str] | None = None,
+    hidden_layers: frozenset[LayerKey] | None = None,
     fields: tuple[Any, ...] | None = None,
     annotations: tuple[Any, ...] | None = None,
     options: CaptureOptions = EXTRACTION_CAPTURE,

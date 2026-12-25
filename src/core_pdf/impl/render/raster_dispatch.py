@@ -34,6 +34,7 @@ from core_pdf.impl.render.raster_coverage import paint_glyph_run
 from core_pdf.impl.render.raster_images import blit_image
 from core_pdf.impl.render.raster_spaces import group_members
 from core_pdf.impl.render.raster_support import EMPTY_PIXEL_BOX, PixelBox, resolve_soft_mask
+from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_syntax_primitives.coercion import is_pdf_number
 
 if TYPE_CHECKING:
@@ -204,18 +205,19 @@ def paint_item(self: RasterTarget, item: DisplayItem) -> None:
 
 
 def elementary_sync_box(self: RasterTarget, item: PaintItemBase) -> PixelBox | None:
-    """The pixel box a fill paints inside, its clipped box, for paint_item to copy only
-    that much of the backdrop into its elementary group, EMPTY_PIXEL_BOX for one clipped
-    away; None, for a copy of the whole backdrop, for any other item, a stroke's box
-    leaving out its pen."""
-    bbox = item.bbox
-    if (
-        type(item) is not PathPaintItem
-        or item.paint_kind is not PathPaintKind.FILL
-        or type(bbox) is not tuple
-        or len(bbox) != 4
-    ):
+    """The pixel box a fill or a stroke paints inside, its clipped box, for paint_item to
+    copy only that much of the backdrop into its elementary group, EMPTY_PIXEL_BOX for one
+    clipped away; None, for a copy of the whole backdrop, for any other item. A stroke's
+    box is its path's and as far as its pen reaches from it (PathPaintItem.page_box)."""
+    if type(item) is not PathPaintItem:
         return None
+    bbox = item.bbox
+    if type(bbox) is not tuple or len(bbox) != 4:
+        return None
+    if item.paint_kind is not PathPaintKind.FILL:
+        bbox = item.page_box(self.scale)
+        if bbox is None:
+            return None
     clipped = self.clip.clipped_pixel_box(bbox)
     return clipped[1] if clipped is not None else EMPTY_PIXEL_BOX
 
@@ -251,7 +253,7 @@ def paint_scope_begin(self: RasterTarget, item: ScopeBeginItem) -> None:
 
 def paint_clip(self: RasterTarget, item: ClipItem) -> None:
     path = item.path
-    if isinstance(path, CapturedPath) and path.has_segments():
+    if isinstance(path, CapturedPath):
         self.clip.push(path, item.fill_rule or "nonzero")
 
 
@@ -319,6 +321,65 @@ def paint_shading_item(self: RasterTarget, item: ShadingItem) -> None:
     self.paint_shading(item, declared_blend(item.blend_mode))
 
 
+def stroke_shows_fill(item: PathPaintItem, blend_mode: str | None) -> bool:
+    """Whether the stroke of a fill and stroke, painted after its fill, would show the fill
+    under it: it blends with what it covers, or is neither opaque nor absent. An opaque
+    stroke in the Normal mode hides the fill whichever way the two are painted, and one of
+    no opacity is left out, as MuPDF leaves it."""
+    if blend_mode is not None:
+        return True
+    return 0.0 < resolve_constant_alpha(item.stroke_opacity, item.soft_mask_alpha) < 1.0
+
+
+@cites(
+    "ISO 32000-2",
+    "11.7.4.4",
+    introduced="1.4",
+    rule="a fill and stroke is a non-isolated knockout group: its stroke replaces its fill",
+)
+def paint_fill_stroke_group(self: RasterTarget, item: PathPaintItem) -> None:
+    """Paint a fill and stroke as the knockout group it is: the fill, then the stroke over
+    the group's backdrop where it reaches, each with its own opacity and blend mode.
+
+    Where no shape is tracked, the group is a copy of the backdrop only in the box the fill
+    and stroke reach, on the scratch planes of its depth, and the fill, the group's first
+    paint, is painted on that copy itself, as paint_item paints a plain fill no earlier
+    member is under; a paint found outside the box is painted again in a group of the whole
+    page."""
+    fill = replace(item, paint_kind=PathPaintKind.FILL)
+    stroke = replace(item, paint_kind=PathPaintKind.STROKE)
+    parts = (fill, stroke)
+    box = item.page_box(self.scale) if self.group_source_shape is None else None
+    if box is not None:
+        clipped = self.clip.clipped_pixel_box(box)
+        if clipped is None:
+            return
+        region = clipped[1]
+        self.push_scratch_group(
+            None, None, track_shape=False, mask_alpha=None, alpha_is_shape=False, region=region
+        )
+        try:
+            if item.fill_pattern is None:
+                self.paint_member(fill, None, None)
+                self.record_knockout_paint(region)
+            else:
+                self.paint_item(fill)
+            self.paint_item(stroke)
+        except BaseException:
+            self.composite_group(self.pop_group())
+            raise
+        group = self.pop_group()
+        if group.paint_window.within(region):
+            self.composite_group(group)
+            return
+    self.push_group(bytearray(len(self.pixels)), None, None, isolated=False, knockout=True)
+    try:
+        for part in parts:
+            self.paint_item(part)
+    finally:
+        self.composite_group(self.pop_group())
+
+
 def paint_typed_path(self: RasterTarget, item: PathPaintItem) -> None:
     path = item.path
     if type(path) is not CapturedPath:
@@ -326,13 +387,10 @@ def paint_typed_path(self: RasterTarget, item: PathPaintItem) -> None:
     blend_mode = declared_blend(item.blend_mode)
     soft_mask_alpha = item.soft_mask_alpha
     paint_kind = item.paint_kind
-    if paint_kind is PathPaintKind.FILL_STROKE and self.group_source_shape is not None:
-        self.push_group(bytearray(len(self.pixels)), None, None, isolated=False, knockout=True)
-        try:
-            self.paint_item(replace(item, paint_kind=PathPaintKind.FILL))
-            self.paint_item(replace(item, paint_kind=PathPaintKind.STROKE))
-        finally:
-            self.composite_group(self.pop_group())
+    if paint_kind is PathPaintKind.FILL_STROKE and (
+        self.group_source_shape is not None or stroke_shows_fill(item, blend_mode)
+    ):
+        paint_fill_stroke_group(self, item)
         return
     if paint_kind is not PathPaintKind.STROKE:
         rgba = self.item_fill_rgba(item)

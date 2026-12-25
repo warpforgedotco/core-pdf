@@ -16,6 +16,7 @@ from core_pdf.impl.capture.records import (
     CapturedLines,
     CapturedTextBoundary,
 )
+from core_pdf.impl.spec.s_08_graphics.optional_content import LayerKey
 
 PageCommand: TypeAlias = (
     GlyphObservation | CapturedDrawing | CapturedInlineImage | CapturedTextBoundary
@@ -31,6 +32,10 @@ class CaptureOptions:
     # A drawing's soft_mask_alpha decodes the image's whole soft mask; text extraction and
     # the facades never read it.
     soft_mask_alpha: bool = True
+    # Whether optional content that is off is left out (ISO 32000-2 8.11). Off, every
+    # layer is read as if the document had no optional content, as the libraries most of
+    # the facades follow read it.
+    optional_content: bool = True
 
 
 DEFAULT_CAPTURE = CaptureOptions()
@@ -93,7 +98,7 @@ class CaptureSettings(NamedTuple):
     hidden layers and options, and the fields and annotations whose appearances it took
     (None: the page's own)."""
 
-    hidden_layers: frozenset[str]
+    hidden_layers: frozenset[LayerKey]
     options: CaptureOptions
     fields: tuple[Any, ...] | None
     annotations: tuple[Any, ...] | None

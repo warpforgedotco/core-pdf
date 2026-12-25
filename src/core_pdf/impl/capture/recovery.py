@@ -21,12 +21,19 @@ from core_pdf.impl.spec.s_07_content.operations import (
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf.impl.spec.s_07_syntax_primitives.tokens import WHITESPACE
 from core_pdf.impl.spec.types import PdfString
-lazy from core_pdf_cythonized._content import ContentScanner
+lazy from core_pdf_cythonized._content import OPERANDS_KEPT, ContentScanner
 
 
 def recover_inline_image_position(
-    lexer: PdfLexer, position: int, is_valid_operator: Callable[[bytes], bool] | None = None
+    lexer: PdfLexer,
+    position: int,
+    is_valid_operator: Callable[[bytes], bool] | None = None,
+    *,
+    spaced: bool = True,
 ) -> int | None:
+    """Where to read on after an inline image that cannot be read: after its EI, one with
+    an operator after it. Unless spaced, the EI need not follow white space, and may end
+    the stream."""
     data = lexer.raw_data
     data_len = lexer.data_len
     source_buffer = lexer.source_buffer
@@ -38,8 +45,10 @@ def recover_inline_image_position(
         if marker < 0:
             return None
         after = marker + 2
+        if not spaced and after == data_len:
+            return after
         if (
-            (marker == 0 or data[marker - 1] in WHITESPACE)
+            (not spaced or marker == 0 or data[marker - 1] in WHITESPACE)
             and after < data_len
             and data[after] in WHITESPACE
         ):
@@ -90,6 +99,10 @@ class CaptureRecovery:
             position = recover_inline_image_position(lexer, start, is_operator)
             if position is None and message == "unterminated inline image data":
                 return lexer.data_len
+            if position is None and message == "expected inline image data separator":
+                # Nothing separates the image's data from its operators: the image is
+                # lost, and what follows the EI its data runs into is read.
+                position = recover_inline_image_position(lexer, start, is_operator, spaced=False)
             return position
         if kind == "array":
             if message == "unterminated array" and lexer.pos >= lexer.data_len:
@@ -145,7 +158,7 @@ class ContentFallback:
     when scanning should resume, or None at the end of the stream.
     """
 
-    __slots__ = ("lexer", "operands", "recovery", "is_operator")
+    __slots__ = ("lexer", "operands", "recovery", "is_operator", "dropped")
 
     def __init__(
         self,
@@ -158,6 +171,16 @@ class ContentFallback:
         self.operands = operands
         self.recovery = recovery if recovery is not None else CaptureRecovery()
         self.is_operator = is_operator
+        # How many operands push dropped from a full stack, as the scanner counts its own.
+        self.dropped = 0
+
+    def push(self, value: ContentOperand) -> None:
+        """Add an operand as the scanner does: to a full stack, in place of its oldest."""
+        operands = self.operands
+        if len(operands) >= OPERANDS_KEPT:
+            del operands[0]
+            self.dropped += 1
+        operands.append(value)
 
     def __call__(self, cursor: int) -> ContentOperation | Literal[False] | None:
         lexer = self.lexer
@@ -201,14 +224,12 @@ class ContentFallback:
         if token is None:
             return None
         if isinstance(token.value, InlineImage):
-            if len(operands) < 16:
-                operands.append(token.value)
+            self.push(token.value)
             op_name = "BI"
         elif token.is_operator and isinstance(token.value, str):
             op_name = token.value
         else:
-            if len(operands) < 16:
-                operands.append(token.value)
+            self.push(token.value)
             return False
         operation = (op_name, tuple(operands))
         operands.clear()

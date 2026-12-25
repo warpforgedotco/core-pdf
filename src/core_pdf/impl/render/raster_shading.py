@@ -11,12 +11,12 @@ import math
 from collections.abc import Callable, Sequence
 from copy import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 lazy import numpy
 
 from core_pdf.impl.base.arrays import UInt8Array, uint8_image_view
-from core_pdf.impl.base.diagnostics import report_error
+from core_pdf.impl.base.diagnostics import LIMIT, report, report_error
 from core_pdf.impl.base.geometry import clamp01, normalize_rect, rect_tuple
 from core_pdf.impl.capture.records import CapturedPath, ShadingPattern, TilingPattern
 from core_pdf.impl.graphics.color_spec import ColorSpace
@@ -61,8 +61,23 @@ lazy from core_pdf_cythonized._shading import shading_blend, shading_values
 if TYPE_CHECKING:
     from core_pdf.impl.render.target import RasterTarget
 
-# Cells one pattern paints at most, so a tiny cell over a large area stays bounded.
+# Cells a pattern paints each in its own place. A fill of more is painted a block of cells
+# at a time (stamp_tiling_blocks), each block made once and its pixels copied.
 MAX_TILING_CELLS = 10000
+# A block of cells is about this many pixels along each step, at most.
+TILING_BLOCK_PIXELS = 128
+# The cells painted into a block at most along each step, and the painted blocks copied into
+# a larger one at most along each: cells of a hundredth of a pixel still make a block of
+# TILING_BLOCK_PIXELS.
+MAX_PAINTED_STEPS = 64
+MAX_BLOCK_STEPS = 256
+# The blocks one fill is copied from at most. A block is at least 64 pixels a side unless
+# its cells are under a hundredth of a pixel, so only a raster of hundreds of megapixels, or
+# cells far smaller than that, reach it.
+MAX_TILING_BLOCKS = 1 << 16
+# The cells a fill of more than MAX_TILING_CELLS paints when its cells cannot be copied
+# (stamp_tiling_blocks says when), which costs each cell's paint every time.
+MAX_PAINTED_CELLS = 1 << 15
 # An axial or radial shading is worked out a band of at most this many pixels at a time.
 SHADING_BAND_CELLS = 1 << 20
 # The colours the bands of one shading share stop growing at this many inputs (24 bytes each,
@@ -816,9 +831,28 @@ def paint_tiling_pattern(
         alpha *= clamp01(target_data.soft_mask_alpha)
     matrix = pattern.matrix
     offsets = None
-    if matrix is not None:
-        offsets = tiling_offsets(pattern, matrix, cell_clip, (x0, y0, x1, y1))
-        if offsets is None:
+    lattice = None
+    box = (x0, y0, x1, y1)
+    while True:
+        if matrix is not None:
+            lattice = tiling_lattice(pattern, matrix, cell_clip, box)
+            if lattice is None:
+                return True
+            offsets = tiling_offsets(lattice, cell_clip, box)
+            many = offsets is None
+        else:
+            many = not grid_cells(pattern, box) <= MAX_TILING_CELLS
+        # More cells than are painted each in its own place: only those of the page count.
+        visible = intersect_box(box, self.grid.page_box()) if many else box
+        if visible is None:
+            return True
+        if visible == box:
+            break
+        box = visible
+    x0, y0, x1, y1 = box
+    if many and matrix is None:
+        lattice = tiling_lattice(pattern, IDENTITY_MATRIX, cell_clip, box)
+        if lattice is None:
             return True
     self.push_group(
         bytearray(len(self.pixels)),
@@ -841,13 +875,18 @@ def paint_tiling_pattern(
                         clip_path=cell_clip,
                     )
             return True
+        if lattice is not None:
+            if not self.stamp_tiling_blocks(display.items, cell_clip, lattice, box):
+                paint_lattice_cells(self, display.items, cell_clip, lattice, box)
+            return True
         start_x = cell_x0 + math.floor((x0 - cell_x0) / x_step) * x_step
         start_y = cell_y0 + math.floor((y0 - cell_y0) / y_step) * y_step
         cells = 0
         y = start_y
-        while y < y1 + y_step and cells < MAX_TILING_CELLS:
+        # grid_cells counted the cells: the bound only holds a step lost to rounding.
+        while y < y1 + y_step and cells < 2 * MAX_TILING_CELLS:
             x = start_x
-            while x < x1 + x_step and cells < MAX_TILING_CELLS:
+            while x < x1 + x_step and cells < 2 * MAX_TILING_CELLS:
                 tx = x - cell_x0
                 ty = y - cell_y0
                 if x + (cell_x1 - cell_x0) >= x0 and y + (cell_y1 - cell_y0) >= y0:
@@ -863,6 +902,25 @@ def paint_tiling_pattern(
     finally:
         self.composite_group(self.pop_group())
     return True
+
+
+def grid_cells(pattern: TilingPattern, box: tuple[float, float, float, float]) -> float:
+    """How many cells paint_tiling_pattern's loop visits for a pattern without a matrix over
+    box: infinity when the steps are too small beside the box to count them."""
+    x0, y0, x1, y1 = box
+    cell_x0, cell_y0, _, _ = pattern.bbox
+    x_step = abs(pattern.x_step)
+    y_step = abs(pattern.y_step)
+    before_x = (x0 - cell_x0) / x_step
+    before_y = (y0 - cell_y0) / y_step
+    if not (math.isfinite(before_x) and math.isfinite(before_y)):
+        return math.inf
+    columns = (x1 + x_step - (cell_x0 + math.floor(before_x) * x_step)) / x_step
+    rows = (y1 + y_step - (cell_y0 + math.floor(before_y) * y_step)) / y_step
+    if not (math.isfinite(columns) and math.isfinite(rows)):
+        return math.inf
+    # As floats, so that counts too large for one multiply to infinity.
+    return max(0.0, float(math.ceil(columns))) * max(0.0, float(math.ceil(rows)))
 
 
 def keeps_plates_through(pattern: ShadingPattern | TilingPattern, data: PathPaintItem) -> bool:
@@ -977,20 +1035,255 @@ def stamp_tiling_cells(
     "ISO 32000-2",
     "8.7.3.1",
     introduced="1.2",
+    rule="a tiling's cells may be spaced by whole device pixels, as TilingType 1 to 3 allow",
+)
+def stamp_tiling_blocks(
+    self: RasterTarget,
+    items: Sequence[DisplayItem],
+    cell_clip: CapturedPath,
+    lattice: TilingLattice,
+    box: tuple[float, float, float, float],
+) -> bool:
+    """Paint the cells of lattice over box, of the page, at a cost its pixels bound rather
+    than its cells: a block of cells is painted once, each cell in its own place, and the
+    block's pixels are copied over the box. A block is moved by a whole number of device
+    pixels, and is of as many cells as bring its steps nearest whole pixels, so no cell is
+    distorted and no spacing is off by more than a pixel, which every TilingType allows
+    (8.7.3.1, Table 74); the order cells are painted in, which copying changes where they
+    overlap, is unspecified there. Cells much smaller than a pixel are copied into a larger
+    block first. False, having painted nothing, when a cell cannot be copied: the cell
+    nearest the page's middle must fit the page whole, and the target must composite with
+    Normal, without tracking shape or alpha, and with no spot plates, the target's or the
+    cells', which are not pixels to copy. The components copied are those of the target's
+    pass, whatever its space."""
+    if (
+        self.group_source_shape is not None
+        or self.group_source_alpha is not None
+        or self.buffer_stack[-1].spots is not None
+    ):
+        return False
+    clip_box = cell_clip.bbox()
+    if clip_box is None:
+        return False
+    columns = lattice.last_i - lattice.first_i + 1
+    rows = lattice.last_j - lattice.first_j + 1
+    if columns <= 0 or rows <= 0:
+        return True
+    scale = self.scale
+    crop_x0 = self.crop_x0
+    crop_y1 = self.crop_y1
+    width = self.width
+    height = self.height
+    left, bottom, right, top = clip_box
+    # The steps in device pixels, y down, and the cell nearest the middle of the page.
+    column = (lattice.a * lattice.x_step * scale, -lattice.b * lattice.x_step * scale)
+    row = (lattice.c * lattice.y_step * scale, -lattice.d * lattice.y_step * scale)
+    determinant = column[0] * row[1] - row[0] * column[1]
+    if not (math.isfinite(determinant) and determinant):
+        return False
+    middle_x = width / 2 - ((left + right) / 2 - crop_x0) * scale
+    middle_y = height / 2 - (crop_y1 - (bottom + top) / 2) * scale
+    near_i = (middle_x * row[1] - row[0] * middle_y) / determinant
+    near_j = (column[0] * middle_y - middle_x * column[1]) / determinant
+    if not (math.isfinite(near_i) and math.isfinite(near_j)):
+        return False
+    across = whole_pixel_steps(column, columns)
+    up = whole_pixel_steps(row, rows)
+    while True:
+        # The block's cells, around the middle one, and their pixels, with one to spare for
+        # antialiasing.
+        base_i = round(near_i - (across - 1) / 2)
+        base_j = round(near_j - (up - 1) / 2)
+        corners = [
+            lattice.offset(base_i + i, base_j + j) for i in (0, across - 1) for j in (0, up - 1)
+        ]
+        ix0 = math.floor((left + min(x for x, _ in corners) - crop_x0) * scale) - 1
+        ix1 = math.ceil((right + max(x for x, _ in corners) - crop_x0) * scale) + 1
+        iy0 = math.floor((crop_y1 - top - max(y for _, y in corners)) * scale) - 1
+        iy1 = math.ceil((crop_y1 - bottom - min(y for _, y in corners)) * scale) + 1
+        if ix0 >= 0 and iy0 >= 0 and ix1 <= width and iy1 <= height:
+            break
+        if across == 1 and up == 1:
+            return False
+        across = max(1, across // 2)
+        up = max(1, up // 2)
+    region = self.clip.current_region()
+    if region is not None and region.empty:
+        return True
+    bounds = (0, 0, width, height) if region is None else region.pixel_box
+    visible = self.grid.page_box_to_pixels(*box)
+    if bounds is None or visible is None:
+        return True
+    # A cell reaches a pixel past the box at most, as its antialiasing does.
+    bx0 = max(bounds[0], visible[0] - 1)
+    by0 = max(bounds[1], visible[1] - 1)
+    bx1 = min(bounds[2], visible[2] + 1)
+    by1 = min(bounds[3], visible[3] + 1)
+    if bx1 <= bx0 or by1 <= by0:
+        return True
+    cell, view = self.blank_sibling()
+    if self.space_mode is not SpaceMode.RGB:
+        cell.set_space_mode(self.space_mode, self.space_profile)
+    for j in range(up):
+        for i in range(across):
+            cell.paint_items(
+                items,
+                translation=lattice.offset(base_i + i, base_j + j),
+                parent_blend_mode=None,
+                clip_path=cell_clip,
+            )
+    if cell.buffer_stack[0].spots is not None:
+        return False
+    painted = view[iy0:iy1, ix0:ix1]
+    # From here a block is the unit: block (i, j) is the painted one moved by i block_column
+    # and j block_row, and holds the cells from (base_i + i across, base_j + j up).
+    block_column = (across * column[0], across * column[1])
+    block_row = (up * row[0], up * row[1])
+    first_i = (lattice.first_i - base_i) // across
+    last_i = (lattice.last_i - base_i) // across
+    first_j = (lattice.first_j - base_j) // up
+    last_j = (lattice.last_j - base_j) // up
+    wide = copied_steps(block_column, last_i - first_i + 1)
+    high = copied_steps(block_row, last_j - first_j + 1)
+    made = tiling_block(painted, block_column, block_row, wide, high, max(width * height, 1 << 20))
+    if made is None:
+        # Steps long for their cells would make a block of mostly nothing.
+        wide = high = 1
+        made = (painted, 0, 0)
+    block, origin_x, origin_y = made
+    del cell, view, painted
+    block_height, block_width = block.shape[:2]
+    shaped = region is not None and not region.rectangular
+    destination = self.pixel_array
+    copied = 0
+    visited = 0
+    for j in range(first_j // high * high, last_j + 1, high):
+        for i in range(first_i // wide * wide, last_i + 1, wide):
+            # Halves all go the same way, or steps of half a pixel would not be even.
+            left_pixel = ix0 + origin_x + math.floor(i * block_column[0] + j * block_row[0] + 0.5)
+            top_pixel = iy0 + origin_y + math.floor(i * block_column[1] + j * block_row[1] + 0.5)
+            x0 = max(left_pixel, bx0)
+            y0 = max(top_pixel, by0)
+            x1 = min(left_pixel + block_width, bx1)
+            y1 = min(top_pixel + block_height, by1)
+            visited += 1
+            if (x1 <= x0 or y1 <= y0) and visited <= 4 * MAX_TILING_BLOCKS:
+                continue
+            if copied >= MAX_TILING_BLOCKS or visited > 4 * MAX_TILING_BLOCKS:
+                report(
+                    LIMIT,
+                    "tiling-pattern",
+                    f"only the first {MAX_TILING_BLOCKS} blocks of a tiling pattern's cells "
+                    "were painted",
+                )
+                return True
+            copied += 1
+            source = block[y0 - top_pixel : y1 - top_pixel, x0 - left_pixel : x1 - left_pixel]
+            if shaped:
+                allowed = numpy.frombuffer(self.clip_pixel_mask(x0, y0, x1, y1), dtype=numpy.uint8)
+                source = source.copy()
+                source[..., 3] *= allowed.reshape(y1 - y0, x1 - x0)
+            composite_normal_group(destination[y0:y1, x0:x1], source, 1.0)
+            self.extend_paint_window(slice(y0, y1), slice(x0, x1))
+    return True
+
+
+def whole_pixel_steps(step: tuple[float, float], cells: int) -> int:
+    """How many cells, each step pixels on from the last, a painted block has along that
+    step: as many as make it TILING_BLOCK_PIXELS long, or down to half of that where the
+    block's own step is then nearer a whole number of pixels, so that blocks a whole number
+    of pixels apart keep their cells' spacing."""
+    length = math.hypot(*step)
+    most = min(cells, MAX_PAINTED_STEPS)
+    if length > 0.0:
+        most = max(1, min(most, math.ceil(TILING_BLOCK_PIXELS / length)))
+    best = most
+    least = math.inf
+    for count in range(most, most // 2, -1):
+        off = max(abs(count * part - math.floor(count * part + 0.5)) for part in step)
+        if off < least - 1e-6:
+            best, least = count, off
+    return best
+
+
+def copied_steps(step: tuple[float, float], blocks: int) -> int:
+    """How many painted blocks, each step pixels on from the last, are copied into one
+    larger block along that step: those that fit in TILING_BLOCK_PIXELS."""
+    length = math.hypot(*step)
+    if not length > 0.0:
+        return max(1, min(blocks, MAX_BLOCK_STEPS))
+    return max(1, min(blocks, MAX_BLOCK_STEPS, math.floor(TILING_BLOCK_PIXELS / length)))
+
+
+def tiling_block(
+    tile: UInt8Array,
+    column: tuple[float, float],
+    row: tuple[float, float],
+    columns: int,
+    rows: int,
+    max_pixels: int,
+) -> tuple[UInt8Array, int, int] | None:
+    """The pixels of columns by rows copies of tile, each column and row pixels on from the
+    last to the nearest whole pixel, and where the first copy's corner is from the block's.
+    None when the block would be of more than max_pixels."""
+    if columns == 1 and rows == 1:
+        return tile, 0, 0
+    i, j = numpy.meshgrid(numpy.arange(columns), numpy.arange(rows))
+    across = numpy.floor(i * column[0] + j * row[0] + 0.5).astype(numpy.int64).ravel()
+    down = numpy.floor(i * column[1] + j * row[1] + 0.5).astype(numpy.int64).ravel()
+    origin_x = int(across.min())
+    origin_y = int(down.min())
+    tile_height, tile_width = tile.shape[:2]
+    block_width = int(across.max()) - origin_x + tile_width
+    block_height = int(down.max()) - origin_y + tile_height
+    if block_width * block_height > max_pixels:
+        return None
+    block = numpy.zeros((block_height, block_width, 4), dtype=numpy.uint8)
+    for x, y in zip((across - origin_x).tolist(), (down - origin_y).tolist(), strict=True):
+        composite_normal_group(block[y : y + tile_height, x : x + tile_width], tile, 1.0)
+    return block, origin_x, origin_y
+
+
+class TilingLattice(NamedTuple):
+    """The cells of a tiling pattern that can reach a box of the page: cell (i, j), for i
+    from first_i to last_i and j from first_j to last_j, is the key cell moved by (i x_step,
+    j y_step) in pattern space, which on the page is the same move through the linear part
+    (a, b, c, d) of the pattern's matrix."""
+
+    first_i: int
+    last_i: int
+    first_j: int
+    last_j: int
+    x_step: float
+    y_step: float
+    a: float
+    b: float
+    c: float
+    d: float
+
+    def offset(self, i: int, j: int) -> tuple[float, float]:
+        """How far cell (i, j) is from the key cell on the page."""
+        v = i * self.x_step
+        u = j * self.y_step
+        return self.a * v + self.c * u, self.b * v + self.d * u
+
+
+@cites(
+    "ISO 32000-2",
+    "8.7.3.1",
+    introduced="1.2",
     rule="tiling cells sit at multiples of XStep and YStep in pattern space, clipped by BBox there",
 )
-def tiling_offsets(
+def tiling_lattice(
     pattern: TilingPattern,
     matrix: tuple[float, float, float, float, float, float],
     cell_clip: CapturedPath,
     box: tuple[float, float, float, float],
-) -> list[tuple[float, float]] | None:
-    """The page offsets of the cells of a pattern under matrix that reach box, or None when
-    the matrix is singular. Cell (i, j) is the key cell moved by (i XStep, j YStep) in pattern
-    space, which on the page is the same move through the matrix's linear part."""
+) -> TilingLattice | None:
+    """The cells of a pattern under matrix that can reach box, or None when the matrix is
+    singular or the steps are too small beside the box for its cells to be counted."""
     inverse = invert_affine(matrix)
-    clip_box = cell_clip.bbox()
-    if inverse is None or clip_box is None:
+    if inverse is None or cell_clip.bbox() is None:
         return None
     a, b, c, d, _, _ = matrix
     x_step = abs(pattern.x_step)
@@ -1002,30 +1295,90 @@ def tiling_offsets(
     px0, py0, px1, py1 = transform_bbox(box, inverse)
     if not all(math.isfinite(value) for value in (px0, py0, px1, py1)):
         return None
-    first_i = math.ceil((px0 - cell_x1) / x_step)
-    last_i = math.floor((px1 - cell_x0) / x_step)
-    first_j = math.ceil((py0 - cell_y1) / y_step)
-    last_j = math.floor((py1 - cell_y0) / y_step)
+    bounds = (
+        (px0 - cell_x1) / x_step,
+        (px1 - cell_x0) / x_step,
+        (py0 - cell_y1) / y_step,
+        (py1 - cell_y0) / y_step,
+    )
+    if not all(math.isfinite(value) for value in bounds):
+        report(LIMIT, "tiling-pattern", "a tiling pattern's steps are too small to count its cells")
+        return None
+    return TilingLattice(
+        math.ceil(bounds[0]),
+        math.floor(bounds[1]),
+        math.ceil(bounds[2]),
+        math.floor(bounds[3]),
+        x_step,
+        y_step,
+        a,
+        b,
+        c,
+        d,
+    )
+
+
+def tiling_offsets(
+    lattice: TilingLattice, cell_clip: CapturedPath, box: tuple[float, float, float, float]
+) -> list[tuple[float, float]] | None:
+    """The page offsets of the cells of lattice that reach box, or None when there are more
+    than are painted each in its own place."""
+    clip_box = cell_clip.bbox()
+    columns = lattice.last_i - lattice.first_i + 1
+    rows = lattice.last_j - lattice.first_j + 1
+    if clip_box is None or columns <= 0 or rows <= 0:
+        return []
+    if columns * rows > 4 * MAX_TILING_CELLS:
+        return None
     x0, y0, x1, y1 = box
     left, bottom, right, top = clip_box
     offsets: list[tuple[float, float]] = []
-    visited = 0
-    for j in range(first_j, last_j + 1):
-        u = j * y_step
-        for i in range(first_i, last_i + 1):
-            visited += 1
-            if visited > 4 * MAX_TILING_CELLS:
-                return offsets
-            v = i * x_step
-            tx = a * v + c * u
-            ty = b * v + d * u
+    for j in range(lattice.first_j, lattice.last_j + 1):
+        for i in range(lattice.first_i, lattice.last_i + 1):
+            tx, ty = lattice.offset(i, j)
             # A parallelogram cell whose page box misses the box paints nothing there.
             if left + tx > x1 or right + tx < x0 or bottom + ty > y1 or top + ty < y0:
                 continue
             offsets.append((tx, ty))
-            if len(offsets) >= MAX_TILING_CELLS:
-                return offsets
-    return offsets
+    return offsets if len(offsets) < MAX_TILING_CELLS else None
+
+
+def paint_lattice_cells(
+    self: RasterTarget,
+    items: Sequence[DisplayItem],
+    cell_clip: CapturedPath,
+    lattice: TilingLattice,
+    box: tuple[float, float, float, float],
+) -> None:
+    """Paint the cells of lattice that reach box each in its own place, as many as
+    MAX_PAINTED_CELLS: what a fill of more cells than MAX_TILING_CELLS costs when its cells
+    cannot be copied."""
+    clip_box = cell_clip.bbox()
+    if clip_box is None:
+        return
+    x0, y0, x1, y1 = box
+    left, bottom, right, top = clip_box
+    painted = 0
+    visited = 0
+    for j in range(lattice.first_j, lattice.last_j + 1):
+        for i in range(lattice.first_i, lattice.last_i + 1):
+            visited += 1
+            tx, ty = lattice.offset(i, j)
+            if left + tx > x1 or right + tx < x0 or bottom + ty > y1 or top + ty < y0:
+                if visited > 4 * MAX_PAINTED_CELLS:
+                    break
+                continue
+            if painted >= MAX_PAINTED_CELLS or visited > 4 * MAX_PAINTED_CELLS:
+                report(
+                    LIMIT,
+                    "tiling-pattern",
+                    f"only the first {MAX_PAINTED_CELLS} cells of a tiling pattern were painted",
+                )
+                return
+            self.paint_items(
+                items, translation=(tx, ty), parent_blend_mode=None, clip_path=cell_clip
+            )
+            painted += 1
 
 
 @cites(

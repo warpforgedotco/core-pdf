@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from core_pdf.impl.base.raw_records import RawFormField
     from core_pdf.impl.base.runs import TextRun
     from core_pdf.impl.document.pdf_document import PdfDocument
+    from core_pdf.impl.spec.s_08_graphics.optional_content import LayerKey
 
 
 def resolve_annotation_dict(resolver: PdfValueResolver, value: object) -> PdfDict | None:
@@ -386,7 +387,7 @@ class PdfPage:
     def get_page_program(
         self,
         *,
-        hidden_layers: frozenset[str] | None = None,
+        hidden_layers: frozenset[LayerKey] | None = None,
         fields: Iterable[RawFormField] | None = None,
         annotations: Iterable[RawAnnotation] | None = None,
         options: CaptureOptions = DEFAULT_CAPTURE,

@@ -17,7 +17,10 @@ renders small pages whose content is masked by a Luminosity mask in each blendin
 an opaque fill inside the group's bounding box, with and without a BC colour and a transfer
 function -- and checks the mask core builds inside the fill, inside the bounding box and
 outside it against luminosity_mask_value of the fill's and the BC colour, through the mask's
-own transfer function. It also checks that the kernel refuses what it cannot take.
+own transfer function. It also checks that the kernel refuses what it cannot take, and
+that a mask dictionary that breaks a rule of 11.6.5.1 -- a group that is no transparency
+group or names no CS, a BC of the wrong number of components -- gives the mask MuPDF reads
+it as, and is recorded.
 
 uv run --all-packages python scripts/check_soft_masks.py [random colours per space]
 """
@@ -258,13 +261,69 @@ def check_pages(failures: list[str]) -> int:
     return checked
 
 
+def replaced(data: bytes, old: bytes, new: bytes) -> bytes:
+    """data with old, which it holds once, as new padded to old's length, so that every
+    offset of the file stays."""
+    assert data.count(old) == 1
+    assert len(new) <= len(old)
+    return data.replace(old, new.ljust(len(old)))
+
+
+def malformed_pages() -> dict[str, tuple[bytes, bytes]]:
+    """Pages whose mask dictionary breaks a rule of 11.6.5.1, each with the page it must be
+    read as: a group that is no transparency group is taken as one, a group with no CS
+    composites in DeviceGray over black whatever BC says, and a BC of another number of
+    components than its space gives those it has, the others 0."""
+    one = b"/BC [%.10f]" % 1.0
+    gray = page("DeviceGray", (77,), one, b"")
+    plain = replaced(gray, one, b"")
+    rgb_one = b"/BC [%.10f %.10f %.10f]" % (0.5, 0.0, 0.0)
+    rgb = page("DeviceRGB", (12, 200, 99), rgb_one, b"")
+    attributes = b"/Group << /S /Transparency /CS /DeviceGray >>"
+    return {
+        "a group with no CS": (replaced(plain, b"/CS /DeviceGray", b""), plain),
+        "a group with no CS, and a BC": (replaced(gray, b"/CS /DeviceGray", b""), plain),
+        "a form that is no group": (replaced(plain, attributes, b""), plain),
+        "a group whose S is not Transparency": (
+            replaced(plain, b"/S /Transparency", b"/S /Transparent"),
+            plain,
+        ),
+        "a BC of two components in DeviceGray": (replaced(gray, one, b"/BC [1.0 0.25]"), gray),
+        "a BC of one component in DeviceRGB": (replaced(rgb, rgb_one, b"/BC [0.5]"), rgb),
+        "a BC that is no array": (replaced(gray, one, b"/BC 1.0"), plain),
+    }
+
+
+def check_malformed(failures: list[str]) -> int:
+    """A malformed mask dictionary gives the mask of the page it is read as, and is
+    recorded; the page it is read as records nothing."""
+    for name, (data, reference) in malformed_pages().items():
+        planes = [plane for _, plane in mask_planes(data)]
+        wanted = [plane for _, plane in mask_planes(reference)]
+        if len(planes) != 1 or planes[0] is None or len(wanted) != 1 or wanted[0] is None:
+            failures.append(f"{name}: no mask plane")
+            continue
+        if not numpy.array_equal(planes[0].alpha, wanted[0].alpha):
+            failures.append(f"{name}: its mask differs from that of the page it is read as")
+        for label, file, expected in (
+            (name, data, {("malformed", "extended-graphics-state")}),
+            (f"the page read for {name}", reference, set()),
+        ):
+            with PdfDocument(file) as document:
+                document.pages[0].render().rasterize(scale=1.0)
+                recorded = {(entry.kind, entry.context) for entry in document.diagnostics}
+            if recorded != expected:
+                failures.append(f"{label}: recorded {sorted(recorded)}")
+    return len(malformed_pages())
+
+
 def main(argv: list[str]) -> int:
     count = int(argv[0]) if argv else 20000
     failures: list[str] = []
     check_references(failures)
     check_refusals(failures)
     in_kernel = check_kernel(count, failures)
-    on_pages = check_pages(failures)
+    on_pages = check_pages(failures) + check_malformed(failures)
     print(
         f"{in_kernel} colours through luminosity_channel in {len(SPACES)} blending spaces, "
         f"{on_pages} mask samples on rendered pages: {len(failures)} failures"

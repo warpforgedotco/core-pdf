@@ -57,12 +57,13 @@ Features a version introduced, which core reads whatever version a document decl
 | PDF 1.2 | Q, inheritable from the field tree and the AcroForm dictionary, quads variable text | ISO 32000-2 12.7.4.3 (Variable text) | `core_pdf.impl.spec.s_07_document.fields.field_quadding` |
 | PDF 1.2 | S with a pattern as its colour paints the pattern through the stroke's outline | ISO 32000-2 8.7.3.1 (General) | `core_pdf.impl.render.raster_shading.paint_stroke_pattern` |
 | PDF 1.2 | a pattern's space: its Matrix on the parent content stream's default space | ISO 32000-2 8.7.2 (General properties of patterns) | `core_pdf.impl.spec.s_07_content.interpreter.resolve_pattern_color` |
+| PDF 1.2 | a tiling's cells may be spaced by whole device pixels, as TilingType 1 to 3 allow | ISO 32000-2 8.7.3.1 (General) | `core_pdf.impl.render.raster_shading.stamp_tiling_blocks` |
 | PDF 1.2 | a tiling's cells may be spaced by whole device pixels, as TilingType 1 to 3 allow | ISO 32000-2 8.7.3.1 (General) | `core_pdf.impl.render.raster_shading.stamp_tiling_cells` |
 | PDF 1.2 | an overprinting paint leaves the colorants its colour space does not name | ISO 32000-2 8.6.7 (Overprint control) | `core_pdf.impl.graphics.overprint.overprint_marks` |
 | PDF 1.2 | an uncoloured cell is painted in the scn colour, its colour operators ignored | ISO 32000-2 8.7.3.3 (Uncoloured tiling patterns) | `core_pdf.impl.capture.recording.uncolored_cell_state` |
 | PDF 1.2 | f with a pattern as its colour paints the pattern through the path's outline | ISO 32000-2 8.7.3.1 (General) | `core_pdf.impl.render.raster_shading.paint_fill_pattern` |
 | PDF 1.2 | text painted with a pattern colour shows the pattern through the glyphs | ISO 32000-2 9.3.6 (Text rendering mode) | `core_pdf.impl.capture.text_painting.glyph_paint` |
-| PDF 1.2 | tiling cells sit at multiples of XStep and YStep in pattern space, clipped by BBox there | ISO 32000-2 8.7.3.1 (General) | `core_pdf.impl.render.raster_shading.tiling_offsets` |
+| PDF 1.2 | tiling cells sit at multiples of XStep and YStep in pattern space, clipped by BBox there | ISO 32000-2 8.7.3.1 (General) | `core_pdf.impl.render.raster_shading.tiling_lattice` |
 | PDF 1.3 | Background fills the area a shading pattern paints, not one sh paints | ISO 32000-2 8.7.4.3 (Shading dictionaries) | `core_pdf.impl.render.raster_shading.shading_background` |
 | PDF 1.3 | Background holds one colour's components in the shading's colour space | ISO 32000-2 8.7.4.3 (Shading dictionaries) | `core_pdf.impl.graphics.shading.background_components` |
 | PDF 1.3 | Font, an array of a font dictionary and a size, sets the text font as Tf does | ISO 32000-2 8.4.5 (Graphics state parameter dictionaries) | `core_pdf.impl.spec.s_07_content.interpreter.apply_extgstate_font` |
@@ -77,6 +78,7 @@ Features a version introduced, which core reads whatever version a document decl
 | PDF 1.3 | a patch with edge flag 1, 2 or 3 repeats an edge of the previous patch | ISO 32000-2 8.7.4.5.7 (Type 6 (Coons patch mesh) shadings) | `core_pdf.impl.spec.s_08_graphics.shading_mesh.patch_arrays` |
 | PDF 1.3 | an Indexed shading's colours are converted to the base space before interpolation | ISO 32000-2 8.7.4.4 (Colour space: special considerations) | `core_pdf.impl.graphics.shading.indexed_values` |
 | PDF 1.3 | an embedded file's Subtype and Params | ISO 32000-2 7.11.4 (Embedded file streams) | `core_pdf.impl.spec.s_07_document.file_specification.embedded_file_parameters` |
+| PDF 1.3 | an image's Mask stream is an image mask whose painted samples are the image's own | ISO 32000-2 8.9.6.3 (Explicit masking) | `core_pdf.impl.graphics.images.decode_explicit_mask` |
 | PDF 1.3 | axial and radial shadings are computed in shading space, clipped by BBox there | ISO 32000-2 8.7.4.5.3 (Type 2 (axial) shadings) | `core_pdf.impl.render.raster_shading.paint_shading_area` |
 | PDF 1.3 | each vertex of a triangle mesh fills a whole number of bytes | ISO 32000-2 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) | `core_pdf.impl.spec.s_08_graphics.shading_mesh.vertex_fields` |
 | PDF 1.3 | mesh shadings interpolate each triangle's vertex colours, or t, by Gouraud shading | ISO 32000-2 8.7.4.5.5 (Type 4 (free-form Gouraud-shaded triangle mesh) shadings) | `core_pdf.impl.render.raster_shading.mesh_shading_values` |
@@ -92,6 +94,7 @@ Features a version introduced, which core reads whatever version a document decl
 | PDF 1.4 | a colour not in its group's colour space converts to it | ISO 32000-2 11.7.2 (Colour spaces for transparency groups) | `core_pdf.impl.graphics.device_profiles.convert_cmyk_words` |
 | PDF 1.4 | a device space is the nearest CIE-based ancestor group's unless a default remaps it | ISO 32000-2 11.7.2 (Colour spaces for transparency groups) | `core_pdf.impl.spec.s_07_content.interpreter.with_ancestor_spaces` |
 | PDF 1.4 | a device space where paint selects it, or as a special space's base, is the ancestor's | ISO 32000-2 11.7.2 (Colour spaces for transparency groups) | `core_pdf.impl.spec.s_08_graphics.default_spaces.remap_parsed_space` |
+| PDF 1.4 | a fill and stroke is a non-isolated knockout group: its stroke replaces its fill | ISO 32000-2 11.7.4.4 (Special path-painting considerations) | `core_pdf.impl.render.raster_dispatch.paint_fill_stroke_group` |
 | PDF 1.4 | a group keeps a separate value for each spot colour component, which composites with objects using the same spot colour | ISO 32000-2 11.7.3 (Spot colours and transparency) | `core_pdf.impl.render.raster_spots.composite_plates` |
 | PDF 1.4 | a group whose colour space is the device's native DeviceCMYK may take process colourants named in a Separation or DeviceN space as such | ISO 32000-2 11.7.3 (Spot colours and transparency) | `core_pdf.impl.capture.recording.device_cmyk_group` |
 | PDF 1.4 | a group's CS naming a device space is remapped through the default spaces | ISO 32000-2 11.6.6 (Transparency group XObjects) | `core_pdf.impl.spec.s_07_content.interpreter.group_color_space` |
@@ -114,10 +117,16 @@ Features a version introduced, which core reads whatever version a document decl
 | PDF 1.4 | the standard separable blend modes | ISO 32000-2 11.3.5.2 (Separable blend modes) | `core_pdf.impl.spec.s_11_transparency.blend.separable_blend` |
 | PDF 1.5 | E of a structure element or Span property list expands the abbreviation it holds | ISO 32000-2 14.9.5 (Expansion of abbreviations and acronyms) | `core_pdf.impl.spec.s_14_structure.expansions.expansion_text` |
 | PDF 1.5 | IRT names the annotation this one replies to (RT R) or is grouped with (RT Group) | ISO 32000-2 12.5.6.2 (Markup annotations) | `core_pdf.impl.spec.s_07_document.markup_annotations.reply_relation` |
+| PDF 1.5 | a membership dictionary is visible by its policy P over the states of its OCGs | ISO 32000-2 8.11.2.2 (Optional content membership dictionaries) | `core_pdf.impl.spec.s_08_graphics.optional_content.membership_visible` |
+| PDF 1.5 | an OC marked-content sequence belongs to what its Properties resource refers to | ISO 32000-2 8.11.3.2 (Optional content in content streams) | `core_pdf.impl.spec.s_07_content.interpreter.marked_content_layer` |
+| PDF 1.5 | content belonging to a group that is off, or to a membership that is false, is hidden | ISO 32000-2 8.11.3 (Making graphical content optional) | `core_pdf.impl.spec.s_08_graphics.optional_content.content_hidden` |
+| PDF 1.5 | the default configuration turns groups on or off by BaseState, then ON, then OFF | ISO 32000-2 8.11.4.3 (Optional content configuration dictionaries) | `core_pdf.impl.document.navigation.build_oc_hidden_layers` |
 | PDF 1.6 | Desc, a file specification's description | ISO 32000-2 7.11.3 (File specification dictionaries) | `core_pdf.impl.spec.s_07_document.file_specification.file_specification_strings` |
+| PDF 1.6 | a visibility expression combines the states of groups with And, Or and Not | ISO 32000-2 8.11.2.2 (Optional content membership dictionaries) | `core_pdf.impl.spec.s_08_graphics.optional_content.expression_visible` |
 | PDF 1.7 | UF, a file name as a text string | ISO 32000-2 7.11.3 (File specification dictionaries) | `core_pdf.impl.spec.s_07_document.file_specification.file_specification_strings` |
 | PDF 2.0 | AF, an object's associated files | ISO 32000-2 14.13 (Associated files) | `core_pdf.impl.spec.s_14_structure.associated_files.associated_file_specifications` |
 | PDF 2.0 | AFRelationship, how an associated file relates to its object; Unspecified by default | ISO 32000-2 7.11.3 (File specification dictionaries) | `core_pdf.impl.spec.s_14_structure.associated_files.associated_file_relationship` |
+| PDF 2.0 | An inline image's L or Length is the length of its data between ID and EI. | ISO 32000-2 8.9.7 (Inline images) | `core_pdf.impl.spec.s_07_content.inline_images.inline_image_counted_length` |
 | PDF 2.0 | black point compensation (UseBlackPtComp) | ISO 32000-2 8.6.5.9 (Use of black point compensation) | `core_pdf.impl.spec.s_08_graphics.color_rendering.parse_black_point_compensation` |
 | PDF 2.0 | revision 6 password hash (Algorithm 2.B) | ISO 32000-2 7.6.4.3.4 (Algorithm 2.B: Computing a hash (revision 6 and later)) | `core_pdf.impl.spec.s_07_security.standard.r6_password_hash` |
 | PDF 2.0 | structure namespaces and RoleMapNS | ISO 32000-2 14.7.4 (Namespaces) | `core_pdf.impl.spec.s_14_structure.roles.resolve_namespace` |
@@ -238,6 +247,7 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - 8.9.3 (Sample representation) `core_pdf.impl.spec.samples`: unpacking rows of 1-, 2- and 4-bit samples
 - 8.9.5 (Image dictionaries) `core_pdf.impl.spec.s_08_graphics.image_spec`: image dictionaries: their entries, Decode arrays and soft masks
 - 8.9.7 (Inline images) `core_pdf.impl.spec.s_07_content.inline_images`: inline images: the BI dictionary, its abbreviations, and the data up to EI
+- 8.11 (Optional content) `core_pdf.impl.spec.s_08_graphics.optional_content`: optional content, and whether what belongs to it is visible
 - 9 (Text) `core_pdf.impl.spec.s_09_fonts.service`: the font interface the content interpreter decodes and advances text with
 - 9.4.4 (Text space details) `core_pdf.impl.spec.s_09_fonts.metrics`: glyph displacement, and the widths of the standard 14 fonts
 - 9.5 (Introduction to font data structures) `core_pdf.impl.spec.s_09_fonts.dictionaries`: font dictionaries: Type 0 descendants, descriptors and font files
@@ -307,8 +317,9 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - 8.7.2 (General properties of patterns) `core_pdf.impl.spec.s_07_content.interpreter.resolve_pattern_color`: a pattern's space: its Matrix on the parent content stream's default space
 - 8.7.3.1 (General) `core_pdf.impl.render.raster_shading.paint_fill_pattern`: f with a pattern as its colour paints the pattern through the path's outline
 - 8.7.3.1 (General) `core_pdf.impl.render.raster_shading.paint_stroke_pattern`: S with a pattern as its colour paints the pattern through the stroke's outline
+- 8.7.3.1 (General) `core_pdf.impl.render.raster_shading.stamp_tiling_blocks`: a tiling's cells may be spaced by whole device pixels, as TilingType 1 to 3 allow
 - 8.7.3.1 (General) `core_pdf.impl.render.raster_shading.stamp_tiling_cells`: a tiling's cells may be spaced by whole device pixels, as TilingType 1 to 3 allow
-- 8.7.3.1 (General) `core_pdf.impl.render.raster_shading.tiling_offsets`: tiling cells sit at multiples of XStep and YStep in pattern space, clipped by BBox there
+- 8.7.3.1 (General) `core_pdf.impl.render.raster_shading.tiling_lattice`: tiling cells sit at multiples of XStep and YStep in pattern space, clipped by BBox there
 - 8.7.3.3 (Uncoloured tiling patterns) `core_pdf.impl.capture.recording.uncolored_cell_state`: an uncoloured cell is painted in the scn colour, its colour operators ignored
 - 8.7.4.2 (Shading operator) `core_pdf.impl.capture.image_painting.paint_shading`: sh paints in the current user space
 - 8.7.4.3 (Shading dictionaries) `core_pdf.impl.graphics.shading.background_components`: Background holds one colour's components in the shading's colour space
@@ -326,6 +337,13 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - 8.7.4.5.8 (Type 7 (tensor-product patch mesh) shadings) `core_pdf.impl.spec.s_08_graphics.shading_mesh.coons_inner_points`: a Coons patch's inner control points follow from its boundary curves
 - 8.9.5.3 (Image interpolation) `core_pdf.impl.render.raster_images.image_interpolates`: Interpolate asks for an image drawn larger than its samples to be smoothed
 - 8.9.6.2 (Stencil masking) `core_pdf.impl.render.raster_images.image_interpolates`: an interpolated stencil mask smooths the mask's edges, not the painted colour
+- 8.9.6.3 (Explicit masking) `core_pdf.impl.graphics.images.decode_explicit_mask`: an image's Mask stream is an image mask whose painted samples are the image's own
+- 8.9.7 (Inline images) `core_pdf.impl.spec.s_07_content.inline_images.inline_image_counted_length`: An inline image's L or Length is the length of its data between ID and EI.
+- 8.11.2.2 (Optional content membership dictionaries) `core_pdf.impl.spec.s_08_graphics.optional_content.expression_visible`: a visibility expression combines the states of groups with And, Or and Not
+- 8.11.2.2 (Optional content membership dictionaries) `core_pdf.impl.spec.s_08_graphics.optional_content.membership_visible`: a membership dictionary is visible by its policy P over the states of its OCGs
+- 8.11.3 (Making graphical content optional) `core_pdf.impl.spec.s_08_graphics.optional_content.content_hidden`: content belonging to a group that is off, or to a membership that is false, is hidden
+- 8.11.3.2 (Optional content in content streams) `core_pdf.impl.spec.s_07_content.interpreter.marked_content_layer`: an OC marked-content sequence belongs to what its Properties resource refers to
+- 8.11.4.3 (Optional content configuration dictionaries) `core_pdf.impl.document.navigation.build_oc_hidden_layers`: the default configuration turns groups on or off by BaseState, then ON, then OFF
 - 9.3.6 (Text rendering mode) `core_pdf.impl.capture.text_painting.glyph_paint`: stroked text takes the line width and the other stroke parameters in user space
 - 9.3.6 (Text rendering mode) `core_pdf.impl.capture.text_painting.glyph_paint`: text painted with a pattern colour shows the pattern through the glyphs
 - 9.6.5.1 (General) `core_pdf.impl.spec.s_09_fonts.descriptor_flags.standard_symbolic_font`: Table 112: an unembedded symbolic font defaults to its built-in encoding
@@ -367,6 +385,7 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - 11.7.3 (Spot colours and transparency) `core_pdf.impl.render.raster_spots.apply_plates`: a spot colour's plate prints over the process colorants when its CMYK group ends
 - 11.7.3 (Spot colours and transparency) `core_pdf.impl.render.raster_spots.composite_plates`: a group keeps a separate value for each spot colour component, which composites with objects using the same spot colour
 - 11.7.4.3 (Compatibility with opaque overprinting) `core_pdf.impl.render.raster_overprint.composite_overprint_layer`: an overprinting paint blends by a mode taking the source for the components it marks and the backdrop for the rest, then by the current blend mode
+- 11.7.4.4 (Special path-painting considerations) `core_pdf.impl.render.raster_dispatch.paint_fill_stroke_group`: a fill and stroke is a non-isolated knockout group: its stroke replaces its fill
 - 11.7.4.5 (Summary of overprinting behavior) `core_pdf.impl.graphics.overprint.overprint_marks`: under overprint mode 1 a zero DeviceCMYK component of the current colour keeps the backdrop's
 - 11.7.4.5 (Summary of overprinting behavior) `core_pdf.impl.graphics.overprint.replaces_plate`: an overprinting paint naming every spot colourant of a plate takes the source's value for each of them
 - 11.7.4.5 (Summary of overprinting behavior) `core_pdf.impl.render.raster_spots.erase_under`: a paint that does not overprint takes 0 for every spot colourant its space does not name

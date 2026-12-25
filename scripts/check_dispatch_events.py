@@ -27,7 +27,7 @@ Two comparisons, on the same corpus:
 
 The corpus is every page of the benchmarks' three files, the first pages of the upstream
 PDFs, encrypted ones included, content written around the edge cases (strings with escapes,
-odd hex strings, every way a dictionary operand is not plain, operands past the sixteen the
+odd hex strings, every way a dictionary operand is not plain, operands past the 33 the
 scanner keeps, numbers at the length limit, more names than the scanner keeps), and random
 token sequences. The check also proves that the native operands ran: on, the scanner reads
 dictionaries without the Python lexer and strings without PdfString's __init__; off, it does
@@ -437,8 +437,14 @@ EDGE_CASES = {
     "string-arrays": b"BT /F1 9 Tf [" + b" -3 ".join(STRINGS[:7]) + b"] TJ ET",
     "dictionaries": b" ".join(b"/P " + d + b" BDC EMC" for d in DICTIONARIES),
     "dictionaries-dp": b" ".join(b"/P " + d + b" DP" for d in DICTIONARIES[:40]),
-    "too-many-operands": b" ".join([b"1"] * 15 + [b"<< /A 1 >> (s) <</B 2>> /N"]) + b" BDC EMC",
-    "dictionary-seventeenth": b" ".join([b"(s)"] * 16 + [b"<< /A 1 >>"]) + b" BDC EMC",
+    "too-many-operands": b" ".join([b"1"] * 32 + [b"<< /A 1 >> (s) <</B 2>> /N"]) + b" BDC EMC",
+    "dictionary-thirty-fourth": b" ".join([b"(s)"] * 33 + [b"<< /A 1 >>"]) + b" BDC EMC",
+    "operands-dropped": (
+        b" ".join(b"%d" % number for number in range(60))
+        + b" <</A [1 2]>> 1 2 3 (s) /N <</B 2>> BDC EMC BT /F1 9 Tf "
+        + b" ".join(b"%d" % number for number in range(40))
+        + b" (kept) Tj ET"
+    ),
     "numbers": b" ".join(n + b" g" for n in NUMBERS) + b" [" + b" ".join(NUMBERS[:18]) + b"] 0 d",
     "integer-limits": (
         b"123456789012345 123456789012345 m -123456789012345 +12345678901234 l "

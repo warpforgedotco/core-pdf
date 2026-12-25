@@ -41,7 +41,7 @@ from core_pdf_compat.pypdf.generic import (
     to_core,
     to_generic,
 )
-lazy from core_pdf_cythonized._content import ContentScanner
+lazy from core_pdf_cythonized._content import OPERANDS_KEPT, ContentScanner
 
 logger = logging.getLogger(__name__)
 
@@ -208,8 +208,6 @@ def _inline_image(
     return {"settings": settings, "data": data}
 
 
-# core-pdf's scanner keeps this many of an operation's operands, and drops the rest.
-SCANNED_OPERANDS = 16
 MALFORMED_NUMBER = re.compile(rb"[+.0-9-][+,.0-9-]*")
 
 
@@ -250,7 +248,8 @@ def _scanned_operations(
     """What ContentStream.operations parses, read by core-pdf's compiled scanner.
 
     The parser ContentStream uses takes each token the scanner hands back. Operands are
-    core-pdf's, SCANNED_OPERANDS of them at most. The operands of an inline image's BI are
+    core-pdf's: its scanner keeps the last OPERANDS_KEPT of an operation's operands, and
+    drops those before them. The operands of an inline image's BI are
     its start, its end after the EI, its dictionary as written and as pypdf's, and its data.
     """
     stream = BytesIO(data)
@@ -279,7 +278,7 @@ def _scanned_operations(
         operation = result if isinstance(result, tuple) else None
         if work is not None and scanner.pos - start > uncounted:
             values: Sequence[Any] = operands if operation is None else operation[1]
-            if len(values) == SCANNED_OPERANDS:
+            if len(values) == OPERANDS_KEPT:
                 values = _operands_between(lexer, start, scanner.pos, work.remaining)
             elif charged:
                 values = values[charged:]
@@ -328,8 +327,9 @@ def _scanned_operations(
             continue
         if work is not None and lexer.pos - start > uncounted:
             work.tokens((token.value,), False)
-        if len(operands) < SCANNED_OPERANDS:
-            operands.append(token.value)
+        if len(operands) >= OPERANDS_KEPT:
+            del operands[0]
+        operands.append(token.value)
 
 
 def inline_image_spans(data: bytes) -> list[tuple[int, int, InlineImage]]:

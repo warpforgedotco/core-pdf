@@ -6,6 +6,7 @@ from contextlib import suppress
 from math import isfinite
 from types import MappingProxyType
 
+from core_pdf.impl.base.diagnostics import MALFORMED, report
 from core_pdf.impl.base.values import lenient_float, lenient_int, recover_pdf_name
 from core_pdf.impl.spec.exceptions import PdfParseError, PdfUnsupportedError
 from core_pdf.impl.spec.s_07_filters.errors import FilterError
@@ -27,6 +28,8 @@ DEVICE_KINDS = frozenset({*GRAY_RGB_KINDS, "DeviceCMYK"})
 NAMED_KINDS = frozenset({*DEVICE_KINDS, "Pattern"})
 CIE_KINDS = frozenset({"Lab", "CalGray", "CalRGB"})
 TINT_KINDS = frozenset({"Separation", "DeviceN"})
+# The highest index an Indexed colour space has (ISO 32000-2 8.6.6.3).
+MAX_HIVAL = 255
 
 
 def cs_param_floats(params: ColorParams, key: str, count: int, default: list[float]) -> list[float]:
@@ -170,6 +173,20 @@ def parse_color_space(value: object, active: set[int] | None = None) -> ColorSpa
                 except TypeError:
                     lookup = None
                 base = parse_color_space(value[1], active)
+                if hival > MAX_HIVAL:
+                    # An index is a byte at most (8.6.6.3): the entries past it are never used.
+                    report(MALFORMED, "color-space", "an Indexed colour space's hival is over 255")
+                    hival = MAX_HIVAL
+                size = (hival + 1) * len(base.component_ranges)
+                if lookup is not None and len(lookup) < size:
+                    # The entries that are there are used, and the others are zeros, as MuPDF
+                    # reads a table shorter than hival says.
+                    report(
+                        MALFORMED,
+                        "color-space",
+                        "an Indexed colour space's lookup has fewer entries than its hival says",
+                    )
+                    lookup = bytes(lookup) + bytes(size - len(lookup))
                 return ColorSpace(
                     "Indexed", ((0.0, float(hival)),), base=base, hival=hival, lookup=lookup
                 )

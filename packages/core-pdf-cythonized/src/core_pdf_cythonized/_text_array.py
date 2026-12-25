@@ -447,6 +447,9 @@ class TextShow:
     decoder: object
     string_type: object
     moved_to: object
+    # Whether the state is inside optional content that is off, where a string moves the
+    # text matrix and is not shown.
+    hidden: cython.bint
     # The state's text_capture_context, and whether it shows strings inline.
     capture: cython.bint
     inline: cython.bint
@@ -525,6 +528,7 @@ class TextShow:
         self.state = state
         self.sink = state.sink
         self.decoder = decoder
+        self.hidden = state.hidden_content != 0
         if spec_context is not None:
             self.string_type, self.moved_to = spec_context
         context = getattr(state, "text_capture_context", None)
@@ -674,7 +678,8 @@ class TextShow:
         self, text: str, data: object, glyphs: object, te_value: object, tf_value: object
     ) -> tuple:
         """append_decoded_text at (te_value, tf_value): a Type 3 font's glyph procedures run,
-        the string shown, the text matrix moved past it and the "shown" boundary sent.
+        the string shown unless optional content that is off holds it (ISO 32000-2
+        8.11.3.2), the text matrix moved past it and the "shown" boundary sent.
         Returns the text matrix origin after it."""
         state = self.state
         if self.is_type3 and data:
@@ -718,7 +723,7 @@ class TextShow:
             adv_y = as_double(advance[1])
         te: cython.double = as_double(te_value)
         tf: cython.double = as_double(tf_value)
-        if text:
+        if text and not self.hidden:
             if self.inline:
                 self.show(text, glyphs, te_value, tf_value, adv_x, adv_y, None)
             else:

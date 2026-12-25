@@ -9,8 +9,11 @@ cdef extern from "Python.h":
     ) except? -1.0
     int PyList_SetSlice(object list, Py_ssize_t low, Py_ssize_t high, PyObject* items) except -1
 
+# The operands kept for an operator: the most one takes, which is scn's 32 colorants of a
+# DeviceN space (the most ISO 32000-2 Annex C has a writer use) and a pattern name. Past
+# them the oldest operand goes for each new one, an operator's own being the last written.
 cdef enum:
-    OPERAND_CAPACITY = 16
+    OPERAND_CAPACITY = 33
 
 cdef enum:
     NOT_PATH = 0

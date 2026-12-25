@@ -36,6 +36,8 @@ def blend_coverage_counts(
 ):
     rows: cython.Py_ssize_t = counts.shape[0]
     cols: cython.Py_ssize_t = counts.shape[1]
+    if pixels.shape[2] != 4:
+        raise ValueError("pixels must be RGBA")
     if left < 0 or top < 0 or top + rows > pixels.shape[0] or left + cols > pixels.shape[1]:
         raise ValueError("counts run past the pixels given")
     if mode < MODE_NORMAL or mode >= MODE_COUNT:

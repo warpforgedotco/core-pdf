@@ -11,7 +11,7 @@ from typing import Any
 lazy import numpy
 
 from core_pdf.impl.base.arrays import readonly
-from core_pdf.impl.base.diagnostics import report_error
+from core_pdf.impl.base.diagnostics import MALFORMED, report, report_error, reported
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.graphics.color import convert_cmyk, convert_image_data
 from core_pdf.impl.graphics.color_spec import ColorSpace, parse_color_space, raw_color_space_paints
@@ -25,9 +25,11 @@ from core_pdf.impl.graphics.image_samples import (
 from core_pdf.impl.graphics.overprint import process_indices
 from core_pdf.impl.graphics.stream_decoding import (
     TOLERANT_FILTER_BY_NAME,
+    check_image_samples,
     decode_one_filter,
     decode_stream_data,
 )
+from core_pdf.impl.spec.citations import cites
 from core_pdf.impl.spec.s_07_filters.decode_spec import StreamDecodeSpec
 from core_pdf.impl.spec.s_07_filters.errors import FilterError
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
@@ -191,10 +193,14 @@ def decode_mask(source: ImageSource) -> DecodedRaster | None:
     except FilterError as error:
         report_error("image", error)
         return None
-    row_bytes = (width + 7) // 8
-    if len(decoded) < row_bytes * height:
+    try:
+        whole = whole_image_data(decoded, ((width + 7) // 8) * height, "mask")
+    except FilterError as error:
+        report_error("image", error)
         return None
-    bits = unpack_subbyte_image_samples(decoded, 1, width, height, 1).reshape(height, width)
+    if whole is None:
+        return None
+    bits = unpack_subbyte_image_samples(whole, 1, width, height, 1).reshape(height, width)
     alpha = (1 - bits) * 255
     decode = header.decode
     if isinstance(decode, (list, tuple)) and len(decode) >= 2:
@@ -206,6 +212,21 @@ def decode_mask(source: ImageSource) -> DecodedRaster | None:
     array = numpy.zeros((height, width, 2), dtype=numpy.uint8)
     array[:, :, 1] = alpha
     return DecodedRaster(array, width, height, 2)
+
+
+def whole_image_data(
+    decoded: bytes | memoryview, needed: int, name: str
+) -> bytes | memoryview | None:
+    """decoded, the data of an image of needed bytes, with the samples it ends before as
+    zeros, which is how other readers draw an image cut short, and a diagnostic. None when
+    there is no data at all; FilterLimitError when the image is larger than is decoded."""
+    if len(decoded) >= needed:
+        return decoded
+    if not decoded:
+        return None
+    check_image_samples(needed, name)
+    report(MALFORMED, "image", "an image's data ends before its last sample")
+    return bytes(decoded) + bytes(needed - len(decoded))
 
 
 def decode_soft_mask(source: ImageSource, soft_mask: SoftMask) -> ImageRaster | None:
@@ -221,6 +242,35 @@ def decode_soft_mask(source: ImageSource, soft_mask: SoftMask) -> ImageRaster | 
     if mask.color_model == "gray" and not mask.has_alpha:
         return mask
     return ImageRaster(mask.array[:, :, :1], "gray")
+
+
+@cites(
+    "ISO 32000-2",
+    "8.9.6.3",
+    introduced="1.3",
+    rule="an image's Mask stream is an image mask whose painted samples are the image's own",
+)
+def decode_explicit_mask(source: ImageSource, mask: PdfStream) -> ImageRaster | None:
+    """The opacity an image's Mask stream gives it, at the mask's own size, which need not
+    be the image's: 255 where the mask paints, by its own Decode, and the image shows, and 0
+    where it masks the image out. None, and a diagnostic, when the mask cannot be read."""
+    before = reported()
+    try:
+        if mask.dictionary.get("ImageMask") is not True:
+            # Not the image mask it has to be: read as the image it is, whose light samples
+            # show the image, as MuPDF reads it.
+            report(MALFORMED, "image", "an image's Mask stream is not an image mask")
+            return decode_soft_mask(source, SoftMask(mask.raw_data, mask.dictionary))
+        decoded = decode_mask(
+            ImageSource(mask.raw_data, mask.dictionary, semantic_context=source.semantic_context)
+        )
+    except (TypeError, ValueError, OverflowError) as error:
+        report_error("image", error)
+        return None
+    if decoded is None or not isinstance(decoded.data, numpy.ndarray):
+        report_error("image", ValueError("an image's Mask stream could not be read"), before)
+        return None
+    return ImageRaster(decoded.data[:, :, 1], "gray")
 
 
 def decode_matte(
@@ -411,17 +461,17 @@ def decode_image_samples(
     if native is not None and native.width == width and native.height == height:
         return native
     bits_per_component = header.bits
-    if bits_per_component == 16:
-        try:
-            return chain.decoded()
-        except Exception as error:
-            report_error("image", error)
-            return None
     expected_gray = width * height
     expected_rgb = expected_gray * 3
     expected_source = 0
     with suppress(ValueError):
         expected_source = expected_gray * len(header.space().component_ranges)
+    if bits_per_component == 16:
+        try:
+            return whole_image_data(chain.decoded(), expected_source * 2, "16-bit")
+        except Exception as error:
+            report_error("image", error)
+            return None
     if header.filter is None and (
         len(raw) in {expected_gray, expected_rgb}
         or (bits_per_component == 8 and len(raw) == expected_source)
@@ -439,9 +489,16 @@ def decode_image_samples(
         # below: a trailing end-of-line counted in Length is no reason not to draw it.
         return decoded[:expected_source]
     if bits_per_component in {1, 2, 4}:
-        row_bytes = (width * bits_per_component + 7) // 8
+        row_bytes = ((expected_source // height or width) * bits_per_component + 7) // 8
         if len(decoded) >= row_bytes * height:
             return decoded
+    if bits_per_component in {1, 2, 4, 8} and expected_source:
+        # Data that ends early: the rows and samples that are there are drawn.
+        row_bytes = (expected_source // height * bits_per_component + 7) // 8
+        try:
+            return whole_image_data(decoded, row_bytes * height, f"{bits_per_component}-bit")
+        except FilterError as error:
+            report_error("image", error)
     return None
 
 
@@ -581,7 +638,12 @@ def prepare_image(source: ImageSource) -> PreparedImage | None:
     if is_stencil:
         return PreparedImage(raster, is_stencil=True)
     if soft_mask_source is None:
-        return PreparedImage(raster)
+        explicit = dictionary.get("Mask")
+        stencil = decode_explicit_mask(source, explicit) if type(explicit) is PdfStream else None
+        if stencil is None:
+            return PreparedImage(raster)
+        # Drawn as a soft mask of two values is: at its own size, over the same square.
+        return PreparedImage(apply_soft_mask(raster, stencil), soft_mask=stencil)
     soft_mask = decode_soft_mask(source, soft_mask_source)
     if soft_mask is None:
         return PreparedImage(raster)

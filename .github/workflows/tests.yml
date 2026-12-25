@@ -326,8 +326,12 @@ jobs:
           $run/check_version_rules.py
           $run/check_page_boxes.py
           $run/check_page_space.py
+          $run/check_optional_content.py
+          $run/check_content_streams.py
           $run/check_color_routes.py
+          $run/check_image_samples.py
           $run/check_blend_modes.py
+          $run/check_kernel_arguments.py
           $run/check_shading.py
           $run/check_patterns.py
           $run/check_pattern_text.py
@@ -335,7 +339,10 @@ jobs:
           $run/check_large_fills.py
           $run/check_uncoloured_patterns.py
           $run/check_image_interpolation.py
+          $run/check_image_downsample.py
           $run/check_strokes.py
+          $run/check_path_construction.py
+          $run/check_fill_stroke.py
           $run/check_rect_routes.py
           $run/check_stroked_text.py
           $run/check_glyph_run_items.py

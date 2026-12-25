@@ -64,6 +64,7 @@ from core_pdf.impl.spec.s_08_graphics.default_spaces import (
     with_ancestor_spaces,
 )
 from core_pdf.impl.spec.s_08_graphics.matrix import IDENTITY_MATRIX, Matrix
+from core_pdf.impl.spec.s_08_graphics.optional_content import LayerKey, content_hidden
 from core_pdf.impl.spec.s_08_graphics.shading import SHADING_STREAM_KEY
 from core_pdf.impl.spec.s_09_fonts.service import DecodedFontGlyph, FontProvider, FontService
 from core_pdf.impl.spec.standards import SemanticContext
@@ -135,6 +136,14 @@ class ContentInterpreter:
         self.xobject_depth = 0
         self.compatibility_depth = 0
         self.marked_content_stack: list[MarkedContentEntry] = []
+        # How much of the stack the streams around the one being read opened: an EMC
+        # closes only what its own stream opened (ISO 32000-2 14.6.1).
+        self.marked_content_floor = 0
+        # The optional content groups that are off (8.11), or None to read the content as
+        # one that has no optional content; and how many of the open marked-content
+        # sequences are hidden, inside which nothing is painted.
+        self.hidden_layers: frozenset[LayerKey] | None = None
+        self.hidden_content = 0
         # Whether colour is set elsewhere, so the colour operators are ignored (8.6.8): in a
         # Type 3 glyph that begins with d1, in the cell of an uncoloured tiling pattern, and
         # in every stream either invokes. inherited_uncolored is the value a glyph
@@ -218,6 +227,7 @@ class ContentInterpreter:
             initial_text_knockout=self.initial_text_knockout,
             in_text_object=self.in_text_object,
             stream_ctm=self.stream_ctm,
+            marked_content_floor=self.marked_content_floor,
         )
 
     def restore_stream_state(self, state: StreamState) -> None:
@@ -232,9 +242,13 @@ class ContentInterpreter:
         self.initial_text_knockout = state.initial_text_knockout
         self.in_text_object = state.in_text_object
         self.stream_ctm = state.stream_ctm
+        self.marked_content_floor = state.marked_content_floor
         while len(self.stack) > state.graphics_stack_len:
             self.pop_graphics_save()
-        del self.marked_content_stack[state.marked_content_stack_len :]
+        # A sequence the stream left open ends with it, as if its EMC had been written:
+        # what the sink holds for the sequence, the text an ActualText replaces, is given.
+        while len(self.marked_content_stack) > state.marked_content_stack_len:
+            self.sink.end_marked_content(self, self.pop_marked_content())
         self.graphics = copy(state.graphics_state)
 
     def execute_operation(
@@ -253,7 +267,7 @@ class ContentInterpreter:
             self.default_handlers[name](operands, depth)
         if name in {"l", "c", "v", "y"} and self.current_point is None:
             raise PdfParseError("path operator has no current point")
-        if name == "EMC" and not self.marked_content_stack:
+        if name == "EMC" and len(self.marked_content_stack) <= self.marked_content_floor:
             raise PdfParseError("unmatched EMC operator")
         if override is not None:
             self.validate_color_operation(name, operands)
@@ -383,6 +397,8 @@ class ContentInterpreter:
             return self.reject(
                 PdfParseError("XObject resource is an object stream"), "xobject", None
             )
+        if self.optional_content_hidden(xobj_dict.get("OC")):
+            return None
         if subtype == "Image":
             if self.type3_uncolored and not self.paints_image_mask(xobj_dict):
                 return None
@@ -837,14 +853,14 @@ class ContentInterpreter:
     def op_BDC(self, operands: ContentOperands, depth: int) -> None:
         self.sink.text_boundary(self, "marked")
         tag = self.resolver.resolve_name(operands[0]) if operands else None
-        layer: str | None = None
+        hidden = False
         actual_text: str | None = None
         expansion: Expansion | None = None
         mcid: int | None = None
         if len(operands) >= 2:
             properties = operands[1]
-            if tag == "OC":
-                layer = self.resolve_marked_content_layer(properties)
+            if tag == "OC" and self.hidden_layers is not None:
+                hidden = self.optional_content_hidden(self.marked_content_layer(properties))
             props = self.resolve_marked_content_properties(properties)
             if props is not None:
                 resolver = self.resolver
@@ -855,19 +871,29 @@ class ContentInterpreter:
                         expansion = Expansion(expansion_value)
                 mcid = resolver.resolve_int(props.get("MCID"))
         self.marked_content_stack.append(
-            MarkedContentEntry(layer=layer, actual_text=actual_text, mcid=mcid, expansion=expansion)
+            MarkedContentEntry(
+                hidden=hidden, actual_text=actual_text, mcid=mcid, expansion=expansion
+            )
         )
+        if hidden:
+            self.hidden_content += 1
 
     def op_BMC(self, operands: ContentOperands, depth: int) -> None:
         self.sink.text_boundary(self, "marked")
         self.marked_content_stack.append(MarkedContentEntry())
 
     def op_EMC(self, operands: ContentOperands, depth: int) -> None:
-        if not self.marked_content_stack:
+        if len(self.marked_content_stack) <= self.marked_content_floor:
             self.reject(PdfParseError("unmatched EMC operator"), "marked-content", None)
             return
-        self.sink.end_marked_content(self, self.marked_content_stack.pop())
+        self.sink.end_marked_content(self, self.pop_marked_content())
         self.sink.text_boundary(self, "marked")
+
+    def pop_marked_content(self) -> MarkedContentEntry:
+        entry = self.marked_content_stack.pop()
+        if entry.hidden:
+            self.hidden_content -= 1
+        return entry
 
     def op_G(self, operands: ContentOperands, depth: int) -> None:
         self.set_device_color(operands, DEVICE_GRAY, stroke=True)
@@ -1264,17 +1290,30 @@ class ContentInterpreter:
         props = self.resolver.resolve(self.lookup_page_resource("Properties", name))
         return props if isinstance(props, dict) else None
 
-    def resolve_marked_content_layer(self, value: Any) -> str | None:
-        if value is None:
-            return None
+    @cites(
+        "ISO 32000-2",
+        "8.11.3.2",
+        introduced="1.5",
+        rule="an OC marked-content sequence belongs to what its Properties resource refers to",
+    )
+    def marked_content_layer(self, value: object) -> object:
+        """The group or membership dictionary an OC sequence's property list names: the
+        entry of the Properties resource as it is written there, a reference being what
+        tells a group from another."""
+        name = self.resolver.resolve_name(value)
+        return self.lookup_page_resource("Properties", name) if name else value
 
-        resolved = self.resolver.resolve(value)
-        if isinstance(resolved, dict):
-            oc = resolved.get("OC")
-            if oc is not None:
-                return self.named_value(oc, allow_text=True)
-
-        return self.named_value(value, allow_text=True)
+    def optional_content_hidden(self, value: object) -> bool:
+        """Whether content belonging to value, an OC entry or what marked_content_layer
+        gives, is hidden (8.11.3): never when optional content is not read, and not for
+        a value that cannot be read."""
+        hidden = self.hidden_layers
+        if hidden is None or value is None:
+            return False
+        try:
+            return content_hidden(value, hidden, self.resolver)
+        except PdfParseError as error:
+            return self.reject(error, "optional-content", False)
 
     def op_BX(self, operands: ContentOperands, depth: int) -> None:
         self.compatibility_depth += 1

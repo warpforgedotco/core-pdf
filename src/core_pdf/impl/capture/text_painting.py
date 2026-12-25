@@ -51,6 +51,10 @@ if TYPE_CHECKING:
     from core_pdf.impl.capture.recording import TextState
 
 
+# The size on the page, in points, under which text is not painted.
+MIN_PAINTED_TEXT_SIZE = 0.1
+
+
 def update_pending_run(self: TextState, new_run: TextRun) -> None:
     if not (
         -FAR_TEXT <= new_run.x0 <= FAR_TEXT
@@ -211,11 +215,6 @@ def new_text_layout(
     layout.glyph_paint = glyph_paint
     graphics_visible = self.is_graphics_visible()
     fs = graphics.font_size
-    layout.paints_text = (
-        self.text_paint_mode(check_colorants=False) not in NON_PAINTING_RENDER_MODES
-        and not fs < 0.1
-        and graphics_visible
-    )
     layout.pushes_clip_scope = 4 <= graphics.render_mode <= 7 and graphics_visible
     rise = graphics.rise
     font_scale = fs / 1000.0
@@ -241,6 +240,18 @@ def new_text_layout(
         layout.scale_factor = hypot(A, B)
         layout.effective_font_height = fs * hypot(C, D)
     layout.effective_font_size = fs * layout.scale_factor
+    # Text too small to see is the invisible text a scanned page carries, and is not
+    # painted. Its size is the one its glyphs have on the page, along and across the
+    # line, under the text matrix and the CTM: the operand of Tf alone says nothing, and
+    # may be negative under a matrix that turns the text back.
+    layout.paints_text = (
+        self.text_paint_mode(check_colorants=False) not in NON_PAINTING_RENDER_MODES
+        and not (
+            abs(layout.effective_font_size) < MIN_PAINTED_TEXT_SIZE
+            and abs(layout.effective_font_height) < MIN_PAINTED_TEXT_SIZE
+        )
+        and graphics_visible
+    )
     layout.fill_color = (
         self.capture_color(stroke=False) if glyph_paint is None else glyph_paint.fill
     )
@@ -500,7 +511,7 @@ def current_capture_actual_text_span(self: TextState) -> MarkedContentEntry | No
     key = id(entry)
     captured = self.capture_marked_entries.get(key)
     if captured is None:
-        captured = MarkedContentEntry(entry.layer, entry.actual_text, entry.mcid)
+        captured = MarkedContentEntry(entry.actual_text, entry.mcid)
         self.capture_marked_entries[key] = captured
     return captured
 
