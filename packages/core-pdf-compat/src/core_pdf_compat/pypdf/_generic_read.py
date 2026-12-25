@@ -455,6 +455,9 @@ def read_object(
         peek = stream.read(20)
         match = INDIRECT_PATTERN.match(peek)
         if match is not None:
+            if pdf is None:
+                # pypdf's assertion: a reference is read for a document.
+                raise AssertionError("mypy")
             # Continue after the "R"; the match includes the character after it.
             stream.seek(match.end() - 1 - len(peek), 1)
             return IndirectObject(int(peek[: match.end(1)]), int(match[2]), pdf)

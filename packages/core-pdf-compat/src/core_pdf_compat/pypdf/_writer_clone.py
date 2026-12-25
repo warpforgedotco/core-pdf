@@ -84,7 +84,12 @@ class CloneWriter:
                 dict.__setitem__(output, key, self._import(value, owner, fields))
         for key in ("/Resources", "/MediaBox", "/CropBox", "/Rotate"):
             if key not in output and key not in excluded:
-                inherited = page.get_inherited(key)
+                try:
+                    inherited = page.get_inherited(key)
+                except LimitReachedError:
+                    # /Parent entries that lead back to the page. pypdf reads what a page
+                    # inherits on the way down from the root, never up, and adds the page.
+                    inherited = None
                 if inherited is not None:
                     dict.__setitem__(
                         output, NameObject(key), self._import(inherited, owner, fields)

@@ -110,6 +110,10 @@ class Encryption:
         owner = self._encode_password(owner_password, strict=strict) if owner_password else user
         name = next(key for key, value in ALGORITHMS.items() if value[:3] == self.algorithm.value)
         permissions = int(self.P)
+        if self.R == 2:
+            # Revision 2 gives bits 9 to 12 no meaning, and a conforming file sets them: core
+            # writes no other, where pypdf writes the flags as given.
+            permissions |= 0xF00
         request = NewEncryption(user, owner, name, permissions)
         self.handler = create_security_handler(request, self.id1_entry)
         return encryption_dictionary(self.handler.config)

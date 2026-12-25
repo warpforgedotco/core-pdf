@@ -127,22 +127,27 @@ def _info_text(key: str) -> property:
 
 
 def _info_raw(key: str) -> property:
-    return property(lambda self: self.get_resolved(key))
+    return property(lambda self: self.get(key))
 
 
 class DocumentInformation(DictionaryObject):
-    """The document information dictionary, with a text and a ``_raw`` property per key."""
+    """The document information dictionary, with a text and a ``_raw`` property per key.
+
+    As in pypdf, the properties read an entry as the dictionary stores it. One the file
+    writes as a reference to a string stays a reference: its ``_raw`` property gives the
+    reference and its text property None. Only the title resolves one.
+    """
 
     def _get_text(self, key: str) -> str | None:
-        value = self.get_resolved(key)
+        value = self.get(key, None)
         if isinstance(value, TextStringObject):
             return value
         return str(value) if isinstance(value, ByteStringObject) else None
 
     @property
     def title(self) -> Any:
-        title = self.get_resolved("/Title")
-        return (self._get_text("/Title") or title) if title else None
+        title = self.get("/Title")
+        return (self._get_text("/Title") or title.get_object()) if title else None
 
     title_raw = _info_raw("/Title")
     author = _info_text("/Author")

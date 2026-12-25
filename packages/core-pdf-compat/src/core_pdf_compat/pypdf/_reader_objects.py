@@ -25,6 +25,7 @@ from core_pdf_compat.pypdf._reader_scan import (
     OBJECT_VALUES_END,
     PYPDF_ONLY_ESCAPE,
     find_objects,
+    plain_header,
     pypdf_stream_data,
     stream_keyword,
 )
@@ -119,8 +120,12 @@ class ObjectReader:
         source = self._pdf
         if getattr(self, "_stream_replaced", False):
             return self._repaired_object(number, generation, PdfReadError("stream replaced"))
+        # Core has no object under a generation above 65535 or a negative number, and its
+        # key refuses them. pypdf looks such a reference up like any other and does not find it.
+        in_core = number >= 0 and 0 <= generation <= 65535
         if (
             source is not None
+            and in_core
             and (entry := source.xref.get(key_for(number, generation))) is not None
         ):
             if self.strict:
@@ -140,6 +145,13 @@ class ObjectReader:
                 return self._found_object(number, generation)
             if isinstance(offset, int) and isinstance(core_offset, int) and offset != core_offset:
                 # Core recovered the object somewhere else than pypdf's xref walk found it.
+                return self._repaired_object(number, generation, None)
+            if isinstance(offset, int) and not plain_header(self._data, offset, number, generation):
+                # Not this object's plain header ("10 0 obx", a comment first, another
+                # generation). Core then takes an object whose header is near; pypdf reads
+                # two numbers, passes three bytes without looking at them and reads the
+                # value that follows, or searches the file for the object.
+                self.__dict__["_plain_headers"] = False
                 return self._repaired_object(number, generation, None)
             if number in self.xref_objStm:
                 skipped = self._check_object_stream(self.xref_objStm[number][0], number)

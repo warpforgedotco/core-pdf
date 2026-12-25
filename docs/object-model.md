@@ -177,6 +177,12 @@ The pypdf facade follows pypdf rather than this table, because that is its contr
 `PdfWriter` starts empty, so `clone_from` an encrypted reader gives a plain file until
 `encrypt` is called. `encrypt` keeps only the key. A reader stays locked on a file whose /Perms
 is wrong and reports `are_permissions_valid` as False, where pypdf warns and reads on.
+A file the facade encrypts has the /P core writes, where pypdf writes the flags as given: a
+signed 32-bit number (-4 where pypdf writes 4294967292, the same bits), with the two reserved
+low bits clear, bits 9 to 12 set under RC4-40, and bit 13 set under AES-256, as no PDF MAC
+is made. So `user_access_permissions` of such a file has those bits as written: under
+AES-256, `permissions_flag=UserAccessPermissions.PRINT` reads back as 4100, where a file
+pypdf wrote reads back as 4. Every permission that was asked for or denied reads the same.
 
 Limits worth knowing:
 

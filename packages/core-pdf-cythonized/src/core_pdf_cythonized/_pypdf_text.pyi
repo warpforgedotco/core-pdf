@@ -3,6 +3,8 @@
 from collections.abc import Callable, Iterable
 from typing import Any
 
+def irregular_strings(data: bytes) -> bool: ...
+
 class PypdfGlyphs:
     def __init__(
         self,

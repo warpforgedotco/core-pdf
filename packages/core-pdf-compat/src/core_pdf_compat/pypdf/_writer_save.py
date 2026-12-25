@@ -150,7 +150,8 @@ class SaveWriter:
 
     @property
     def is_encrypted(self) -> bool:
-        return self._encryption is not None
+        # As in pypdf, whose writer has the property for commonality with a reader only.
+        return False
 
     def write(self, stream: Any) -> tuple[bool, Any]:
         if stream == "":

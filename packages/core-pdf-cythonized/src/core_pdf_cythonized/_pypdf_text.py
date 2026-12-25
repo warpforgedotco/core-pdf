@@ -135,6 +135,13 @@ for _i in range(10):
 for _i in range(6):
     HEX_NIBBLE[0x41 + _i] = 10 + _i
     HEX_NIBBLE[0x61 + _i] = 10 + _i
+# The characters pypdf's read_string_from_stream knows after a backslash. Each gives what
+# core's lexer gives, which drops the backslash before any character it does not know.
+PYPDF_ESCAPE = cython.declare(cython.bint[256])
+for _i in range(256):
+    PYPDF_ESCAPE[_i] = 0
+for _i in b"nrtbf()/\\ %<>[]#_&$":
+    PYPDF_ESCAPE[_i] = 1
 POWER_OF_TEN[0] = 1.0
 for _i in range(1, 17):
     POWER_OF_TEN[_i] = POWER_OF_TEN[_i - 1] * 10.0
@@ -152,6 +159,105 @@ Token = cython.struct(
 @cython.exceptval(check=False)
 def is_digit(c: cython.uchar) -> cython.bint:
     return 0x30 <= c <= 0x39
+
+
+def irregular_strings(data: bytes) -> bool:
+    """Whether pypdf's parser reads this content otherwise than core's lexer.
+
+    True for a literal string with a carriage return, a backslash before a line end, before
+    a character pypdf has no escape for or before an octal code above 255, for a hexadecimal
+    string with a character that is neither a digit nor white-space, for data that ends
+    inside a string, an array or a dictionary, for a delimiter that closes nothing, and for
+    a token starting with a character that starts no operator, number or name. pypdf keeps
+    the carriage return and those backslashes, and raises for the others; core reads all of
+    them by ISO 32000-2 7.2 and 7.3.4. It may be True for content both read alike: an inline
+    image's data has any bytes.
+    """
+    b: cython.p_const_uchar = cython.cast(cython.p_const_uchar, PyBytes_AS_STRING(data))
+    n: cython.Py_ssize_t = len(data)
+    p: cython.Py_ssize_t = 0
+    depth: cython.Py_ssize_t
+    arrays: cython.Py_ssize_t = 0
+    dictionaries: cython.Py_ssize_t = 0
+    inside: cython.bint = False
+    c: cython.uchar
+    while p < n:
+        c = b[p]
+        p += 1
+        if not IS_DELIM[c]:
+            # A token starts with a letter, a quote, or what a number starts with.
+            if not inside and not (
+                0x41 <= c <= 0x5A
+                or 0x61 <= c <= 0x7A
+                or is_digit(c)
+                or c == 0x27
+                or c == 0x22
+                or c == 0x2B
+                or c == 0x2D
+                or c == 0x2E
+            ):
+                return True
+            inside = True
+            continue
+        inside = False
+        if c == 0x28:
+            depth = 1
+            while depth:
+                if p >= n:
+                    return True
+                c = b[p]
+                p += 1
+                if c == 0x29:
+                    depth -= 1
+                elif c == 0x28:
+                    depth += 1
+                elif c == 0x0D:
+                    return True
+                elif c == 0x5C:
+                    if p >= n:
+                        return True
+                    c = b[p]
+                    p += 1
+                    if 0x30 <= c <= 0x37:
+                        if (
+                            c >= 0x34
+                            and p + 1 < n
+                            and 0x30 <= b[p] <= 0x37
+                            and 0x30 <= b[p + 1] <= 0x37
+                        ):
+                            return True
+                    elif not PYPDF_ESCAPE[c]:
+                        return True
+        elif c == 0x3C:
+            if p < n and b[p] == 0x3C:
+                dictionaries += 1
+                p += 1
+                continue
+            while p < n and (HEX_NIBBLE[b[p]] != 255 or IS_SPACE[b[p]]):
+                p += 1
+            if p >= n or b[p] != 0x3E:
+                return True
+            p += 1
+        elif c == 0x3E:
+            if p >= n or b[p] != 0x3E or not dictionaries:
+                return True
+            dictionaries -= 1
+            p += 1
+        elif c == 0x5B:
+            arrays += 1
+        elif c == 0x5D:
+            if not arrays:
+                return True
+            arrays -= 1
+        elif c == 0x29:
+            return True
+        elif c == 0x2F:
+            # A name, to its end: its characters start no token.
+            inside = True
+        elif c == 0x25:
+            while p < n and b[p] != 0x0A and b[p] != 0x0D:
+                p += 1
+    return arrays > 0 or dictionaries > 0
 
 
 @cython.cfunc

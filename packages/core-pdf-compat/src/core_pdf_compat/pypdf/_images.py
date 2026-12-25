@@ -256,6 +256,11 @@ def content_stream_images(page: Any) -> dict[str, ImageFile | None]:
             inline.append(operands)
         elif operator == b"Do" and operands:
             files[str(operands[0])] = None
+        elif operator in (b"BI", b"EI", b"ID"):
+            raise PdfReadError(
+                f"{operator!r} operator met whereas not expected, "
+                "please share use case with pypdf dev team"
+            )
     for number, operand in enumerate(inline):
         file = ImageFile(_indirect_reference=None, _is_inline=True, _is_displayed=True)
         file._inline_image_data = _inline_object(page, operand)

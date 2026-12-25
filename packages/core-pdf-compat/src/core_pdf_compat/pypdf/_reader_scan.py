@@ -24,7 +24,11 @@ from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf_compat.pypdf._configuration import get_configuration
-from core_pdf_compat.pypdf._generic_read import read_until_whitespace, skip_over_whitespace
+from core_pdf_compat.pypdf._generic_read import (
+    read_until_whitespace,
+    skip_over_comment,
+    skip_over_whitespace,
+)
 from core_pdf_compat.pypdf.generic import (
     DictionaryObject,
     IndirectObject,
@@ -178,9 +182,27 @@ class XrefScan:
 
     def _object_number(self, offset: int) -> int:
         match = OBJECT_HEADER.match(self.data, offset)
-        if match is None:
-            raise ValueError(f"no object header at {offset}")
-        return int(match[1])
+        if match is not None:
+            return int(match[1])
+        # Anything else is read as pypdf's read_object_header reads it: two words that must
+        # be integers, and three bytes after them that it does not look at, so "10 0 obx"
+        # heads an object too.
+        stream = BytesIO(self.data)
+        stream.seek(offset)
+        skip_over_comment(stream)
+        skip_over_whitespace(stream)
+        stream.seek(-1, 1)
+        number = read_until_whitespace(stream, _MAXIMUM_PART_LENGTH, self.strict)
+        skip_over_whitespace(stream)
+        stream.seek(-1, 1)
+        generation = read_until_whitespace(stream, _MAXIMUM_PART_LENGTH, self.strict)
+        try:
+            int(generation)
+            return int(number)
+        except (ValueError, OverflowError) as error:
+            raise ValueError(
+                f"Invalid indirect object reference ({number!r} {generation!r} R): {error}"
+            ) from error
 
     def _correct_shifted_table(self) -> None:
         for generation, table in self.xref.items():
@@ -501,7 +523,9 @@ class XrefScan:
             return None
         stream.seek(-1, 1)
         _skip_whitespace(stream)
-        trailer = self._read_object()
+        # Read as pypdf reads it: a trailer with something wrong in it gives the entries
+        # before that, unless the reader is strict.
+        trailer = read_object(stream, self.pdf)
         if not isinstance(trailer, DictionaryObject):
             raise PdfReadError(
                 f"Expected a dictionary object in the trailer, got {trailer.__class__.__name__}"
@@ -810,6 +834,17 @@ NAME_INTO_NUL = re.compile(rb"/[^\t\n\x0c\r ()<>\[\]{}/%\x00]*\x00")
 PYPDF_ONLY_ESCAPE = re.compile(rb"(?<!\\)(?:\\\\)*\\(?:[^nrtbf()\\0-7\r\n]|[4-7][0-7]{2})")
 # Where an object's own values end: its stream keyword or its endobj.
 OBJECT_VALUES_END = re.compile(rb"stream|endobj")
+
+
+def plain_header(data: bytes, offset: int, number: int, generation: int) -> bool:
+    """Whether `number generation obj` is what the file has at offset, which core and pypdf
+    then read alike."""
+    if data.startswith(b"%d %d obj" % (number, generation), offset):
+        return True
+    match = OBJECT_HEADER.match(data, offset)
+    return match is not None and int(match[1]) == number and int(match[2]) == generation
+
+
 INDIRECT_HEADER = re.compile(rb"[\x00\t\n\x0c\r ]*\d+[\x00\t\n\x0c\r ]+\d+[\x00\t\n\x0c\r ]+obj")
 OBJECT_HEADER = re.compile(rb"[\x00\t\n\x0c\r ]*(\d+)[\x00\t\n\x0c\r ]+(\d+)[\x00\t\n\x0c\r ]+obj")
 # A stream's decoding entry holding a reference, at its top or nested, which core's resolver

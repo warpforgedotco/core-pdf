@@ -139,13 +139,14 @@ def _positional_text_arguments(
 def _page_box(name: str, *fallbacks: str) -> property:
     # A box read from the page stays in it, so changing the rectangle changes the page.
     def getter(page: PageObject) -> RectangleObject:
-        box = page.get_resolved(name)
+        box = page.get(name, NullObject()).get_object()
         if isinstance(box, RectangleObject):
             return box
-        for key in (name, *fallbacks):
-            box = page.get_resolved(key)
-            if not is_null_or_none(box):
-                break
+        if is_null_or_none(box):
+            for key in fallbacks:
+                box = page.get(key, NullObject()).get_object()
+                if not is_null_or_none(box):
+                    break
         if not isinstance(box, ArrayObject):
             raise TypeError(f"Expected an array of four values for {name}, got {box}")
         length = len(box)
@@ -175,7 +176,10 @@ class PageObject(DictionaryObject):
 
     def __init__(self, pdf: Any = None, indirect_reference: Any = None) -> None:
         super().__init__()
-        self._pdf = pdf
+        # pypdf's attribute: the document the page was made for. A page a writer copies in
+        # (add_page, append, add_blank_page) has None, and a deep copy of a page has a copy
+        # of the document. _document is the one that holds the page.
+        self.pdf = pdf
         self.indirect_reference = indirect_reference
         self._source_content: tuple[Any, ...] | None = None
         self._content_stream_images: dict[str, ImageFile | None] | None = None
@@ -229,13 +233,14 @@ class PageObject(DictionaryObject):
         self[NameObject("/Rotate")] = NumberObject(((int(angle) + 45) // 90 * 90) % 360)
 
     @property
-    def pdf(self) -> Any:
+    def _document(self) -> Any:
+        """The reader or writer whose object the page is, or the one it was made for."""
         reference = self.indirect_reference
-        return self._pdf if reference is None else reference.pdf
+        return self.pdf if reference is None else reference.pdf
 
     @property
     def writer(self) -> PdfWriter | None:
-        pdf = self.pdf
+        pdf = self._document
         return pdf if isinstance(pdf, PdfWriter) else None
 
     @property
@@ -257,11 +262,11 @@ class PageObject(DictionaryObject):
 
     @property
     def page_number(self) -> int | None:
-        document = self.pdf
-        if document is None:
+        # By its reference, as in pypdf: a copy of a page has its original's number.
+        reference = self.indirect_reference
+        if reference is None:
             return None
-        pages = document._page_list()
-        return next((index for index, page in enumerate(pages) if page is self), None)
+        return cast("int | None", reference.pdf._get_page_number_by_indirect(reference))
 
     @property
     def user_unit(self) -> float:
@@ -355,6 +360,7 @@ class PageObject(DictionaryObject):
             if extraction_mode == "layout"
             else None
         )
+        self._resolve_as_strict()
         damaged = self._damaged_source()
         try:
             pdf, source = self._text_source()
@@ -372,6 +378,23 @@ class PageObject(DictionaryObject):
         # Core cannot parse an object pypdf's reader reads: the text comes from the objects
         # as the facade reads them.
         return self._extract_text_from(*self._text_source(True), options, layout, True)
+
+    def _resolve_as_strict(self) -> None:
+        """For a strict reader, resolve the fonts and content streams pypdf's extraction
+        resolves before it reads any text, so that a reference to an object the file does
+        not have raises as pypdf's does. Core, which extracts the text, passes over one."""
+        if not getattr(self._document, "strict", False):
+            return
+        resources = _page_resources(self)
+        if not resources:
+            return
+        fonts = _font_resources(resources)
+        for name in fonts:
+            fonts[name]
+        contents = self.get("/Contents")
+        if isinstance(contents, ArrayObject):
+            for item in contents:
+                item.get_object()
 
     def _extract_text_from(
         self,
@@ -399,7 +422,8 @@ class PageObject(DictionaryObject):
         """
         from . import PdfReader
 
-        return isinstance(self.pdf, PdfReader) and self.pdf._core_xref_differs
+        pdf = self._document
+        return isinstance(pdf, PdfReader) and pdf._core_xref_differs
 
     def _text_source(self, serialized: bool = False) -> tuple[Any, Any]:
         """The reader and core-pdf page to extract from."""
@@ -407,7 +431,7 @@ class PageObject(DictionaryObject):
         # does one whose objects core reads otherwise than pypdf's reader.
         from . import PdfReader
 
-        pdf = self.pdf
+        pdf = self._document
         source = pdf._core_page(self) if isinstance(pdf, PdfReader) and not serialized else None
         if source is not None:
             return pdf, source
@@ -453,7 +477,7 @@ class PageObject(DictionaryObject):
         if not isinstance(contents, (ArrayObject, StreamObject)):
             logger.warning("Page contents are not a stream or an array: %s", contents)
             return None
-        return ContentStream(contents, self.pdf)
+        return ContentStream(contents, self._document)
 
     def compress_content_streams(self, level: int = -1) -> None:
         """Join this page's content streams into one Flate-encoded stream."""
@@ -472,7 +496,7 @@ class PageObject(DictionaryObject):
         # A stream another page still uses is left alone.
         writer = self.writer
         if writer is None:
-            if self.pdf is not None:
+            if self._document is not None:
                 raise DeprecationError(
                     "Calling `PageObject.replace_contents()` for pages not assigned to a writer "
                     "is deprecated and has been removed in pypdf 7.0.0. Attach the page to the "
@@ -554,7 +578,7 @@ class PageObject(DictionaryObject):
     def rotate(self, angle: int) -> PageObject:
         if angle % 90:
             raise ValueError("Rotation angle must be a multiple of 90")
-        self[NameObject("/Rotate")] = NumberObject((self.rotation + angle) % 360)
+        self[NameObject("/Rotate")] = NumberObject(self.rotation + angle)
         return self
 
 
@@ -741,10 +765,6 @@ class PdfWriter(
     def close(self) -> None:
         return None
 
-    def __deepcopy__(self, memo: Any) -> PdfWriter:
-        # A deep copy of a page keeps its document, as a copied reference does.
-        return self
-
     def _translation(self, source: Any) -> dict[Any, Any]:
         # Looked up first: setdefault would build the new table on every call.
         key = id(source)
@@ -798,7 +818,9 @@ class PdfWriter(
         if isinstance(indirect_reference, IndirectObject) and indirect_reference.pdf is not self:
             raise ValueError("PDF must be self")
         number = getattr(indirect_reference, "idnum", indirect_reference)
-        found = self._objects[number - 1] if 0 < number <= len(self._objects) else None
+        # Indexed as pypdf indexes its list: a number past the end raises IndexError, and 0
+        # gives the last object.
+        found = self._objects[number - 1]
         if found is None:
             raise PdfReadError(f"Object {indirect_reference!r} not found!")
         return found
@@ -926,7 +948,12 @@ class PdfWriter(
         # Numbers in the list mean a limit on the depth in pypdf: only the page's level is cut.
         fields = [*excluded_keys, "/Parent", "/StructParents"]
         excluded = {key for key in fields[:-2] if isinstance(key, str)}
-        output = self._import_page(page, fields)
+        if getattr(page.indirect_reference, "pdf", None) is self:
+            # A page of this writer: pypdf's clone gives back the page itself, which is
+            # then in the page tree twice, and a change to one shows in both.
+            output = page
+        else:
+            output = self._import_page(page, fields)
         source = page.pdf
         if source is not None:
             self._header = highest_header(self.pdf_header, source.pdf_header).encode()
