@@ -87,19 +87,19 @@ def link_within_box(link_bbox: Box, box_bbox: Box) -> bool:
 
 
 def box_words(box: LTTextBox, page_height: float) -> list[Word]:
-    # start_index counts every item of the line, deduplicated or not, so that a link's
-    # position in the box's raw text comes out the same as unstructured's.
+    # Since 0.27.40 start_index is a position in the text the box gives: a duplicate glyph
+    # adds nothing to it, and a glyph or annotation adds as many characters as its text has.
     words: list[Word] = []
     text_length = 0
     for line in box:
-        items = list(line)
         word = ""
         word_bbox: Box | None = None
         start_index = 0
         previous: LTChar | None = None
         alphanumeric = False
-        for index, item in enumerate(items):
+        for item in line:
             if not isinstance(item, LTChar):
+                text_length += len(item.get_text())
                 # A line that opens with an annotation has no word for it to end.
                 if word_bbox is not None:
                     words.append(Word(word, word_bbox, start_index))
@@ -109,6 +109,8 @@ def box_words(box: LTTextBox, page_height: float) -> list[Word]:
                 continue
             previous = item
             character = item.get_text()
+            character_start = text_length
+            text_length += len(character)
             if word and word_bbox is not None and not character.strip():
                 words.append(Word(word, word_bbox, start_index))
                 word = ""
@@ -122,10 +124,9 @@ def box_words(box: LTTextBox, page_height: float) -> list[Word]:
             if word and word_bbox is not None:
                 word_bbox = (word_bbox[0], word_bbox[1], item.x1, page_height - item.y0)
             else:
-                start_index = text_length + index
+                start_index = character_start
                 word_bbox = (item.x0, page_height - item.y1, item.x1, page_height - item.y0)
             word += character
-        text_length += len(items)
     return words
 
 

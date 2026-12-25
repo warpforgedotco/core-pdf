@@ -65,11 +65,15 @@ HIERARCHY_RULE_SET: dict[str, frozenset[str]] = {
 def assign_parent_ids(elements: Iterable[Element]) -> None:
     # Ported from unstructured's set_element_hierarchy (Apache-2.0), run after the ids are
     # assigned: an element's parent is the nearest open element whose category ranks above
-    # it, or one of its own category at a shallower depth.
+    # it, or one of its own category at a shallower depth. Since 0.27.40 an element that
+    # came with a parent keeps it, and still takes its place among the open elements when
+    # that parent is one of them.
     stack: list[Element] = []
+    placed: set[str] = set()
     for element in elements:
         metadata = element.metadata
-        if metadata.parent_id is not None:
+        given = metadata.parent_id
+        if given is not None and given not in placed:
             continue
         category = element.category
         depth = metadata.category_depth or 0
@@ -83,6 +87,7 @@ def assign_parent_ids(elements: Iterable[Element]) -> None:
                 parent_id = top.element_id
                 break
             stack.pop()
-        if parent_id is not None:
+        if given is None and parent_id is not None:
             metadata["parent_id"] = parent_id
+        placed.add(element.element_id)
         stack.append(element)
