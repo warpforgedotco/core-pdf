@@ -257,7 +257,7 @@ with its reason:
 | ------ | ------- | ------ |
 | `check_pypdf_bytes.py` | pypdf 7.4.2 | Written bytes identical on every file pypdf writes, in each mode |
 | `check_pypdf_reads.py` | pypdf 7.4.2 | Every object read identical, plain, RC4 and AES |
-| `check_pypdf_text.py` | pypdf 7.4.2 | `extract_text` identical on every page compared (3,868 on CI), plain and layout |
+| `check_pypdf_text.py` | pypdf 7.4.2 | `extract_text` identical on every page compared (3,870 on CI), plain and layout |
 | `check_pdfminer_output.py` | pdfminer.six 20260107 | All 326 files: text identical on 321, layout on 320; the rest have the same boxes in an order pdfminer leaves to a tie-break |
 | `check_pdfplumber_output.py` | pdfplumber 0.11.11 | All 326 files the same, errors included: 1,105 pages on each check |
 | `check_unstructured_output.py` | unstructured 0.27.40 | 317 files identical, six of them link pages the check writes; 15 over 30 pages skipped |

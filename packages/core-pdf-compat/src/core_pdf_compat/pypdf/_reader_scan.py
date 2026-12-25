@@ -24,6 +24,7 @@ from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf_compat.pypdf._configuration import get_configuration
+from core_pdf_compat.pypdf._generic_read import read_until_whitespace, skip_over_whitespace
 from core_pdf_compat.pypdf.generic import (
     DictionaryObject,
     IndirectObject,
@@ -759,14 +760,23 @@ class XrefScan:
                 value = to_generic(self._read_indirect(starts[index]), self.pdf)
                 if not isinstance(value, StreamObject) or value.get("/Type") != "/ObjStm":
                     continue
-                words = value.get_data().split()
+                header = BytesIO(value.get_data())
             except LimitReachedError:
                 raise
             except Exception:  # noqa: BLE001, S112 - as pypdf, whatever fails is skipped
                 continue
-            # The header's pairs of object number and offset, up to the first other word.
-            for number, offset in batched(words, 2, strict=False):
-                if not (number.isdigit() and offset.isdigit()):
+            # Pairs of object number and offset, up to the first word that is no number.
+            # pypdf reads them a byte at a time, and the steps are kept: it reads on into
+            # the objects where they start with digits, and at the end of the data it steps
+            # back a byte, so a last number without an offset gets its own last digit.
+            while True:
+                number = read_until_whitespace(header, _MAXIMUM_PART_LENGTH, self.strict)
+                if not number.isdigit():
+                    break
+                skip_over_whitespace(header)
+                header.seek(-1, 1)
+                offset = read_until_whitespace(header, _MAXIMUM_PART_LENGTH, self.strict)
+                if not offset.isdigit():
                     break
                 self.xref_objStm[int(number)] = (objects[index][0], int(offset))
                 count += 1
