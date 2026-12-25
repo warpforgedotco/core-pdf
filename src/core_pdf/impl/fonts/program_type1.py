@@ -29,6 +29,10 @@ CHARSTRING_RE = re.compile(rb"/([^\s/]+)\s+(\d+)\s+(?:RD|-\|)[ \t\r\n]")
 MAX_SUBROUTINES = 4096
 
 
+# The glyphs one seac draws: its base and its accent.
+SEAC_COMPONENTS = 2
+
+
 def type1_charstring_data(encrypted: bytes, len_iv: int) -> bytes:
     if len_iv == -1:
         return encrypted
@@ -147,6 +151,9 @@ class Type1FontProgram(GlyphProgram):
         has at bchar and achar, the accent moved by adx - asb + the composite's side
         bearing and by ady). A component's own ``seac`` is not followed, as FreeType
         refuses one: glyphs that each name the next twice would run 2^depth charstrings.
+        Only the glyph's first ``seac`` is drawn, as it ends a glyph for FreeType: a
+        charstring of thousands, each of two long glyphs, would be drawn in full. So a
+        glyph is at most three charstrings, each within its own operator limit.
         """
         top = True
 
@@ -155,6 +162,19 @@ class Type1FontProgram(GlyphProgram):
             recording = self.record(name)
             if top:
                 top = False
+                components = [
+                    index
+                    for index, operation in enumerate(recording)
+                    if operation[0] == "addComponent"
+                ]
+                if len(components) > SEAC_COMPONENTS:
+                    report(MALFORMED, "glyph", "a glyph has a second seac, which was not drawn")
+                    first = components[SEAC_COMPONENTS]
+                    recording = recording[:first] + [
+                        operation
+                        for operation in recording[first:]
+                        if operation[0] != "addComponent"
+                    ]
                 return recording
             own = [operation for operation in recording if operation[0] != "addComponent"]
             if len(own) != len(recording):

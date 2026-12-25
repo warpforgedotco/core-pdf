@@ -13,6 +13,8 @@ the page's origin, so a unit of the font is a point of the page and a pixel of t
   contour must start there in Python and in the kernel, and the page must paint it there.
 - An accent or base that is itself a seac is not followed: its own outline is drawn, and a
   diagnostic of glyph says that the rest was left out.
+- A glyph's second seac is not drawn, with a diagnostic of glyph: a charstring of thousands
+  would otherwise draw two glyphs for each.
 
 uv run --all-packages python scripts/check_type1_glyphs.py
 """
@@ -258,6 +260,19 @@ def main() -> int:
             },
             "Aacute",
             [(20, 0)],
+            {("malformed", "glyph")},
+            False,
+        ),
+        # Only the first seac of a glyph: the grave of the second would be at (190, 150).
+        (
+            "two seacs",
+            {
+                **base,
+                "grave": triangle(30, 500, HSBW),
+                "Aacute": charstring(70, 500, HSBW, *composite, 30, 120, 150, A, GRAVE, SEAC),
+            },
+            "Aacute",
+            [(20, 0), (30 + 360, 250)],
             {("malformed", "glyph")},
             False,
         ),
