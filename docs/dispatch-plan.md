@@ -198,7 +198,7 @@ A TJ array holds 12.7 strings on average (18,751 `PdfString`s for 1,472 TJs).
 | x-ray | `_XrayCapture`, `_DrawingsProbe` (TextState) | n/a | all 19 | yes | BT Tj TJ ' " (the probe skips text); `paint_path` |
 | pypdf, llama_index | (not this loop: `PypdfTextWalker`) | — | — | — | — |
 
-The scanner also runs, per operator, `name not in keep_paint` / `line_moving` / `keep_layout`, which
+The scanner also runs, per operator, `name not in keep_paint` / `keep_layout`, which
 clears `state.shared_glyph_paint` and `state.text_layout` through Python `setattr`. Every colour and
 graphics-state operator drops the text layout, so core rebuilds it for every string:
 `new_text_layout` is 4.4–4.6% of core warn-report.

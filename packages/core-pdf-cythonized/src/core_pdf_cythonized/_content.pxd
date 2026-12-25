@@ -49,9 +49,8 @@ cdef enum:
 # What the dispatch loop does to the glyph paint and text layout before a handler.
 cdef enum:
     CLEAR_PAINT = 0
-    RESET_LINE_STYLE = 1
-    CLEAR_LAYOUT = 2
-    KEEP_LAYOUT = 3
+    CLEAR_LAYOUT = 1
+    KEEP_LAYOUT = 2
 
 cdef extern from *:
     """

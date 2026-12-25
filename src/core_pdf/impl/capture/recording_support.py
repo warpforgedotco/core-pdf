@@ -346,7 +346,7 @@ GLYPH_PAINT_KEEPING_OPERATORS = frozenset(
 )
 
 
-TEXT_LAYOUT_KEEPING_OPERATORS = frozenset(("Tj", "TJ", "TL", "Tw"))
-
-
-LINE_MOVING_OPERATORS = frozenset(("Td", "TD", "T*", "'"))
+# Showing text, the leading and the word space leave a string's layout and style as they
+# were, and so does a move to another line: a style holds the text matrix's linear part, not
+# where its line starts.
+TEXT_LAYOUT_KEEPING_OPERATORS = frozenset(("Tj", "TJ", "TL", "Tw", "Td", "TD", "T*", "'"))

@@ -314,7 +314,6 @@ def new_layout_style(
             ("layout_form_id", self.layout_form_id),
             ("text_matrix", (A, B, C, D)),
             ("text_render_mode", graphics.render_mode),
-            ("line_matrix_origin", (self.line_matrix.e, self.line_matrix.f)),
             ("horizontal_scale", graphics.horizontal_scale),
             ("char_space", graphics.char_space),
             ("text_rise", layout.rise),

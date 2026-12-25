@@ -75,7 +75,6 @@ if TYPE_CHECKING:
 from core_pdf.impl.capture import image_painting, paint_sources, path_painting, text_painting
 from core_pdf.impl.capture.recording_support import (
     GLYPH_PAINT_KEEPING_OPERATORS,
-    LINE_MOVING_OPERATORS,
     MASK_KEYED_FIELDS,
     NO_MARKS,
     TEXT_LAYOUT_KEEPING_OPERATORS,
@@ -188,7 +187,6 @@ def cached_native_operators(
     return NativeOperators(
         operators,
         GLYPH_PAINT_KEEPING_OPERATORS,
-        LINE_MOVING_OPERATORS,
         TEXT_LAYOUT_KEEPING_OPERATORS,
         gray,
         rgb,
@@ -303,7 +301,6 @@ class CaptureStreamExecutor(ContentStreamExecutor):
             state,
             frame.depth,
             GLYPH_PAINT_KEEPING_OPERATORS,
-            LINE_MOVING_OPERATORS,
             TEXT_LAYOUT_KEEPING_OPERATORS,
         )
 
