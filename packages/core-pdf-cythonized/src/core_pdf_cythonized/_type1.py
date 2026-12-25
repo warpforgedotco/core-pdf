@@ -632,7 +632,13 @@ def execute(
         s.operators += 1
         if s.operators > T1_MAX_OPERATORS:
             return T1_DECLINE
-        if op == 1 or op == 3 or op == 1200 or op == 1201 or op == 1202 or op == 1207:
+        if op == 1 or op == 3 or op == 1200 or op == 1201 or op == 1202:
+            s.sp = 0
+        elif op == 1207:
+            # sbw: the current point becomes (sbx, sby), as Type1Outline sets it.
+            if s.sp == 4:
+                s.x = s.stack[0]
+                s.y = s.stack[1]
             s.sp = 0
         elif op == 4:
             if s.flexing:

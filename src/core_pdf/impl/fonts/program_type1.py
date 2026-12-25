@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Sequence
 
 from core_pdf.impl.adobe_fonts.type1 import program
 from core_pdf.impl.adobe_fonts.type1.program import binary_entries, eexec_ciphertext
-from core_pdf.impl.base.diagnostics import MALFORMED, report_unreported, reported
+from core_pdf.impl.base.diagnostics import MALFORMED, report, report_unreported, reported
 from core_pdf.impl.base.types import Rectangle
-from core_pdf.impl.fonts.outline_pens import BoundsSink, Recording, Type1Outline, draw_decomposed
+from core_pdf.impl.fonts.outline_pens import (
+    BoundsSink,
+    Operation,
+    Recording,
+    Type1Outline,
+    draw_decomposed,
+)
 from core_pdf.impl.fonts.program_base import GlyphNaming, GlyphProgram
 from core_pdf.impl.fonts.program_truetype import recording_to_contours
 from core_pdf.impl.fonts.raster_kernel import Contours, Point, transform_contours
@@ -115,9 +122,7 @@ class Type1FontProgram(GlyphProgram):
             if compiled is not None:
                 return compiled or None
             sink = BoundsSink()
-            draw_decomposed(
-                self.record, glyph_name, normalizing, sink, self.charstring_data.__contains__
-            )
+            self.draw(glyph_name, normalizing, sink)
             bounds = sink.bounds
             if bounds is None:
                 return None
@@ -134,8 +139,31 @@ class Type1FontProgram(GlyphProgram):
     def record(self, glyph_name: str) -> Recording:
         return Type1Outline(self.subr_data).record(self.charstring_data[glyph_name])
 
+    def draw(
+        self, glyph_name: str, transform: Sequence[float] | None, emit: Callable[[Operation], None]
+    ) -> None:
+        """Draw a glyph through ``transform`` into ``emit``, the base and the accent of a
+        ``seac`` in place (Adobe Type 1 Font Format, seac: the two glyphs StandardEncoding
+        has at bchar and achar, the accent moved by adx - asb + the composite's side
+        bearing and by ady). A component's own ``seac`` is not followed, as FreeType
+        refuses one: glyphs that each name the next twice would run 2^depth charstrings.
+        """
+        top = True
+
+        def record(name: str) -> Recording:
+            nonlocal top
+            recording = self.record(name)
+            if top:
+                top = False
+                return recording
+            own = [operation for operation in recording if operation[0] != "addComponent"]
+            if len(own) != len(recording):
+                report(MALFORMED, "glyph", "a seac glyph names a seac glyph, which was not drawn")
+            return own
+
+        draw_decomposed(record, glyph_name, transform, emit, self.charstring_data.__contains__)
+
     def glyph_contours(self, glyph_name: str) -> tuple[tuple[Point, ...], ...]:
-        # seac components are recorded but not drawn: a seac glyph's contours are its own.
         if glyph_name not in self.charstring_data:
             glyph_name = ".notdef"
         if glyph_name not in self.charstring_data:
@@ -147,7 +175,10 @@ class Type1FontProgram(GlyphProgram):
             )
             if compiled is not None:
                 return compiled
-            contours = recording_to_contours(self.record(glyph_name))
+            # The kernel declines a seac glyph: its base and accent are drawn here.
+            recording: Recording = []
+            self.draw(glyph_name, None, recording.append)
+            contours = recording_to_contours(recording)
             return transform_contours(contours, self.font_matrix)
         except Exception:
             report_unreported(
