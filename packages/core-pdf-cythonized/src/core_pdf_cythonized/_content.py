@@ -37,7 +37,6 @@ from cython.cimports.core_pdf_cythonized._content import (
     PATH_RE,
     PATH_V,
     PATH_Y,
-    RESET_LINE_STYLE,
     PyList_SetSlice,
     PyOS_string_to_double,
     new_slots2,
@@ -249,15 +248,7 @@ class NativeOperators:
     matrix_type: object
 
     def __init__(
-        self,
-        operators,
-        keep_paint: frozenset,
-        line_moving: frozenset,
-        keep_layout: frozenset,
-        gray,
-        rgb,
-        cmyk,
-        matrix_type,
+        self, operators, keep_paint: frozenset, keep_layout: frozenset, gray, rgb, cmyk, matrix_type
     ):
         i: cython.int
         op: cython.int
@@ -278,8 +269,6 @@ class NativeOperators:
             self.enabled[op] = True
             if name not in keep_paint:
                 self.action[op] = CLEAR_PAINT
-            elif name in line_moving:
-                self.action[op] = RESET_LINE_STYLE
             elif name not in keep_layout:
                 self.action[op] = CLEAR_LAYOUT
             else:
@@ -591,10 +580,6 @@ class ContentScanner:
         if action == CLEAR_PAINT:
             state.shared_glyph_paint = None
             state.text_layout = None
-        elif action == RESET_LINE_STYLE:
-            layout = state.text_layout
-            if layout is not None:
-                layout.style = None
         elif action == CLEAR_LAYOUT:
             state.text_layout = None
 
@@ -1149,7 +1134,6 @@ class ContentScanner:
         state,
         depth,
         keep_paint: typing.Optional[frozenset],
-        line_moving: typing.Optional[frozenset],
         keep_layout: typing.Optional[frozenset],
     ):
         """Scan and dispatch operations until a handler returns a child frame.
@@ -1163,7 +1147,6 @@ class ContentScanner:
         operands: object
         handler: object
         child: object
-        layout: object
         while True:
             self.cursor = lexer.pos
             try:
@@ -1189,10 +1172,6 @@ class ContentScanner:
             if name not in keep_paint:
                 state.shared_glyph_paint = None
                 state.text_layout = None
-            elif name in line_moving:
-                layout = state.text_layout
-                if layout is not None:
-                    layout.style = None
             elif name not in keep_layout:
                 state.text_layout = None
             try:

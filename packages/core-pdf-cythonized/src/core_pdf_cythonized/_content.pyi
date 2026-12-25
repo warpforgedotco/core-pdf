@@ -10,7 +10,6 @@ class NativeOperators:
         self,
         operators: Set[str],
         keep_paint: frozenset[str],
-        line_moving: frozenset[str],
         keep_layout: frozenset[str],
         gray: Any,
         rgb: Any,
@@ -47,6 +46,5 @@ class ContentScanner:
         state: Any,
         depth: int,
         keep_paint: frozenset[str],
-        line_moving: frozenset[str],
         keep_layout: frozenset[str],
     ) -> Any: ...
