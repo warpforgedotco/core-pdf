@@ -14,7 +14,12 @@ from core_pdf.impl.base.exceptions import ExtractionScope, PdfParseError
 from core_pdf.impl.base.geometry import clamp01, normalize_rect, rect_tuple
 from core_pdf.impl.base.raw_records import RawAnnotation, RawLink
 from core_pdf.impl.base.values import parse_text_string
-from core_pdf.impl.capture.program import DEFAULT_CAPTURE, CaptureOptions, PageProgram
+from core_pdf.impl.capture.program import (
+    DEFAULT_CAPTURE,
+    RENDER_CAPTURE,
+    CaptureOptions,
+    PageProgram,
+)
 from core_pdf.impl.capture.recording import TextState
 from core_pdf.impl.recovery.resolver import resolve_resource_dict
 from core_pdf.impl.spec.s_07_content.streams import ContentStreamFrame
@@ -624,7 +629,9 @@ class PdfPage:
             with suppress(ValueError):
                 fields = tuple(self.get_fields())
         annotations = tuple(self.get_annotations()) if options.include_annotations else None
-        program = self.get_page_program(fields=fields, annotations=annotations or None)
+        program = self.get_page_program(
+            fields=fields, annotations=annotations or None, options=RENDER_CAPTURE
+        )
         return compose_page(
             self,
             options,

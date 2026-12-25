@@ -16,7 +16,6 @@ from core_pdf.impl.render.model import (
     DEFAULT_MITER_LIMIT,
     ControlItem,
     DisplayItem,
-    DisplayListItem,
     GlyphRunItem,
     GroupBeginItem,
     ImagePaintItem,
@@ -111,7 +110,7 @@ def image_quad(data: dict[str, Any]) -> tuple[tuple[float, float], ...] | None:
 
 class PlainFillScan:
     """How far plain_fill_members_box has read an open group's members: up to end, all
-    of them plain fills or text, their boxes' union x0, y0, x1, y1 when found."""
+    of them plain fills, their boxes' union x0, y0, x1, y1 when found."""
 
     __slots__ = ("end", "found", "x0", "y0", "x1", "y1")
 
@@ -145,14 +144,11 @@ class PlainFillScan:
 def plain_fill_members_box(
     items: list[DisplayItem], scan: PlainFillScan
 ) -> tuple[bool, tuple[float, float, float, float] | None]:
-    """Whether every member of a group, items from the scan's start on, is a plain fill
-    or text, and then the union of the fills' boxes; the scan holds what was already
-    read of them."""
+    """Whether every member of a group, items from the scan's start on, is a plain fill,
+    and then the union of the fills' boxes; the scan holds what was already read of
+    them."""
     for index in range(scan.end, len(items)):
         item = items[index]
-        if type(item) is DisplayListItem and item.kind == "text":
-            scan.end += 1
-            continue
         if type(item) is GlyphRunItem:
             # Each of its glyphs is a plain fill of a finite box.
             for bx0, by0, bx1, by1 in item.bboxes:
@@ -200,7 +196,6 @@ class DisplayList:
         "run_glyphs",
         "open_run_key",
         "open_run_index",
-        "run_tail",
     )
 
     width: float
@@ -232,13 +227,11 @@ class DisplayList:
         # One for each open group: how far its members are known to be plain fills.
         self.open_group_scans: list[PlainFillScan] = []
         # The glyph run the next glyph of open_run_key's style joins, at open_run_index in
-        # items, while only text items follow it there: while run_tail is len(items);
-        # run_glyphs is its list, which takes a glyph's seqno, box, outline arrays and
-        # matrix.
+        # items, while it is the last of them; run_glyphs is its list, which takes a
+        # glyph's seqno, box, outline arrays and matrix.
         self.run_glyphs: list[Any] = []
         self.open_run_key: object = None
         self.open_run_index = -1
-        self.run_tail = -1
 
     def __repr__(self) -> str:
         return (
@@ -416,15 +409,7 @@ class DisplayList:
             )
             return
         self.track_group_boundary(kind, data)
-        items = self.items
-        if kind == "text":
-            scans = self.open_group_scans
-            if scans and scans[-1].end == len(items):
-                # plain_fill_members_box passes over text.
-                scans[-1].end += 1
-            if self.run_tail == len(items):
-                self.run_tail += 1
-        items.append(display_item(kind, seqno, data))
+        self.items.append(display_item(kind, seqno, data))
 
     def append_text_group(self, seqno: int, *, knockout: bool) -> None:
         """append("group-begin", ...) for a text object's or glyph's group: non-isolated,
@@ -444,17 +429,6 @@ class DisplayList:
         """append("group-end", seqno)."""
         self.track_group_boundary("group-end", {})
         self.items.append(ControlItem("group-end", seqno))
-
-    def append_text(self, seqno: int, **data: Any) -> None:
-        """append("text", seqno, **data), for data without a graphics_soft_mask."""
-        items = self.items
-        scans = self.open_group_scans
-        if scans and scans[-1].end == len(items):
-            scans[-1].end += 1
-        if self.run_tail == len(items):
-            # A glyph run stays open past text, which paints nothing.
-            self.run_tail += 1
-        items.append(DisplayListItem("text", seqno, data))
 
     def append_plain_fill(
         self, item: PathPaintItem, bx0: float, by0: float, bx1: float, by1: float
@@ -495,7 +469,6 @@ class DisplayList:
         self.open_run_key = key
         self.open_run_index = len(items)
         items.append(run)
-        self.run_tail = len(items)
 
     def append_captured_drawing(self, drawing: CapturedDrawing) -> None:
         if not drawing.paints:

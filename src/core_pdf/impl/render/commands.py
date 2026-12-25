@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from core_pdf.impl.base.glyphs import GlyphObservation, GlyphStyle
-from core_pdf.impl.base.runs import TextRun
 from core_pdf.impl.capture.program import CapturedProgram, PageCommand
 from core_pdf.impl.capture.records import (
     CapturedDrawing,
@@ -214,25 +213,11 @@ class ProgramLowering:
                         self.display_list.append_group_end(command.seqno)
                     self.glyph_scope_depth -= 1
 
-    def lower_text_run(self, run: TextRun) -> None:
-        if not self.include_text:
-            return
-        self.display_list.append_text(
-            run.seqno,
-            text=run.text,
-            bbox=(run.x0, run.y0, run.x1, run.y1),
-            font_name=run.font_name,
-            font_size=run.font_size,
-            visible=run.visible,
-            fill_color=run.fill_color,
-            rotation_angle=run.rotation_angle,
-        )
-
     def lower_glyph(self, glyph: GlyphObservation) -> None:
         self.lower_glyphs((glyph,), 0)
 
     def lower_glyphs(self, commands: tuple[PageCommand, ...], index: int) -> int:
-        """Lower the glyph at commands[index] and the glyphs and text runs that follow it;
+        """Lower the glyph at commands[index] and the glyphs that follow it;
         return the index of the first other command after them, len(commands) if none.
 
         Each glyph whose outline the font gives becomes a path item; glyphs in a clipping
@@ -334,7 +319,7 @@ class ProgramLowering:
                                         held = PLAIN_FILL
                                     elif (
                                         display_list.open_run_key is lowering
-                                        and display_list.run_tail == len(items)
+                                        and display_list.open_run_index == len(items) - 1
                                     ):
                                         # Its item would differ from the run's first only
                                         # in these four. The open group's scan is the one
@@ -382,41 +367,33 @@ class ProgramLowering:
                 if glyph_group_open:
                     display_list.append_group_end(seqno)
             index += 1
-            while True:
-                if (
-                    lowering.batched
-                    and display_list.open_run_key is lowering
-                    and display_list.run_tail == len(items)
-                    and not text.group_pending
-                    and (text.group_open or not explicit_boundaries)
-                ):
-                    # A glyph of this style that paints its outline now would join the
-                    # open run above: no group to open, no clip, and an item that differs
-                    # from the run's first only in what the run holds for each glyph. The
-                    # kernel adds such glyphs to the run, up to the first command it leaves
-                    # to this loop; the open group's scan, if it has read the run, takes
-                    # their boxes in.
-                    index, box = extend_glyph_run(
-                        commands,
-                        index,
-                        GlyphObservation,
-                        style,
-                        lowering.outline_arrays,
-                        display_list.run_glyphs,
-                    )
-                    if box is not None and scans and scans[-1].end > display_list.open_run_index:
-                        scans[-1].widen(*box)
-                if index == count:
-                    return index
-                command = commands[index]
-                # A text run's item comes between its glyphs' items, and leaves a run open.
-                if type(command) is not TextRun:
-                    break
-                self.lower_text_run(command)
-                index += 1
-            if type(command) is not GlyphObservation:
+            if (
+                lowering.batched
+                and display_list.open_run_key is lowering
+                and display_list.open_run_index == len(items) - 1
+                and not text.group_pending
+                and (text.group_open or not explicit_boundaries)
+            ):
+                # A glyph of this style that paints its outline now would join the open
+                # run above: no group to open, no clip, and an item that differs from the
+                # run's first only in what the run holds for each glyph. The kernel adds
+                # such glyphs to the run, up to the first command it leaves to this loop;
+                # the open group's scan, if it has read the run, takes their boxes in.
+                index, box = extend_glyph_run(
+                    commands,
+                    index,
+                    GlyphObservation,
+                    style,
+                    lowering.outline_arrays,
+                    display_list.run_glyphs,
+                )
+                if box is not None and scans and scans[-1].end > display_list.open_run_index:
+                    scans[-1].widen(*box)
+            if index == count:
                 return index
-            glyph = command
+            glyph = commands[index]
+            if type(glyph) is not GlyphObservation:
+                return index
 
     def append_glyph_bitmap(self, glyph: GlyphObservation) -> None:
         bitmap = glyph.resolved_bitmap()
@@ -480,7 +457,6 @@ class ProgramLowering:
 
 COMMAND_LOWERINGS: dict[type, Callable[[ProgramLowering, Any], None]] = {
     CapturedTextBoundary: ProgramLowering.lower_boundary,
-    TextRun: ProgramLowering.lower_text_run,
     GlyphObservation: ProgramLowering.lower_glyph,
     CapturedDrawing: ProgramLowering.lower_drawing,
     CapturedInlineImage: ProgramLowering.lower_inline_image,
