@@ -374,7 +374,7 @@ documented next to their strict implementations. Spec reports malformed input ra
 than repairing it, except where a referenced standard prescribes a fallback, and it is
 not a complete conformance validator.
 
-Core requires `core-pdf-cythonized>=0.1.8,<0.2.0`, which carries compiled kernels with
+Core requires `core-pdf-cythonized>=0.1.9,<0.2.0`, which carries compiled kernels with
 no pure-Python fallback, so core needs a wheel for the target platform or a C compiler at
 install time. The referenced-standard kernels for the PostScript calculator, JBIG2,
 ciphers and PDF MAC, and the Adobe font formats with their CMap data ship inside

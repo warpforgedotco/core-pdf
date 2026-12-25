@@ -117,10 +117,16 @@ Features a version introduced, which core reads whatever version a document decl
 | PDF 1.4 | the standard separable blend modes | ISO 32000-2 11.3.5.2 (Separable blend modes) | `core_pdf.impl.spec.s_11_transparency.blend.separable_blend` |
 | PDF 1.5 | E of a structure element or Span property list expands the abbreviation it holds | ISO 32000-2 14.9.5 (Expansion of abbreviations and acronyms) | `core_pdf.impl.spec.s_14_structure.expansions.expansion_text` |
 | PDF 1.5 | IRT names the annotation this one replies to (RT R) or is grouped with (RT Group) | ISO 32000-2 12.5.6.2 (Markup annotations) | `core_pdf.impl.spec.s_07_document.markup_annotations.reply_relation` |
+| PDF 1.5 | a membership dictionary is visible by its policy P over the states of its OCGs | ISO 32000-2 8.11.2.2 (Optional content membership dictionaries) | `core_pdf.impl.spec.s_08_graphics.optional_content.membership_visible` |
+| PDF 1.5 | an OC marked-content sequence belongs to what its Properties resource refers to | ISO 32000-2 8.11.3.2 (Optional content in content streams) | `core_pdf.impl.spec.s_07_content.interpreter.marked_content_layer` |
+| PDF 1.5 | content belonging to a group that is off, or to a membership that is false, is hidden | ISO 32000-2 8.11.3 (Making graphical content optional) | `core_pdf.impl.spec.s_08_graphics.optional_content.content_hidden` |
+| PDF 1.5 | the default configuration turns groups on or off by BaseState, then ON, then OFF | ISO 32000-2 8.11.4.3 (Optional content configuration dictionaries) | `core_pdf.impl.document.navigation.build_oc_hidden_layers` |
 | PDF 1.6 | Desc, a file specification's description | ISO 32000-2 7.11.3 (File specification dictionaries) | `core_pdf.impl.spec.s_07_document.file_specification.file_specification_strings` |
+| PDF 1.6 | a visibility expression combines the states of groups with And, Or and Not | ISO 32000-2 8.11.2.2 (Optional content membership dictionaries) | `core_pdf.impl.spec.s_08_graphics.optional_content.expression_visible` |
 | PDF 1.7 | UF, a file name as a text string | ISO 32000-2 7.11.3 (File specification dictionaries) | `core_pdf.impl.spec.s_07_document.file_specification.file_specification_strings` |
 | PDF 2.0 | AF, an object's associated files | ISO 32000-2 14.13 (Associated files) | `core_pdf.impl.spec.s_14_structure.associated_files.associated_file_specifications` |
 | PDF 2.0 | AFRelationship, how an associated file relates to its object; Unspecified by default | ISO 32000-2 7.11.3 (File specification dictionaries) | `core_pdf.impl.spec.s_14_structure.associated_files.associated_file_relationship` |
+| PDF 2.0 | An inline image's L or Length is the length of its data between ID and EI. | ISO 32000-2 8.9.7 (Inline images) | `core_pdf.impl.spec.s_07_content.inline_images.inline_image_counted_length` |
 | PDF 2.0 | black point compensation (UseBlackPtComp) | ISO 32000-2 8.6.5.9 (Use of black point compensation) | `core_pdf.impl.spec.s_08_graphics.color_rendering.parse_black_point_compensation` |
 | PDF 2.0 | revision 6 password hash (Algorithm 2.B) | ISO 32000-2 7.6.4.3.4 (Algorithm 2.B: Computing a hash (revision 6 and later)) | `core_pdf.impl.spec.s_07_security.standard.r6_password_hash` |
 | PDF 2.0 | structure namespaces and RoleMapNS | ISO 32000-2 14.7.4 (Namespaces) | `core_pdf.impl.spec.s_14_structure.roles.resolve_namespace` |
@@ -241,6 +247,7 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - 8.9.3 (Sample representation) `core_pdf.impl.spec.samples`: unpacking rows of 1-, 2- and 4-bit samples
 - 8.9.5 (Image dictionaries) `core_pdf.impl.spec.s_08_graphics.image_spec`: image dictionaries: their entries, Decode arrays and soft masks
 - 8.9.7 (Inline images) `core_pdf.impl.spec.s_07_content.inline_images`: inline images: the BI dictionary, its abbreviations, and the data up to EI
+- 8.11 (Optional content) `core_pdf.impl.spec.s_08_graphics.optional_content`: optional content, and whether what belongs to it is visible
 - 9 (Text) `core_pdf.impl.spec.s_09_fonts.service`: the font interface the content interpreter decodes and advances text with
 - 9.4.4 (Text space details) `core_pdf.impl.spec.s_09_fonts.metrics`: glyph displacement, and the widths of the standard 14 fonts
 - 9.5 (Introduction to font data structures) `core_pdf.impl.spec.s_09_fonts.dictionaries`: font dictionaries: Type 0 descendants, descriptors and font files
@@ -331,6 +338,12 @@ its behaviour for them; `core-pdf-validate` checks conformance with veraPDF.
 - 8.9.5.3 (Image interpolation) `core_pdf.impl.render.raster_images.image_interpolates`: Interpolate asks for an image drawn larger than its samples to be smoothed
 - 8.9.6.2 (Stencil masking) `core_pdf.impl.render.raster_images.image_interpolates`: an interpolated stencil mask smooths the mask's edges, not the painted colour
 - 8.9.6.3 (Explicit masking) `core_pdf.impl.graphics.images.decode_explicit_mask`: an image's Mask stream is an image mask whose painted samples are the image's own
+- 8.9.7 (Inline images) `core_pdf.impl.spec.s_07_content.inline_images.inline_image_counted_length`: An inline image's L or Length is the length of its data between ID and EI.
+- 8.11.2.2 (Optional content membership dictionaries) `core_pdf.impl.spec.s_08_graphics.optional_content.expression_visible`: a visibility expression combines the states of groups with And, Or and Not
+- 8.11.2.2 (Optional content membership dictionaries) `core_pdf.impl.spec.s_08_graphics.optional_content.membership_visible`: a membership dictionary is visible by its policy P over the states of its OCGs
+- 8.11.3 (Making graphical content optional) `core_pdf.impl.spec.s_08_graphics.optional_content.content_hidden`: content belonging to a group that is off, or to a membership that is false, is hidden
+- 8.11.3.2 (Optional content in content streams) `core_pdf.impl.spec.s_07_content.interpreter.marked_content_layer`: an OC marked-content sequence belongs to what its Properties resource refers to
+- 8.11.4.3 (Optional content configuration dictionaries) `core_pdf.impl.document.navigation.build_oc_hidden_layers`: the default configuration turns groups on or off by BaseState, then ON, then OFF
 - 9.3.6 (Text rendering mode) `core_pdf.impl.capture.text_painting.glyph_paint`: stroked text takes the line width and the other stroke parameters in user space
 - 9.3.6 (Text rendering mode) `core_pdf.impl.capture.text_painting.glyph_paint`: text painted with a pattern colour shows the pattern through the glyphs
 - 9.6.5.1 (General) `core_pdf.impl.spec.s_09_fonts.descriptor_flags.standard_symbolic_font`: Table 112: an unembedded symbolic font defaults to its built-in encoding
