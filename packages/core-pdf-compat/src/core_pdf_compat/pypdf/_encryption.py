@@ -6,7 +6,12 @@ import logging
 from enum import Enum, IntEnum
 from typing import Any
 
-from core_pdf.impl.spec.s_07_security.standard import StandardSecurityHandler, saslprep
+from core_pdf.impl.base.types import PdfString
+from core_pdf.impl.spec.s_07_security.standard import (
+    PASSWORD_PADDING,
+    StandardSecurityHandler,
+    saslprep,
+)
 lazy from core_pdf.impl.spec.s_07_security.output import (
     ALGORITHMS,
     NewEncryption,
@@ -109,14 +114,22 @@ class Encryption:
         user = self._encode_password(user_password, strict=strict)
         owner = self._encode_password(owner_password, strict=strict) if owner_password else user
         name = next(key for key, value in ALGORITHMS.items() if value[:3] == self.algorithm.value)
-        permissions = int(self.P)
-        if self.R == 2:
-            # Revision 2 gives bits 9 to 12 no meaning, and a conforming file sets them: core
-            # writes no other, where pypdf writes the flags as given.
-            permissions |= 0xF00
-        request = NewEncryption(user, owner, name, permissions)
+        # pypdf writes the flags as given, as an unsigned number: no reserved bit is set
+        # or cleared for it.
+        permissions = (int(self.P) + 0x100000000) % 0x100000000
+        request = NewEncryption(user, owner, name, permissions, conforming_permissions=False)
         self.handler = create_security_handler(request, self.id1_entry)
-        return encryption_dictionary(self.handler.config)
+        written = encryption_dictionary(self.handler.config)
+        written["P"] = permissions
+        if self.R in (3, 4):
+            # The 16 bytes after the hash are arbitrary: pypdf's are the padding string's.
+            user_entry = self.handler.config.user_entry[:16] + PASSWORD_PADDING[:16]
+            written["U"] = PdfString(user_entry, is_literal=False)
+        # In the order pypdf writes its entries.
+        order = ("V", "R", "Length", "P", "Filter", "O", "U", "CF", "StmF", "StrF", "OE", "UE")
+        entry = {key: written[key] for key in order if key in written}
+        entry.update(written)
+        return entry
 
 
 # Ported from pypdf 7.4.2's Encryption.read and its helpers, under pypdf's BSD-style

@@ -52,6 +52,9 @@ class NewEncryption:
     algorithm: str = "AES-256"
     permissions: int = ALL_PERMISSIONS
     encrypt_metadata: bool = field(default=True, repr=False)
+    # False writes the permissions as given, their low 32 bits, for a caller that must
+    # write the /P another writer does: reserved bits are then the caller's to set.
+    conforming_permissions: bool = field(default=True, repr=False)
 
 
 def create_security_handler(request: NewEncryption, document_id: bytes) -> StandardSecurityHandler:
@@ -59,7 +62,10 @@ def create_security_handler(request: NewEncryption, document_id: bytes) -> Stand
     if request.algorithm not in ALGORITHMS:
         raise ValueError(f"Algorithm '{request.algorithm}' NOT supported")
     version, revision, length_bits, method = ALGORITHMS[request.algorithm]
-    permissions = output_permissions(request.permissions, version, revision)
+    if request.conforming_permissions:
+        permissions = output_permissions(request.permissions, version, revision)
+    else:
+        permissions = request.permissions & 0xFFFFFFFF
     owner_password = request.owner_password or request.user_password
     crypt_filters = {} if method is None else {"StdCF": method}
     filter_name = "Identity" if method is None else "StdCF"

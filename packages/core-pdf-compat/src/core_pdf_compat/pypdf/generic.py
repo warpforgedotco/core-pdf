@@ -901,14 +901,14 @@ class IndirectObject(PdfObject):
         return str(self.get_object())
 
     def __getattr__(self, name: str) -> Any:
-        if name.startswith("__"):
-            raise AttributeError(name)
+        # Any name, as in pypdf: so a reference made without its attributes, as unpickling
+        # makes one, looks itself up without end and raises RecursionError.
         try:
             return getattr(self._get_object_with_check(), name)
-        except AttributeError:
+        except AttributeError as exception:
             raise AttributeError(
                 f"No attribute {name} found in IndirectObject or pointed object"
-            ) from None
+            ) from exception
 
     def __float__(self) -> float:
         return float(self.get_object())

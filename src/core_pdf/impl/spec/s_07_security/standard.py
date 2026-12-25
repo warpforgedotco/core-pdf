@@ -95,6 +95,8 @@ class StandardSecurityHandler:
     config: StandardSecurityConfig
     file_key: bytes = field(repr=False)
     password_kind: PasswordKind = field(default="user", repr=False)
+    # False for a file read although its /Perms does not match its /P.
+    permissions_valid: bool = field(default=True, repr=False)
 
     def crypt_method(self, attrs: PdfDict | None, name: str | None) -> CryptMethod | None:
         config = self.config
@@ -204,6 +206,7 @@ def create_standard_security_handler(
     password: str | bytes = "",
     *,
     conforming_permissions: bool = True,
+    verify_permissions: bool = True,
 ) -> StandardSecurityHandler:
     """The handler of the encryption dictionary params, authenticated with password.
 
@@ -211,6 +214,10 @@ def create_standard_security_handler(
     permission revision 3 added. The permissions enter the key as they are written
     whichever revision wrote them, so a reader that only decrypts need not refuse a file
     over it, and passes False.
+
+    A /Perms that does not match /P means the permissions were altered, and the file is
+    refused. With verify_permissions False it is read, and the handler says so in
+    permissions_valid: for a caller that must read what another reader reads.
     """
     filter_name = decoded_name(params.get("Filter"))
     if filter_name is None:
@@ -242,9 +249,10 @@ def create_standard_security_handler(
     if authenticated is None:
         raise PdfPasswordError("Incorrect password")
     file_key, password_kind = authenticated
-    if config.revision >= 5 and not validate_permissions(config, file_key):
+    permissions_valid = config.revision < 5 or validate_permissions(config, file_key)
+    if not permissions_valid and verify_permissions:
         raise PdfInvalidPermissionsError("Invalid encryption permissions", password_kind)
-    return StandardSecurityHandler(config, file_key, password_kind)
+    return StandardSecurityHandler(config, file_key, password_kind, permissions_valid)
 
 
 def parse_config(

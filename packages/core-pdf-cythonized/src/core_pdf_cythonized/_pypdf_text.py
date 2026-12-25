@@ -164,14 +164,15 @@ def is_digit(c: cython.uchar) -> cython.bint:
 def irregular_strings(data: bytes) -> bool:
     """Whether pypdf's parser reads this content otherwise than core's lexer.
 
-    True for a literal string with a carriage return, a backslash before a line end, before
-    a character pypdf has no escape for or before an octal code above 255, for a hexadecimal
-    string with a character that is neither a digit nor white-space, for data that ends
-    inside a string, an array or a dictionary, for a delimiter that closes nothing, and for
-    a token starting with a character that starts no operator, number or name. pypdf keeps
-    the carriage return and those backslashes, and raises for the others; core reads all of
-    them by ISO 32000-2 7.2 and 7.3.4. It may be True for content both read alike: an inline
-    image's data has any bytes.
+    True for a literal string with a carriage return, a backslash before a character pypdf
+    has no escape for or before an octal code above 255, a backslash before a line end that
+    another line end follows, for a hexadecimal string with a character that is neither a
+    digit nor white-space, for data that ends inside a string, an array or a dictionary, for
+    a delimiter that closes nothing, and for a token starting with a character that starts
+    no operator, number or name. pypdf keeps the carriage return and those backslashes,
+    drops any two line ends after a backslash where core drops one line end, and raises for
+    the others; core reads all of them by ISO 32000-2 7.2 and 7.3.4. It may be True for
+    content both read alike: an inline image's data has any bytes.
     """
     b: cython.p_const_uchar = cython.cast(cython.p_const_uchar, PyBytes_AS_STRING(data))
     n: cython.Py_ssize_t = len(data)
@@ -225,6 +226,13 @@ def irregular_strings(data: bytes) -> bool:
                             and 0x30 <= b[p] <= 0x37
                             and 0x30 <= b[p + 1] <= 0x37
                         ):
+                            return True
+                    elif c == 0x0A or c == 0x0D:
+                        # An escaped line end: both drop it, and a line feed after a
+                        # carriage return. pypdf also drops any other line end character.
+                        if p < n and b[p] == 0x0A and c == 0x0D:
+                            p += 1
+                        elif p < n and (b[p] == 0x0A or b[p] == 0x0D):
                             return True
                     elif not PYPDF_ESCAPE[c]:
                         return True

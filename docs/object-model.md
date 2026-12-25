@@ -175,14 +175,12 @@ by accident: nobody loses protection without asking for it, and each save says w
 
 The pypdf facade follows pypdf rather than this table, because that is its contract: a
 `PdfWriter` starts empty, so `clone_from` an encrypted reader gives a plain file until
-`encrypt` is called. `encrypt` keeps only the key. A reader stays locked on a file whose /Perms
-is wrong and reports `are_permissions_valid` as False, where pypdf warns and reads on.
-A file the facade encrypts has the /P core writes, where pypdf writes the flags as given: a
-signed 32-bit number (-4 where pypdf writes 4294967292, the same bits), with the two reserved
-low bits clear, bits 9 to 12 set under RC4-40, and bit 13 set under AES-256, as no PDF MAC
-is made. So `user_access_permissions` of such a file has those bits as written: under
-AES-256, `permissions_flag=UserAccessPermissions.PRINT` reads back as 4100, where a file
-pypdf wrote reads back as 4. Every permission that was asked for or denied reads the same.
+`encrypt` is called. `encrypt` keeps only the key. A reader reads a file whose /Perms is
+wrong, warns, and reports `are_permissions_valid` as False, as pypdf does: it opens the
+document with `verify_permissions=False`, which core records in `diagnostics`. A file the
+facade encrypts has pypdf's encryption dictionary: /P as the flags were given, unsigned and
+with no bit set or cleared for the revision (`NewEncryption.conforming_permissions` is
+False), pypdf's padding in /U under revisions 3 and 4, and pypdf's order of entries.
 
 Limits worth knowing:
 
@@ -197,7 +195,7 @@ Limits worth knowing:
 - A full rewrite decrypts and re-encrypts. Under AES each string and stream gets a new IV, so
   ciphertext changes although content does not. `save_incremental` keeps it byte for byte.
 - CBC and RC4 do not detect tampering with content. A wrong /Perms and a damaged GCM tag are
-  refused. Damaged AES-CBC padding is not a sign of tampering: reading gives what decrypts
+  refused, the first unless the caller opens with `verify_permissions=False`. Damaged AES-CBC padding is not a sign of tampering: reading gives what decrypts
   and records it in `PdfDocument.diagnostics`, while the handler's own `decrypt` refuses it.
   A flipped RC4 byte is not detectable by anyone.
 - Public-key (`Adobe.PubSec`) encryption is not supported, for reading or writing.

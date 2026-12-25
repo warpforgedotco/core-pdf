@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Any, cast
 
 from core_pdf import PdfDocument
-from core_pdf.impl.base.exceptions import PdfInvalidPermissionsError, PdfUnsupportedError
-from core_pdf.impl.spec.exceptions import PdfParseError, PdfPasswordError
+from core_pdf.impl.base.exceptions import PdfUnsupportedError
+from core_pdf.impl.spec.exceptions import PdfError, PdfParseError, PdfPasswordError
 from core_pdf.impl.spec.s_07_syntax.xref import PdfXRefEntry, key_for
 from core_pdf.impl.spec.s_08_graphics.matrix import multiply_affine
 from core_pdf_compat._shared import ClosingMixin, PdfInput
@@ -125,6 +125,32 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
                 clone.__dict__[name] = deepcopy(value, memo)
         return clone
 
+    def __copy__(self) -> PdfReader:
+        # A shallow copy shares everything, core's document too.
+        clone = self.__class__.__new__(self.__class__)
+        clone.__dict__.update(self.__dict__)
+        return clone
+
+    def __getstate__(self) -> dict[str, Any]:
+        """What pickle takes of a reader, as it takes pypdf's: its stream, its tables and
+        the objects read so far. Core's document and the fonts read for text are compiled
+        objects pickle refuses, and both are made again from the stream's bytes.
+        """
+        state = dict(self.__dict__)
+        del state["_pdf"]
+        del state["text_caches"]
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # Reached only for a reader that holds no reference: pickle fails on the first
+        # one it restores, as it does with pypdf's.
+        self.__dict__.update(state)
+        self.text_caches = LegacyTextCaches()
+        try:
+            self._pdf = PdfDocument.open(self._data)
+        except PdfError, ValueError:
+            self._pdf = None
+
     def __init__(
         self,
         stream: PdfInput,
@@ -154,7 +180,8 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         # Where each object's header is, by number and generation, once a search was needed.
         self._object_recovery_cache: dict[tuple[int, int], int] | None = None
         self._known_objects: set[tuple[int, int]] = set()
-        self._permissions_tampered = False
+        # What the last check of /Perms against /P found, made when a password opens the file.
+        self._permissions_valid = True
         self._xref_stream_maximum_entries = xref_stream_maximum_entries
         self._xref_rebuild_maximum_entries = xref_rebuild_maximum_entries
         self._override_encryption = False
@@ -212,10 +239,10 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
     def _open(self, password: str | bytes | None) -> None:
         self._check_encryption()
         try:
-            self._pdf = PdfDocument.open(self._data, password=password or "")
-        except PdfInvalidPermissionsError:
-            self._decryption_pending = True
-            self._permissions_tampered = True
+            self._pdf = PdfDocument.open(
+                self._data, password=password or "", verify_permissions=False
+            )
+            self._note_permissions(self._pdf)
         except PdfPasswordError as error:
             if password is not None:
                 raise WrongPasswordError("Wrong password") from error
@@ -330,6 +357,9 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         """core-pdf's copy of ``page``, if it still shows what the file holds."""
         if self._pdf is None or page.indirect_reference is None:
             return None
+        if self._closed_by_reader() or not self.xref:
+            # pypdf reads from the stream and by its tables: a closed reader has neither.
+            return None
         if page._source_content != page._content_keys():
             return None
         if not self._headers_are_plain():
@@ -442,7 +472,11 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
             if type(indirect_reference) is IndirectObject
             else None
         )
-        item = self._read_object(number, generation, core)
+        try:
+            item = self._read_object(number, generation, core)
+        except (MemoryError, RecursionError) as error:
+            # As pypdf's readers of a dictionary and of an array, which read the values.
+            raise PdfReadError("Error reading PDF file.") from error
         if item is None:
             return None
         reference = item.indirect_reference = IndirectObject(number, generation, self)
@@ -687,7 +721,12 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
 
     @property
     def pdf_header(self) -> str:
-        return self._data[:8].decode("utf-8", "backslashreplace")
+        # From the stream, as pypdf reads it: a closed one raises.
+        position = self.stream.tell()
+        self.stream.seek(0, 0)
+        header = cast(bytes, self.stream.read(8)).decode("utf-8", "backslashreplace")
+        self.stream.seek(position, 0)
+        return header
 
     def _repr_mimebundle_(self, include: Any = None, exclude: Any = None) -> dict[str, Any]:
         data = {"application/pdf": self._data}
@@ -705,6 +744,11 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         self.flattened_pages = []
         self.resolved_objects = {}
         self.__dict__["_generic_trailer"] = DictionaryObject()
+        # pypdf empties its tables, so an object not kept by a caller is then searched for
+        # in the stream, and not found in one the reader closed.
+        self.xref = {}
+        self.xref_free_entry = {}
+        self.xref_objStm = {}
 
     @property
     def is_encrypted(self) -> bool:
@@ -728,25 +772,31 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
 
     @property
     def are_permissions_valid(self) -> bool | None:
-        """True or False once decrypted, and None for a plain or a still locked file.
-
-        pypdf goes on to decrypt a file whose /Perms is wrong. core-pdf treats that as
-        tampering, so such a reader stays locked, however often the right password is given.
+        """None for a plain or a still locked file, and otherwise what the last password
+        that opened the file found, as pypdf: False for a /Perms that does not match /P,
+        which pypdf warns about and reads all the same.
         """
-        if self._permissions_tampered:
-            return False
-        return None if self._security_handler is None else True
+        return None if self._security_handler is None else self._permissions_valid
+
+    def _note_permissions(self, pdf: PdfDocument) -> None:
+        """pypdf checks /Perms each time a password opens the file, and warns each time."""
+        handler = pdf.security_handler
+        if handler is None:
+            return
+        self._permissions_valid = handler.permissions_valid
+        if not handler.permissions_valid:
+            logging.getLogger("core_pdf_compat.pypdf._encryption").warning(
+                "ignore '/Perms' verify failed"
+            )
 
     def decrypt(self, password: str | bytes) -> PasswordType:
         if not self.is_encrypted:
             raise PdfReadError("Not encrypted file")
         try:
-            pdf = PdfDocument.open(self._data, password=password)
-        except PdfInvalidPermissionsError as error:
-            self._permissions_tampered = True
-            return PASSWORD_TYPES[error.password_kind]
+            pdf = PdfDocument.open(self._data, password=password, verify_permissions=False)
         except PdfPasswordError, PdfUnsupportedError:
             return PasswordType.NOT_DECRYPTED
+        self._note_permissions(pdf)
         handler = pdf.security_handler
         kind = "user" if handler is None else handler.password_kind
         if self._decryption_pending:

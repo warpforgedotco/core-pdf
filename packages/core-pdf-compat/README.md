@@ -2,9 +2,10 @@
 
 Local projections of common third-party PDF interfaces for
 [core-pdf](../../README.md): `pdfminer`, `pdfplumber`, `pypdf`, `unstructured`,
-`llamaindex`, and x-ray. Each facade reproduces the useful high-level behavior of its
-reference library on top of the core engine, not every upstream implementation detail or
-private API. The facades never import the reference libraries themselves.
+`llamaindex`, and x-ray. Each facade follows the semantics of its reference library on top
+of the core engine: the same results, errors and warnings for the same calls, where the
+library's own behaviour is a defect too. Private APIs are followed only where the library's
+tests or its users reach them. The facades never import the reference libraries themselves.
 
 ```sh
 uv add core-pdf-compat

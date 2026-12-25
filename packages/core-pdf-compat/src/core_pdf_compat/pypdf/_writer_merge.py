@@ -140,7 +140,8 @@ class MergeWriter:
             self._merge__process_named_dests(destination, reader, source_pages)
 
         root = reader.root_object
-        if outline_item is not None and source_pages:
+        if outline_item is not None:
+            # Of no pages, pypdf's next() raises StopIteration.
             first = next(iter(source_pages.values())).indirect_reference
             parent = self.add_outline_item(
                 title=TextStringObject(outline_item), page_number=first

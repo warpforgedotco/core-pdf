@@ -70,6 +70,9 @@ class ObjectReader:
     xref_objStm: dict[int, tuple[int, int]]  # noqa: N815
     _data: bytes
     _stream: Any
+    stream: Any
+    _stream_opened: bool
+    resolved_objects: dict[tuple[Any, Any], Any]
     _pdf: PdfDocument | None
     _known_objects: set[tuple[int, int]]
     _checked_object_streams: dict[int, set[int] | None]
@@ -117,6 +120,8 @@ class ObjectReader:
         if (number, generation) in self._known_objects:
             reference = IndirectObject(number, generation, self)
             raise LimitReachedError(f"Detected loop with self reference for {reference!r}.")
+        if self._closed_by_reader():
+            self._read_closed_stream(number, generation)
         source = self._pdf
         if getattr(self, "_stream_replaced", False):
             return self._repaired_object(number, generation, PdfReadError("stream replaced"))
@@ -473,6 +478,32 @@ class ObjectReader:
             for found_number, found_generation, start in find_objects(self._data):
                 cache.setdefault((found_number, found_generation), start)
         return cache.get((number, generation))
+
+    def _closed_by_reader(self) -> bool:
+        """Whether close() closed the stream this reader opened. Nothing is cached then, in
+        pypdf or here, so every read is one pypdf makes from its stream, and fails.
+
+        A stream the caller closed is not followed yet: pypdf still serves what it had read
+        and cached before, and which objects those are is not tracked here, so such a
+        reader goes on reading the bytes it took when it opened.
+        """
+        return self._stream_opened and self.stream.closed
+
+    def _read_closed_stream(self, number: int, generation: int) -> None:
+        """Make the call pypdf first makes on its stream to read this object, which raises
+        for a closed one: a seek to the object its tables list, a tell before it searches
+        the file for one they do not. An object of an object stream already read needs none.
+        """
+        if generation == 0 and number in self.xref_objStm:
+            container = self.xref_objStm[number][0]
+            if (0, container) in self.resolved_objects:
+                return
+            number = container
+        offset = self.xref.get(generation, {}).get(number)
+        if offset is None:
+            self.stream.tell()
+        else:
+            self.stream.seek(offset, 0)
 
     def _found_object(self, number: int, generation: int) -> Any:
         """pypdf's reading of an object its xref does not list: the first `number generation

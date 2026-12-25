@@ -23,14 +23,7 @@ lazy from base64 import a85decode
 lazy from tempfile import TemporaryDirectory
 
 from core_pdf.impl.graphics.stream_decoding import png_predict_codec
-from core_pdf.impl.spec.s_07_filters.codecs import (
-    IncompleteLzwError,
-    LzwOutputLimitError,
-    apply_ascii_hex,
-    apply_lzw,
-    encode_flate,
-)
-from core_pdf.impl.spec.s_07_filters.decode_spec import FilterParams
+from core_pdf.impl.spec.s_07_filters.codecs import apply_ascii_hex, encode_flate
 from core_pdf.impl.spec.s_07_filters.errors import PredictorError, UnsupportedPngFilterError
 from core_pdf.impl.spec.s_07_filters.predictors import png_predict, tiff_predict
 from core_pdf_compat.pypdf._configuration import get_configuration
@@ -49,6 +42,7 @@ lazy from core_pdf_compat.pypdf.errors import (
     PdfReadError,
     PdfStreamError,
 )
+lazy from core_pdf_cythonized._pypdf_lzw import LZW_FAILED, LZW_LIMIT, pypdf_lzw_decode
 
 logger = logging.getLogger(__name__)
 
@@ -312,23 +306,18 @@ class LZWDecode:
     def decode(data: bytes, decode_parms: Any = None, **kwargs: Any) -> bytes:  # noqa: ARG004
         parameters = _resolved(decode_parms)
         parameters = parameters if isinstance(parameters, dict) else {}
-        early_change = _resolved(parameters.get("/EarlyChange", 1))
         limit = get_configuration().lzw_maximum_output_length
-        try:
-            decoded = apply_lzw(
-                data, FilterParams(early_change=early_change), max_output_length=limit
-            )
-        except IncompleteLzwError as error:
-            decoded = error.decoded  # pypdf treats running out of data as the end marker.
-        except LzwOutputLimitError as error:
-            raise LimitReachedError(
-                f"Limit reached while decompressing: {error.length} > {limit}"
-            ) from error
-        except ValueError as error:
-            code = str(error).rpartition(" ")[2]
+        # pypdf's own decoder, which reads no /EarlyChange and has its own reading of data
+        # that is not well-formed.
+        outcome, decoded, first, second, full = pypdf_lzw_decode(bytes(data), limit)
+        for _ in range(full):
+            logger.warning("Ignoring too large LZW table index.")
+        if outcome == LZW_FAILED:
             raise PdfStreamError(
-                f"LZW code {code} out of range with empty base at table index 258."
-            ) from error
+                f"LZW code {first} out of range with empty base at table index {second}."
+            )
+        if outcome == LZW_LIMIT:
+            raise LimitReachedError(f"Limit reached while decompressing: {first} > {limit}")
         return _undo_predictor(decoded, parameters)
 
 

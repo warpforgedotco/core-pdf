@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from collections.abc import Iterator, Sequence
 from copy import copy
 from typing import Any, cast
@@ -31,6 +32,25 @@ lazy from ._writer import PageObject, PdfWriter, _digest_core
 logger = logging.getLogger("core_pdf_compat.pypdf._writer")
 
 
+# Below this many of pypdf's frames nothing is checked: the stack is not measured at all.
+_DEPTH_UNCHECKED = 64
+# How many frames fewer than this module's stack shows are left where pypdf reads the next
+# object: what its reader takes for one object, less the frames this module holds that
+# pypdf's clone does not. Fitted to pypdf 7.4.2 for a copy that starts from a page and for
+# one that starts from the catalog: see _check_depth.
+_PAGE_ENTRY_FRAMES = 6
+_ROOT_ENTRY_FRAMES = 3
+
+
+def _clone_frames(value: Any) -> int:
+    """The frames pypdf's clone of a container holds while it copies what is inside:
+    clone and _clone for a dictionary, one more _clone for a stream, clone for an array.
+    """
+    if isinstance(value, StreamObject):
+        return 3
+    return 2 if isinstance(value, DictionaryObject) else 1
+
+
 class CloneWriter:
     # PdfWriter's state, set in its __init__.
     strict: bool
@@ -45,6 +65,8 @@ class CloneWriter:
     _chain_visited: set[tuple[int, int]]
     _superseded_pages: set[int]
     _importing: bool
+    _clone_room: int | None
+    _clone_entry_frames: int
     _original_hash: list[bytes | None]
     _original_reachable: set[int]
     _write_cores: dict[int, Any] | None
@@ -96,17 +118,26 @@ class CloneWriter:
                     )
         return output
 
-    def _import(self, value: Any, owner: Any, fields: Sequence[Any] = ()) -> Any:
+    def _import(
+        self,
+        value: Any,
+        owner: Any,
+        fields: Sequence[Any] = (),
+        entry_frames: int = _PAGE_ENTRY_FRAMES,
+    ) -> Any:
         """Copy a value from another document, with what it refers to.
 
         Objects are numbered depth first, as pypdf does. Work goes on a stack of generators
-        rather than through recursion, as a real outline can be longer than Python's stack.
+        rather than through recursion, with the depth pypdf's recursion would have reached
+        counted beside it: see `_check_depth`.
         """
         outermost = not self._importing
         if outermost:
             # pypdf's clone keeps one set of the items it reached along linked lists.
             self._chain_visited = set()
             self._importing = True
+            self._clone_room = None
+            self._clone_entry_frames = entry_frames
         try:
             pending: list[Iterator[None]] = []
             output = self._bring(value, owner, pending, fields)
@@ -118,6 +149,33 @@ class CloneWriter:
                 self._importing = False
         return output
 
+    def _check_depth(self, depth: int, reading: bool) -> None:
+        """Fail where pypdf's clone runs out of stack.
+
+        pypdf clones by recursion: a reference takes one frame, and what it names two for a
+        dictionary, three for a stream and one for an array, so a chain of some 330
+        dictionaries ends the default limit of 1000. `depth` is the frames pypdf would hold
+        here. Out of stack while it reads the next object, pypdf's reader raises
+        PdfReadError; elsewhere the RecursionError passes. Which of the two a file gives
+        changes with one frame more under the caller, and pypdf sometimes catches the error
+        and leaves the copy short; this gives the first where a reference is read, the
+        second otherwise, at pypdf's depth to within a level.
+        """
+        room = self._clone_room
+        if room is None:
+            frame: Any = sys._getframe(1)
+            used = 0
+            while frame is not None:
+                used += 1
+                frame = frame.f_back
+            room = self._clone_room = sys.getrecursionlimit() - used
+        if depth + (self._clone_entry_frames if reading else 0) <= room:
+            return
+        error = RecursionError("maximum recursion depth exceeded")
+        if reading:
+            raise PdfReadError("Error reading PDF file.") from error
+        raise error
+
     def _bring(
         self,
         value: Any,
@@ -125,8 +183,13 @@ class CloneWriter:
         pending: list[Any],
         fields: Sequence[Any] = (),
         target: Any = None,
+        depth: int = 0,
+        linked: bool = False,
     ) -> Any:
-        """`target`, if not None, is what `value`, a reference, has just been read as."""
+        """`target`, if not None, is what `value`, a reference, has just been read as.
+        `depth` is how many frames pypdf's recursive clone holds where it copies `value`,
+        and `linked` says `value` is an item of a linked list, which pypdf copies in a loop.
+        """
         if type(value) in _SCALAR_TYPES:
             return value
         if isinstance(value, IndirectObject):
@@ -137,6 +200,8 @@ class CloneWriter:
             translated = self._translation(owner)
             if (key := (value.idnum, value.generation)) in translated:
                 return self._numbered_reference(translated[key])
+            if depth > _DEPTH_UNCHECKED:
+                self._check_depth(depth, True)
             if target is None:
                 target = value.get_object()
             if target is None:
@@ -149,12 +214,17 @@ class CloneWriter:
             reference = self._add_object(duplicate)
             translated[key] = reference.idnum
             if isinstance(target, (DictionaryObject, ArrayObject)):
-                pending.append(self._fill_copy(duplicate, target, owner, pending, fields))
+                # IndirectObject.clone, then the object's clone, unless a list's loop made it.
+                below = depth + _clone_frames(target) - (1 if linked else -1)
+                pending.append(self._fill_copy(duplicate, target, owner, pending, fields, below))
             return reference
         duplicate = self._empty_copy(value)
         if duplicate is value:
             return value
-        pending.append(self._fill_copy(duplicate, value, owner, pending, fields))
+        if depth > _DEPTH_UNCHECKED:
+            self._check_depth(depth, False)
+        below = depth + _clone_frames(value)
+        pending.append(self._fill_copy(duplicate, value, owner, pending, fields, below))
         # A page built outside a writer can hold a stream directly, which PDF does not allow.
         return self._add_object(duplicate) if isinstance(duplicate, StreamObject) else duplicate
 
@@ -189,21 +259,24 @@ class CloneWriter:
         return value
 
     def _bring_array_item(
-        self, item: Any, owner: Any, pending: list[Any], fields: Sequence[Any]
+        self, item: Any, owner: Any, pending: list[Any], fields: Sequence[Any], depth: int = 0
     ) -> Any:
         """pypdf gives a stream in an array its own copy each time, so pages stop sharing it."""
         if type(item) in _SCALAR_TYPES:
             return item
         if isinstance(item, IndirectObject) and item.pdf is not self:
+            if depth > _DEPTH_UNCHECKED:
+                self._check_depth(depth, True)
             target = item.get_object()
             if isinstance(target, StreamObject):
                 duplicate = self._empty_copy(target)
                 reference = self._add_object(duplicate)
-                pending.append(self._fill_copy(duplicate, target, item.pdf, pending, fields))
+                below = depth + 1 + _clone_frames(target)
+                pending.append(self._fill_copy(duplicate, target, item.pdf, pending, fields, below))
                 return reference
             # Read once: reading it again gives the same value, or another copy of it.
-            return self._bring(item, owner, pending, fields, target)
-        return self._bring(item, owner, pending, fields)
+            return self._bring(item, owner, pending, fields, target, depth)
+        return self._bring(item, owner, pending, fields, None, depth)
 
     def _number_chains(
         self,
@@ -212,6 +285,7 @@ class CloneWriter:
         owner: Any,
         pending: list[Any],
         fields: Sequence[Any],
+        depth: int = 0,
     ) -> None:
         """Number a linked list in order before its items are filled, as pypdf does.
 
@@ -249,7 +323,7 @@ class CloneWriter:
                     break
                 if (link.idnum, link.generation) in self._translation(link.pdf):
                     break
-                reference = self._bring(link, owner, pending, fields)
+                reference = self._bring(link, owner, pending, fields, None, depth, True)
                 if not isinstance(holder, DictionaryObject) or key in holder:
                     break
                 dict.__setitem__(holder, NameObject(key), reference)
@@ -288,14 +362,21 @@ class CloneWriter:
         return True
 
     def _fill_copy(
-        self, duplicate: Any, value: Any, owner: Any, pending: list[Any], fields: Sequence[Any] = ()
+        self,
+        duplicate: Any,
+        value: Any,
+        owner: Any,
+        pending: list[Any],
+        fields: Sequence[Any] = (),
+        depth: int = 0,
     ) -> Iterator[None]:
+        """`depth` is the frames pypdf holds where it copies what `value` contains."""
         if isinstance(value, DictionaryObject):
             # As pypdf's DictionaryObject._clone: each level counts down the limited keys.
             if fields:
                 fields = _trimmed_ignore_fields(fields)
             before = len(pending)
-            self._number_chains(value, duplicate, owner, pending, fields)
+            self._number_chains(value, duplicate, owner, pending, fields, depth)
             if len(pending) != before:
                 yield
             for key, item in dict.items(value):
@@ -305,7 +386,9 @@ class CloneWriter:
                     dict.__setitem__(duplicate, key, item)
                     continue
                 before = len(pending)
-                dict.__setitem__(duplicate, key, self._bring(item, owner, pending, fields))
+                dict.__setitem__(
+                    duplicate, key, self._bring(item, owner, pending, fields, None, depth)
+                )
                 if len(pending) != before:
                     yield
         elif isinstance(value, ArrayObject):
@@ -315,7 +398,7 @@ class CloneWriter:
                     duplicate.append(item)
                     continue
                 before = len(pending)
-                duplicate.append(self._bring_array_item(item, owner, pending, fields))
+                duplicate.append(self._bring_array_item(item, owner, pending, fields, depth))
                 if len(pending) != before:
                     yield
 
@@ -326,7 +409,7 @@ class CloneWriter:
         else:
             self._objects.clear()
             self._id_translated.clear()
-            root = self._import(reader.trailer.raw_get("/Root"), reader)
+            root = self._import(reader.trailer.raw_get("/Root"), reader, (), _ROOT_ENTRY_FRAMES)
             self._root_object = root.get_object()
             self._add_object(self._root_object)
             self._pages = self._add_object(self._root_object["/Pages"])
