@@ -15,7 +15,7 @@ from typing import Any, Literal, cast
 
 from core_pdf.impl.adobe_fonts.agl.glyph_list import GLYPH_DATA
 from core_pdf.impl.adobe_fonts.cff.font import CFF_STANDARD_STRINGS, CFFFont
-from core_pdf.impl.base.types import PdfName, PdfReference, PdfString
+from core_pdf.impl.base.types import PdfName, PdfString
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.capture.recovery import ContentFallback, content_scanner
 from core_pdf.impl.fonts.cmap import ToUnicodeCMap
@@ -57,6 +57,7 @@ lazy from core_pdf_compat.pypdf._generic_content import (
     visited_operation,
 )
 lazy from core_pdf_compat.pypdf._layout import layout_text
+lazy from core_pdf_compat.pypdf._read_trace import NONE_LEFT_OUT, Reads, read_data, read_resources
 lazy from core_pdf_compat.pypdf.errors import LimitReachedError, PdfReadError
 lazy from core_pdf_cythonized._pypdf_text import PypdfGlyphs, PypdfTextWalker, irregular_strings
 
@@ -792,11 +793,25 @@ class LogRecorder(logging.Handler):
 
 
 class LegacyTextCaches:
-    __slots__ = ("fonts", "forms")
+    __slots__ = ("fonts", "fonts_read", "forms", "read_size")
 
     def __init__(self) -> None:
         self.fonts: dict[int, tuple[object, LegacyFont | None, tuple[logging.LogRecord, ...]]] = {}
         self.forms: dict[int, tuple[PdfStream, str]] = {}
+        # The fonts whose parts the reader was asked for, as pypdf asks for them while it
+        # reads a font, by identity; and how many objects the reader had read by then.
+        self.fonts_read: dict[int, object] = {}
+        self.read_size = 0
+
+    def fonts_to_read(self, reader: Any) -> dict[int, object]:
+        """`fonts_read`, emptied if the reader's cache lost objects since: what was read
+        for a font may then be gone, so each font is read again, as pypdf reads it."""
+        size = len(reader.resolved_objects)
+        if size < self.read_size:
+            self.fonts_read.clear()
+            self.forms.clear()
+        self.read_size = size
+        return self.fonts_read
 
 
 def is_number(value: object) -> bool:
@@ -927,8 +942,11 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         caches: LegacyTextCaches | None = None,
         invocations: FormInvocations | None = None,
         options: TextOptions | None = None,
+        reads: Reads | None = None,
     ) -> None:
         self.page = page
+        # What was read of the resources as pypdf reads them.
+        self.reads = reads
         self.options = TextOptions() if options is None else options
         self.memo_cm = list(IDENTITY_MATRIX)
         self.memo_tm = list(IDENTITY_MATRIX)
@@ -955,7 +973,11 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         fonts: dict[str, LegacyFont] = {}
         font_cache = self.caches.fonts
         as_dict = resolver.as_dict
+        left_out = NONE_LEFT_OUT if self.reads is None else self.reads.left_out
         for resource_name, raw_font in raw_fonts.items():
+            if left_out and str(resource_name) in left_out:
+                # pypdf could not read the font, or a part of it, and goes without it.
+                continue
             font = as_dict(raw_font)
             if font is None:
                 # pypdf skips what is not a font dictionary.
@@ -1151,15 +1173,6 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
             if found:
                 shown = to_generic(descriptor, reader) if reader is not None else descriptor
                 raise PdfReadError(f"More than one /FontFile found in {shown}")
-            value = descriptor[key]
-            if reader is not None and isinstance(value, PdfReference):
-                try:
-                    reader.get_object(
-                        IndirectObject(value.object_number, value.generation_number, reader)
-                    )
-                except PdfReadError:
-                    # pypdf warns and reads the font without its program.
-                    continue
             found = True
 
     def interpretable(self, font: dict[object, object], subtype: str | None) -> bool:
@@ -1809,9 +1822,31 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
             "Impossible to decode XFormObject /%s: %r", recover_pdf_name(name) or "", missing
         )
 
+    def read_form_parts(self, form: Any) -> Reads | None:
+        """Read what pypdf reads of a form before its content: its resources, its fonts,
+        and what decoding its data takes."""
+        resources = read_resources(form)
+        if not resources:
+            return None
+        reads = Reads(resources, self.caches.fonts_read)
+        read_data(form)
+        return reads
+
     def paint_form_xobject(self, operands: tuple[object, ...]) -> None:
         if not operands:
             return
+        form = None
+        if self.reads is not None:
+            # The XObject is looked up in pypdf's objects, as pypdf does, which reads it.
+            # pypdf reports whatever stops it on the way to a form's text, and goes on.
+            name = to_generic(operands[0], self.options.reader)
+            try:
+                form = self.reads.resources["/XObject"][name]
+                if form["/Subtype"] == "/Image":
+                    return
+            except Exception as error:  # noqa: BLE001
+                logger.warning("Impossible to decode XFormObject %s: %s", name, error)
+                return
         resources = self.document.resolver.as_dict(self.resources)
         if resources is None:
             return
@@ -1847,6 +1882,13 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
                 )
             return
         self.invocations.count += 1
+        reads = None
+        if form is not None:
+            try:
+                reads = self.read_form_parts(form)
+            except Exception as error:  # noqa: BLE001
+                logger.warning("Impossible to decode XFormObject %s: %s", name, error)
+                return
         top_level = not self.known_forms
         form_resources = xobject.dictionary.get("Resources")
         resolved_resources = self.document.resolver.resolve(form_resources)
@@ -1875,6 +1917,7 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
                     self.caches,
                     self.invocations,
                     self.options,
+                    reads,
                 )
                 child_text = child.extract((stream,))
             finally:
@@ -1901,7 +1944,6 @@ def irregular_dictionaries_reported(reader: Any) -> Generator[None]:
     yield
     if not noted or len(noted) == len(before):
         return
-    from core_pdf_compat.pypdf.generic import IndirectObject  # noqa: PLC0415
 
     for number, generation in sorted(noted - before):
         if (generation, number) not in reader.resolved_objects:
@@ -1945,15 +1987,21 @@ def extract_legacy_text(
     caches: LegacyTextCaches | None = None,
     options: TextOptions | None = None,
     data: bytes | None = None,
+    reads: Reads | None = None,
 ) -> str:
-    return LegacyTextExtractor(page, caches=caches, options=options).extract(data=data)
+    extractor = LegacyTextExtractor(page, caches=caches, options=options, reads=reads)
+    return extractor.extract(data=data)
 
 
 def extract_form_text(
-    page: Any, form: PdfStream, caches: LegacyTextCaches, options: TextOptions
+    page: Any,
+    form: PdfStream,
+    caches: LegacyTextCaches,
+    options: TextOptions,
+    reads: Reads | None = None,
 ) -> str:
     resources = form.dictionary.get("Resources")
-    extractor = LegacyTextExtractor(page, resources, caches=caches, options=options)
+    extractor = LegacyTextExtractor(page, resources, caches=caches, options=options, reads=reads)
     return extractor.extract((page.document.resolver.resolve_stream(form),))
 
 
@@ -1962,10 +2010,11 @@ def extract_layout_text(
     caches: LegacyTextCaches,
     data: bytes | None = None,
     reader: Any = None,
+    reads: Reads | None = None,
     **arguments: Any,
 ) -> str:
     options = TextOptions(reader=reader, layout=True)
-    fonts = LegacyTextExtractor(page, caches=caches, options=options).fonts
+    fonts = LegacyTextExtractor(page, caches=caches, options=options, reads=reads).fonts
     if data is None:
         data = b"\n".join(pypdf_data(stream) for stream in page.content_streams)
     return layout_text(content_operations(*pypdf_content(data, reader)), fonts, **arguments)

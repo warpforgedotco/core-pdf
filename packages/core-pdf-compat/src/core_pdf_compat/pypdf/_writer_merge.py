@@ -385,15 +385,15 @@ class MergeWriter:
             )
         for item in annots:
             annotation = item.get_object()
-            action = annotation.get_resolved("/A")
-            go_to = (
-                annotation.get_resolved("/Subtype") == "/Link"
-                and isinstance(action, DictionaryObject)
-                and action.get_resolved("/S") == "/GoTo"
-                and "/Dest" not in annotation
+            # In pypdf's order: the action of an annotation that is no link is not read.
+            go_to = not (
+                annotation.get("/Subtype") != "/Link"
+                or "/A" not in annotation
+                or annotation["/A"]["/S"] != "/GoTo"
+                or "/Dest" in annotation
             )
             if go_to:
-                self._filter_go_to(annotation, action, pages, reader, output)
+                self._filter_go_to(annotation, annotation["/A"], pages, reader, output)
             elif (
                 parent_fields is not None
                 and annotation.get("/Subtype") == "/Widget"
@@ -478,7 +478,9 @@ class MergeWriter:
     def _filter_go_to(
         self, annotation: Any, action: Any, pages: Any, reader: Any, output: ArrayObject
     ) -> None:
-        target = action.get_resolved("/D")
+        # As pypdf: a destination given by reference is read, and then is neither a name
+        # nor an array, so its link is left out.
+        target = action.get("/D", NullObject())
         if is_null_or_none(target):
             return
         if isinstance(target, str):

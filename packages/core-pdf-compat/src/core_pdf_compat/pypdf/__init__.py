@@ -173,9 +173,6 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         self._pdf: PdfDocument | None = None
         self._core_xref_differs = False
         self._decryption_pending = False
-        # Per object stream, the object numbers pypdf skips in its header, or None when
-        # pypdf ignores the whole stream.
-        self._checked_object_streams: dict[int, set[int] | None] = {}
         self._object_stream_resolution_stack: list[int] = []
         # Where each object's header is, by number and generation, once a search was needed.
         self._object_recovery_cache: dict[tuple[int, int], int] | None = None
@@ -186,9 +183,6 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         self._xref_rebuild_maximum_entries = xref_rebuild_maximum_entries
         self._override_encryption = False
         self._encrypts_metadata = True
-        # What opening an encrypted file read as stored, which pypdf keeps in its cache and
-        # so still gives before the file is decrypted: the /Encrypt dictionary and the /ID.
-        self._read_to_open: dict[tuple[int, int], Any] = {}
         self._encrypt_entry: DictionaryObject | None = None
         self._file_identifier_usable = True
         apply_legacy_configuration()
@@ -215,7 +209,7 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
     def _check_encryption(self) -> None:
         """pypdf 7.0.0's checks of the trailer's /ID and /Encrypt when opening (#4197).
 
-        The objects are read as pypdf reads them, undecrypted and without caching.
+        The objects are read as pypdf reads them, undecrypted, and cached so, as pypdf's are.
         """
         if "/Encrypt" not in self.trailer:
             return
@@ -229,10 +223,6 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
             check_encryption_entry(entry)
             self._encrypts_metadata = encrypts_metadata(entry)
             self._encrypt_entry = entry
-            for key, found in (("/ID", identifier), ("/Encrypt", entry)):
-                reference = dict.get(self.trailer, key)
-                if isinstance(reference, IndirectObject):
-                    self._read_to_open[(reference.generation, reference.idnum)] = found
         finally:
             self._override_encryption = False
 
@@ -357,8 +347,8 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         """core-pdf's copy of ``page``, if it still shows what the file holds."""
         if self._pdf is None or page.indirect_reference is None:
             return None
-        if self._closed_by_reader() or not self.xref:
-            # pypdf reads from the stream and by its tables: a closed reader has neither.
+        if not self.xref:
+            # pypdf reads by its tables, and a closed reader has none.
             return None
         if page._source_content != page._content_keys():
             return None
@@ -439,50 +429,48 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         return offset if match is None else match.start(0) + 1
 
     def get_object(self, indirect_reference: Any) -> Any:
-        if self._override_encryption:
-            if not isinstance(indirect_reference, IndirectObject):
-                indirect_reference = IndirectObject(int(indirect_reference), 0, self)
-            number, generation = indirect_reference.idnum, indirect_reference.generation
-            cached = self.resolved_objects.get((generation, number))
-            if cached is not None:
-                return cached
-            # As stored in the file: for /Encrypt, and metadata stored in clear.
-            found = self._repaired_object(number, generation, None)
-            if found is not None:
-                found.indirect_reference = IndirectObject(number, generation, self)
-            return found
         if isinstance(indirect_reference, IndirectObject):
             number, generation = indirect_reference.idnum, indirect_reference.generation
         else:
             number, generation = int(indirect_reference), 0
         key = (generation, number)
-        if self._decryption_pending:
-            # pypdf looks in its cache before it asks for the key.
-            if (opened := self._read_to_open.get(key)) is not None:
-                return opened
-            raise FileNotDecryptedError("File has not been decrypted")
+        # pypdf looks in its cache first, before it asks for the key of an encrypted file.
         found = self.resolved_objects.get(key)
         if found is not None:
             return found
         if key in self.resolved_objects:
             return None
-        # The core form the reference already has, if any, serves the read and the object's own.
-        core = (
-            cached_core_reference(indirect_reference)
-            if type(indirect_reference) is IndirectObject
-            else None
-        )
+        core = None
         try:
-            item = self._read_object(number, generation, core)
+            if generation == 0 and number in self.xref_objStm:
+                # Its whole object stream is read, and what that reads is cached there.
+                return self._get_object_from_stream(number)
+            listed = number in self.xref.get(generation, ())
+            if listed and self.xref_free_entry.get(generation, {}).get(number, False):
+                return NullObject()
+            if self._stream_closed():
+                self._read_closed_stream(number, generation)
+            if self._override_encryption:
+                # As stored in the file: for /Encrypt, and metadata stored in clear.
+                item = self._repaired_object(number, generation, None)
+            elif self._decryption_pending:
+                # pypdf reads the object, then finds that it has no key for it.
+                if listed or self._found_object(number, generation) is not None:
+                    raise FileNotDecryptedError("File has not been decrypted")
+                item = None
+            else:
+                # The core form the reference already has, if any, serves the read and the
+                # object's own.
+                if type(indirect_reference) is IndirectObject:
+                    core = cached_core_reference(indirect_reference)
+                item = self._read_object_unchecked(number, generation, core)
         except (MemoryError, RecursionError) as error:
             # As pypdf's readers of a dictionary and of an array, which read the values.
             raise PdfReadError("Error reading PDF file.") from error
-        if item is None:
-            return None
-        reference = item.indirect_reference = IndirectObject(number, generation, self)
-        if core is not None:
-            reference._core_reference = core
-        self.resolved_objects[key] = item
+        # What pypdf found is cached, an object the file does not have too.
+        self.cache_indirect_object(generation, number, item)
+        if core is not None and item is not None:
+            item.indirect_reference._core_reference = core
         return item
 
     @property

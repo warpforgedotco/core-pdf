@@ -29,6 +29,7 @@ from ._page_merge import (
     transfer_rotation,
     transform_page,
 )
+from ._read_trace import Reads, read_contents, read_data, read_resources
 from ._text import (
     ALL_ORIENTATIONS,
     TextOptions,
@@ -328,16 +329,21 @@ class PageObject(DictionaryObject):
                 if visitor:
                     logger.warning("Argument %s is ignored in layout mode", name)
         resources = _page_resources(self)
+        if extraction_mode != "layout" and not resources:
+            # pypdf reads no text, and no damage, from a page without resources.
+            return ""
+        # core-pdf reads the fonts and the content from its own objects. The reader is asked
+        # for each object pypdf reads, where pypdf reads it, so that it has read and holds
+        # what pypdf's reader has, and fails where pypdf's fails.
+        _font_resources(resources)
+        reads = Reads(resources, self._fonts_read())
         if extraction_mode == "layout":
-            _font_resources(resources)
             contents = self.get_resolved("/Contents")
             if not isinstance(contents, (ArrayObject, StreamObject)):
                 return ""  # No content can be extracted (certainly an empty page).
-        else:
-            if not resources:
-                # pypdf reads no text, and no damage, from a page without resources.
-                return ""
-            _font_resources(resources)
+            read_contents(contents)
+        elif "/Contents" in self:
+            read_contents(self["/Contents"])
         fonts = resources.get_resolved("/Font")
         if is_null_or_none(self.get_resolved("/Contents")) and not fonts:
             return ""  # Without contents, only reading a font can still fail.
@@ -360,7 +366,6 @@ class PageObject(DictionaryObject):
             if extraction_mode == "layout"
             else None
         )
-        self._resolve_as_strict()
         damaged = self._damaged_source()
         try:
             pdf, source = self._text_source()
@@ -371,30 +376,18 @@ class PageObject(DictionaryObject):
             # the page again must not give it them twice.
             attempt, made = counting_visitors(options) if options.has_visitor else (options, {})
             try:
-                return self._extract_text_from(pdf, source, attempt, layout, damaged)
+                return self._extract_text_from(pdf, source, attempt, layout, damaged, reads)
             except CorePdfParseError:
                 if made:
                     options = resuming_visitors(options, made)
         # Core cannot parse an object pypdf's reader reads: the text comes from the objects
         # as the facade reads them.
-        return self._extract_text_from(*self._text_source(True), options, layout, True)
+        return self._extract_text_from(*self._text_source(True), options, layout, True, reads)
 
-    def _resolve_as_strict(self) -> None:
-        """For a strict reader, resolve the fonts and content streams pypdf's extraction
-        resolves before it reads any text, so that a reference to an object the file does
-        not have raises as pypdf's does. Core, which extracts the text, passes over one."""
-        if not getattr(self._document, "strict", False):
-            return
-        resources = _page_resources(self)
-        if not resources:
-            return
-        fonts = _font_resources(resources)
-        for name in fonts:
-            fonts[name]
-        contents = self.get("/Contents")
-        if isinstance(contents, ArrayObject):
-            for item in contents:
-                item.get_object()
+    def _fonts_read(self) -> dict[int, object]:
+        """The fonts whose parts this page's reader was asked for already."""
+        caches = getattr(self._document, "text_caches", None)
+        return {} if caches is None else caches.fonts_to_read(self._document)
 
     def _extract_text_from(
         self,
@@ -403,6 +396,7 @@ class PageObject(DictionaryObject):
         options: TextOptions,
         layout: dict[str, Any] | None,
         damaged: bool,
+        reads: Reads,
     ) -> str:
         with irregular_dictionaries_reported(pdf):
             data = (
@@ -411,9 +405,9 @@ class PageObject(DictionaryObject):
                 else None
             )
             if layout is not None:
-                return extract_layout_text(source, pdf.text_caches, data, pdf, **layout)
+                return extract_layout_text(source, pdf.text_caches, data, pdf, reads, **layout)
             options = replace(options, reader=pdf)
-            return extract_legacy_text(source, pdf.text_caches, options, data)
+            return extract_legacy_text(source, pdf.text_caches, options, data, reads)
 
     def _damaged_source(self) -> bool:
         """Whether the page comes from a file core recovered differently from pypdf's reader.
@@ -468,7 +462,13 @@ class PageObject(DictionaryObject):
             pdf,
             space_width=space_width,
         )
-        return extract_form_text(source, to_core(xform), pdf.text_caches, options)
+        # As pypdf's _extract_text on a form: its resources, its fonts, then its content.
+        resources = read_resources(xform)
+        reads = None
+        if resources:
+            reads = Reads(resources, self._fonts_read())
+            read_data(xform)
+        return extract_form_text(source, to_core(xform), pdf.text_caches, options, reads)
 
     def get_contents(self) -> ContentStream | None:
         contents = self.get_resolved("/Contents")
