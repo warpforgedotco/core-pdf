@@ -840,6 +840,14 @@ NAME_INTO_NUL = re.compile(rb"/[^\t\n\x0c\r ()<>\[\]{}/%\x00]*\x00")
 PYPDF_ONLY_ESCAPE = re.compile(rb"(?<!\\)(?:\\\\)*\\(?:[^nrtbf()\\0-7\r\n]|[4-7][0-7]{2})")
 # Where an object's own values end: its stream keyword or its endobj.
 OBJECT_VALUES_END = re.compile(rb"stream|endobj")
+# A hexadecimal string with a byte that is neither a digit nor white-space, which pypdf
+# refuses and PDF passes over.
+HEX_WITH_OTHER = re.compile(
+    rb"<(?!<)(?<!<<)[0-9A-Fa-f\x00\t\n\x0c\r ]*[^0-9A-Fa-f\x00\t\n\x0c\r >]"
+)
+# A carriage return in a literal string, which pypdf keeps and PDF reads as a line feed.
+# Only a hint: a parenthesis with a carriage return before the next closing one.
+STRING_ACROSS_CR = re.compile(rb"\([^)]*\r")
 
 
 def plain_header(data: bytes, offset: int, number: int, generation: int) -> bool:
@@ -863,35 +871,30 @@ DECODE_KEY_REFERENCE = re.compile(
 PDF_WHITESPACE = b"\x00\t\n\x0c\r "
 
 
-def pypdf_stream_data(data: bytes, offset: int, declared: int | None) -> bytes | None:
-    """The data pypdf reads for the stream object at `offset`, whose /Length is `declared`.
-
-    A wrong /Length makes pypdf fall back in its own ways, and what it keeps differs from what
-    a recovering parser keeps by the end-of-line before `endstream`. None if the object does
-    not look like a stream here.
+def stream_framed_plainly(data: bytes, offset: int, declared: int) -> bool:
+    """Whether the stream object at `offset` is laid out as pypdf's reader takes without a
+    second look: its keyword right after the dictionary, any spaces and one line end, `declared`
+    bytes, and `endstream` after any white-space. Anything else pypdf reads in its own ways,
+    or refuses.
     """
     keyword = stream_keyword(data, offset)
-    if keyword is None:
-        return None
+    if keyword is None or b"%" in keyword[0]:
+        # A comment before the keyword: pypdf reads the dictionary and no stream.
+        return False
     start = keyword.end()
     while data[start : start + 1] == b" ":
         start += 1
-    if data[start : start + 1] == b"\r":
+    line_end = data[start : start + 1]
+    if line_end == b"\r":
+        start += 2 if data[start + 1 : start + 2] == b"\n" else 1
+    elif line_end == b"\n":
         start += 1
-    if data[start : start + 1] != b"\n" and data[start - 1 : start] != b"\r":
-        return None
-    if data[start : start + 1] == b"\n":
-        start += 1
-    if declared is None or declared < 0:
-        end = data.find(b"endstream", start)
-        return None if end < 0 else data[start:end]
-    content = data[start : start + declared]
+    else:
+        return False
     after = start + declared
-    while after < len(data) and data[after] in PDF_WHITESPACE:
+    size = len(data)
+    if after > size:
+        return False
+    while after < size and data[after] in PDF_WHITESPACE:
         after += 1
-    if data[after : after + 9] == b"endstream":
-        return content
-    if data[after - 1 : after + 8] == b"endstream":
-        return content[:-1]
-    end = data.find(b"endstream", start)
-    return None if end < 0 else data[start : end - 1]
+    return data.startswith(b"endstream", after)

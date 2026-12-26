@@ -48,10 +48,17 @@ from core_pdf_compat.pypdf._font_scan import (
     scan_simple_widths,
 )
 from core_pdf_compat.pypdf._glyph_names import extra_glyphs
-from core_pdf_compat.pypdf.generic import FloatObject, IndirectObject, NumberObject, to_generic
+from core_pdf_compat.pypdf.generic import (
+    FloatObject,
+    IndirectObject,
+    NumberObject,
+    to_core,
+    to_generic,
+)
 lazy from core_pdf_compat.pypdf._charsets import SYMBOL_ENCODING, ZAPF_DINGBATS_ENCODING
 lazy from core_pdf_compat.pypdf._core_metrics import core_font_widths
 lazy from core_pdf_compat.pypdf._generic_content import (
+    INLINE_IMAGE,
     ContentStream,
     inline_image_spans,
     visited_operation,
@@ -359,24 +366,28 @@ def scan_warnings_held() -> Generator[HeldRecords]:
                 logging.getLogger(record.name).handle(record)
 
 
-def pypdf_content(data: bytes, reader: Any) -> tuple[bytes, list[ImageSpan]]:
-    """The content for core to read and its image_spans, with pypdf's reading of what the
-    two read differently.
+def pypdf_content(
+    data: bytes, reader: Any
+) -> tuple[list[ImageSpan], list[tuple[Any, bytes]] | None]:
+    """The content's image_spans, and pypdf's own operations of it where its parser and
+    core's lexer read the content differently, else None.
 
-    Core's lexer reads strings by ISO 32000-2 7.3.4. pypdf's parser keeps a carriage return
-    in a literal string, the backslash before a character it has no escape for and before an
-    octal code above 255, drops two line ends after a backslash, and raises for a hexadecimal
-    string with another character in it and for a string, an array or a dictionary the data
-    ends in. Content with one of those is read by pypdf's parser, which raises or warns as
-    pypdf does, and written back with every string in hexadecimal, which core reads as the
-    bytes pypdf has. reader is the document pypdf parses the content for.
+    Core's lexer reads by ISO 32000-2 7.2, 7.3 and 7.8.2. pypdf's parser keeps a carriage
+    return in a literal string, the backslash before a character it has no escape for and
+    before an octal code above 255, drops two line ends after a backslash, takes true, false
+    and null between operators for operators, and raises for a hexadecimal string with
+    another character in it, for a word in an array, for a reference, and for a string, an
+    array or a dictionary the data ends in: see irregular_strings. Content with one of those
+    is read by pypdf's parser, which raises or warns as pypdf does, and its operations are
+    what the extraction goes through. reader is the document pypdf parses the content for.
 
     The inline images are found first, as what is between them is what core's lexer reads.
     Finding them warns as pypdf's parser does, so for content that parser then reads, those
-    warnings and the ones of finding the images in what it wrote are dropped for its own.
+    warnings are dropped for its own.
     """
     if b"BI" not in data and not irregular_strings(data):
-        return data, []
+        return [], None
+    spans: list[ImageSpan] = []
     with scan_warnings_held() as held:
         try:
             spans = image_spans(data)
@@ -388,14 +399,27 @@ def pypdf_content(data: bytes, reader: Any) -> tuple[bytes, list[ImageSpan]]:
             irregular = True
         held.keep = not irregular
     if not irregular:
-        return data, spans
+        return spans, None
     content = ContentStream(None, reader, "bytes")
     content.set_data(data)
-    content.operations  # noqa: B018 - parses the data, as pypdf does before it extracts
-    data = content.get_data()
-    with scan_warnings_held() as held:
-        held.keep = False
-        return data, image_spans(data)
+    return spans, content.operations
+
+
+def parsed_operations(operations: list[tuple[Any, bytes]]) -> Iterator[ContentOperation]:
+    """pypdf's operations of a content stream as core's, for the extractors."""
+    for operands, operator in operations:
+        if operator == INLINE_IMAGE:
+            yield "BI", ()
+        else:
+            yield operator.decode("latin-1"), tuple([to_core(operand) for operand in operands])
+
+
+def extraction_operations(data: bytes, reader: Any) -> Iterator[ContentOperation]:
+    """The content's operations as pypdf's parser reads them."""
+    spans, operations = pypdf_content(data, reader)
+    if operations is None:
+        return content_operations(data, spans)
+    return parsed_operations(operations)
 
 
 def remaining_operations(parts: list[bytes], position: int) -> Iterator[ContentOperation]:
@@ -1659,7 +1683,7 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         if not self.visible():
             self.actual_height = self.font_size
             return
-        text = "/" + (recover_pdf_name(name) or "")
+        text = str(to_generic(name))
         width = 0.0
         if self.font is None:
             width = len(text) * 500.0
@@ -1760,17 +1784,25 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         if data is None:
             content_streams = streams if streams is not None else self.page.content_streams
             data = b"\n".join(pypdf_data(stream) for stream in content_streams)
-        if not self.options.has_visitor:
-            if not has_text_operator(data):
-                # pypdf leaves content with no operator that shows text unread, whatever
-                # is wrong in it, unless a visitor is to see its operators.
-                return "".join(self.output_parts)
-            return self.extract_unvisited(content_parts(*pypdf_content(data, self.options.reader)))
-        parsed = list(content_operations(*pypdf_content(data, self.options.reader)))
+        if not self.options.has_visitor and not has_text_operator(data):
+            # pypdf leaves content with no operator that shows text unread, whatever
+            # is wrong in it, unless a visitor is to see its operators.
+            return "".join(self.output_parts)
+        spans, given = pypdf_content(data, self.options.reader)
+        if given is None:
+            if not self.options.has_visitor:
+                return self.extract_unvisited(content_parts(data, spans))
+            parsed = list(content_operations(data, spans))
+        else:
+            parsed = list(parsed_operations(given))
         before, after = self.options.visitor_operand_before, self.options.visitor_operand_after
-        for operator, operands in parsed:
+        for index, (operator, operands) in enumerate(parsed):
             if before is not None or after is not None:
-                visited_operator, visited_operands = visited_operation(operator, operands)
+                if given is None:
+                    visited_operator, visited_operands = visited_operation(operator, operands)
+                else:
+                    # pypdf's own operation.
+                    visited_operands, visited_operator = given[index]
             if before is not None:
                 before(visited_operator, visited_operands, self.cm, self.tm)
             self.apply(operator, operands)
@@ -2017,4 +2049,4 @@ def extract_layout_text(
     fonts = LegacyTextExtractor(page, caches=caches, options=options, reads=reads).fonts
     if data is None:
         data = b"\n".join(pypdf_data(stream) for stream in page.content_streams)
-    return layout_text(content_operations(*pypdf_content(data, reader)), fonts, **arguments)
+    return layout_text(extraction_operations(data, reader), fonts, **arguments)

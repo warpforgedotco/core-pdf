@@ -21,13 +21,15 @@ from core_pdf_compat.pypdf._configuration import get_configuration
 from core_pdf_compat.pypdf._generic_read import read_non_whitespace, read_object
 from core_pdf_compat.pypdf._reader_scan import (
     DECODE_KEY_REFERENCE,
+    HEX_WITH_OTHER,
     INDIRECT_HEADER,
     NAME_INTO_NUL,
     OBJECT_VALUES_END,
     PYPDF_ONLY_ESCAPE,
+    STRING_ACROSS_CR,
     find_objects,
     plain_header,
-    pypdf_stream_data,
+    stream_framed_plainly,
     stream_keyword,
 )
 from core_pdf_compat.pypdf.generic import (
@@ -245,7 +247,12 @@ class ObjectReader:
             with core.lock:
                 end = core.ends[offset]
                 span = bytes(core.raw_body[offset:end])
-                plain = b"\\" not in span and b"\x00" not in span
+                plain = (
+                    b"\\" not in span
+                    and b"\x00" not in span
+                    and (b"\r" not in span or STRING_ACROSS_CR.search(span) is None)
+                    and HEX_WITH_OTHER.search(span) is None
+                )
                 if plain:
                     core.irregular_dictionary = False
                     try:
@@ -326,84 +333,88 @@ class ObjectReader:
                 return self._repaired_object(
                     number, generation, PdfParseError("expected keyword 'endobj'")
                 )
-            is_stream = False
-            if isinstance(resolved, PdfStream):
-                is_stream = True
-                length = resolved.dictionary.get("Length")
-                if (
-                    type(length) is PdfReference
-                    and length.object_number == number
-                    and length.generation_number == generation
-                ):
-                    # pypdf reads /Length while reading the object, so it meets it again,
-                    # and the object stays one it is reading.
-                    self._known_objects.add((number, generation))
-                    reference = IndirectObject(number, generation, self)
-                    raise LimitReachedError(f"Detected loop with self reference for {reference!r}.")
-                self._check_stream_length(resolved, entry, number, generation)
-                resolved = self._as_pypdf_reads(resolved, entry, number, generation)
-            in_object_stream = getattr(entry, "object_stream", None) is not None
-            if not in_object_stream and (
-                self._has_pypdf_only_value(entry, is_stream=is_stream)
-                or self._has_irregular_dictionary(number, generation)
-            ):
-                found = self._read_with_pypdf_rules(entry)
-                return self._decrypted_as_pypdf(found, number, generation)
-            if source.security_handler is not None:
-                resolved = self._with_signatures_decrypted(resolved, number, generation)
-            if in_object_stream:
-                # Core's tables put in an object stream an object that pypdf's put in the
-                # file itself: pypdf reads the one in the file.
-                return self._repaired_object(number, generation, None)
-            self._bare_keywords_raise = True
+            # pypdf notes the object as one it is reading before it parses it, and forgets it
+            # only once it is parsed: an object whose read fails stays known, and reading it
+            # again raises LimitReachedError.
+            found: Any = None
+            ported = False
             try:
-                return to_generic(resolved, self)
-            except BareKeywordFound:
-                # Core tolerated a word pypdf's parser refuses, and pypdf keeps only what it
-                # read before it, so this object is read with pypdf's rules.
-                found = self._read_with_pypdf_rules(entry)
+                is_stream = False
+                framed = True
+                if isinstance(resolved, PdfStream):
+                    is_stream = True
+                    length = resolved.dictionary.get("Length")
+                    if (
+                        type(length) is PdfReference
+                        and length.object_number == number
+                        and length.generation_number == generation
+                    ):
+                        # pypdf reads /Length while reading the object, so it meets it again.
+                        reference = IndirectObject(number, generation, self)
+                        raise LimitReachedError(
+                            f"Detected loop with self reference for {reference!r}."
+                        )
+                    self._check_stream_length(resolved, entry)
+                    framed = self._framed_plainly(resolved, entry)
+                    if framed:
+                        resolved = self._with_decode_references(resolved, entry)
+                in_object_stream = getattr(entry, "object_stream", None) is not None
+                if in_object_stream:
+                    pass
+                elif (
+                    not framed
+                    or self._has_pypdf_only_value(entry, is_stream=is_stream)
+                    or self._has_irregular_dictionary(number, generation)
+                ):
+                    ported = True
+                    found = self._read_with_pypdf_rules(entry)
+                else:
+                    if source.security_handler is not None:
+                        resolved = self._with_signatures_decrypted(resolved, number, generation)
+                    self._bare_keywords_raise = True
+                    try:
+                        return to_generic(resolved, self)
+                    except BareKeywordFound:
+                        # Core tolerated a word pypdf's parser refuses, and pypdf keeps only
+                        # what it read before it, so this object is read with pypdf's rules.
+                        ported = True
+                        found = self._read_with_pypdf_rules(entry)
+                    finally:
+                        self._bare_keywords_raise = False
+            except BaseException:
+                self._known_objects.add((number, generation))
+                raise
+            if ported:
                 return self._decrypted_as_pypdf(found, number, generation)
-            finally:
-                self._bare_keywords_raise = False
+            # Core's tables put in an object stream an object that pypdf's put in the file
+            # itself: pypdf reads the one in the file.
+            return self._repaired_object(number, generation, None)
         # Core cannot read it: pypdf's get_object, from the object stream its xref names,
         # from its own xref, then by searching.
         if number in self.xref.get(generation, {}):
             return self._repaired_object(number, generation, None)
         return self._found_object(number, generation)
 
-    def _as_pypdf_reads(
-        self, stream: PdfStream, entry: Any, number: int, generation: int
-    ) -> PdfStream:
-        """The stream as pypdf reads it: decoding keys keep their references, and the data is
-        what pypdf keeps, which differs only when /Length is wrong.
+    def _framed_plainly(self, stream: PdfStream, entry: Any) -> bool:
+        """Whether pypdf reads the stream's data as core did: see stream_framed_plainly.
 
-        In an encrypted file, /Length counts the encrypted bytes, so the rule applies to those,
-        and what it keeps is then decrypted, as in pypdf.
+        In an encrypted file /Length counts the encrypted bytes, which core's data no longer
+        is, so only the layout is checked there.
         """
-        resolved_dictionary = stream.dictionary
-        stream = self._with_decode_references(stream, entry)
-        declared = stream.dictionary.get("Length")
-        if isinstance(declared, PdfReference):
-            declared = self._pdf.resolver.resolve(declared) if self._pdf is not None else None
-        handler = None if self._pdf is None else self._pdf.security_handler
-        is_xref = str(stream.dictionary.get("Type", "")).endswith("XRef")
-        encrypted = handler is not None and not is_xref
-        if not encrypted and isinstance(declared, int) and declared == len(stream.raw_data):
-            return stream
         offset = getattr(entry, "offset", None)
-        if not isinstance(offset, int) or getattr(entry, "object_stream", None) is not None:
-            return stream
-        found = pypdf_stream_data(
-            self._data, offset, declared if isinstance(declared, int) else None
-        )
-        if found is not None and handler is not None and encrypted:
+        if not isinstance(offset, int) or self._pdf is None:
+            return True
+        declared = stream.dictionary.get("Length")
+        if type(declared) is PdfReference:
             try:
-                found = handler.decrypt(number, generation, found, resolved_dictionary)
-            except PdfDecryptionError, ValueError:
-                return stream
-        if found is None or found == bytes(stream.raw_data):
-            return stream
-        return stream.replace(raw_data=found)
+                declared = self._pdf.resolver.resolve(declared)
+            except PdfParseError:
+                return False
+        if type(declared) is not int or declared < 0:
+            return False
+        if not stream_framed_plainly(self._data, offset, declared):
+            return False
+        return self._pdf.security_handler is not None or declared == len(stream.raw_data)
 
     def _decrypted_as_pypdf(self, value: Any, number: int, generation: int) -> Any:
         """Decrypt what pypdf's parser read, as pypdf's reader does after parsing."""
@@ -474,31 +485,38 @@ class ObjectReader:
 
     def _has_pypdf_only_value(self, entry: Any, *, is_stream: bool = True) -> bool:
         """Whether the object holds a value pypdf's parser reads differently from core's: a
-        name running into a NUL byte, which pypdf reads as part of the name, or a string
-        escape whose backslash pypdf keeps.
+        name running into a NUL byte, which pypdf reads as part of the name, a string escape
+        whose backslash pypdf keeps, a carriage return in a literal string, which pypdf
+        keeps too, or a hexadecimal string with another character, which pypdf refuses.
         """
         offset = getattr(entry, "offset", None)
         if not isinstance(offset, int):
             return False
         data = self._data
-        if not is_stream:
-            endobj = data.find(b"endobj", offset)
-            if endobj >= 0 and (
-                (not self._holds_nul or data.find(b"\x00", offset, endobj) < 0)
-                and data.find(b"\\", offset, endobj) < 0
-            ):
-                return False
-        end = OBJECT_VALUES_END.search(data, offset)
-        stop = len(data) if end is None else end.start()
+        if is_stream:
+            end = OBJECT_VALUES_END.search(data, offset)
+            stop = len(data) if end is None else end.start()
+        else:
+            stop = data.find(b"endobj", offset)
+            if stop < 0:
+                stop = len(data)
         if (
             self._holds_nul
             and data.find(b"\x00", offset, stop) >= 0
             and NAME_INTO_NUL.search(data, offset, stop) is not None
         ):
             return True
-        return data.find(b"\\", offset, stop) >= 0 and (
-            PYPDF_ONLY_ESCAPE.search(data, offset, stop) is not None
-        )
+        if (
+            data.find(b"\\", offset, stop) >= 0
+            and PYPDF_ONLY_ESCAPE.search(data, offset, stop) is not None
+        ):
+            return True
+        if (
+            data.find(b"\r", offset, stop) >= 0
+            and STRING_ACROSS_CR.search(data, offset, stop) is not None
+        ):
+            return True
+        return HEX_WITH_OTHER.search(data, offset, stop) is not None
 
     def _has_irregular_dictionary(self, number: int, generation: int) -> bool:
         """Whether core noted a repeated key in the object's dictionaries, or recovered a
@@ -650,9 +668,7 @@ class ObjectReader:
                 changed = True
         return stream.replace(dictionary=restored) if changed else stream
 
-    def _check_stream_length(
-        self, stream: PdfStream, entry: Any, number: int, generation: int
-    ) -> None:
+    def _check_stream_length(self, stream: PdfStream, entry: Any) -> None:
         limit = get_configuration().maximum_declared_stream_length
         declared = stream.dictionary.get("Length")
         if isinstance(declared, PdfReference):
@@ -660,9 +676,7 @@ class ObjectReader:
                 IndirectObject(declared.object_number, declared.generation_number, self)
             )
             if length is not None and not isinstance(length, (int, float)):
-                # pypdf compares the length with 0, and the object stays known to its reader,
-                # so reading it again detects a loop.
-                self._known_objects.add((number, generation))
+                # pypdf compares the length with 0.
                 raise TypeError(
                     f"'>=' not supported between instances of '{type(length).__name__}' and 'int'"
                 )
@@ -671,7 +685,8 @@ class ObjectReader:
                 raise LimitReachedError(
                     f"Declared stream length of {declared} exceeds maximum allowed length."
                 )
-            if declared > len(stream.raw_data) and not isinstance(self._stream, BytesIO):
+            # A plain BytesIO gives only what it has; a class of the caller's is asked.
+            if declared > len(stream.raw_data) and type(self._stream) is not BytesIO:
                 self._read_declared_length(entry, declared)
             return
         if declared is None and len(stream.raw_data) >= limit:

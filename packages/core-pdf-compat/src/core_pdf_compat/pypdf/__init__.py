@@ -464,8 +464,10 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
                 if type(indirect_reference) is IndirectObject:
                     core = cached_core_reference(indirect_reference)
                 item = self._read_object_unchecked(number, generation, core)
-        except (MemoryError, RecursionError) as error:
-            # As pypdf's readers of a dictionary and of an array, which read the values.
+        except RecursionError as error:
+            # As pypdf's readers of a dictionary and of an array, which read the values. A
+            # MemoryError passes: pypdf's comes from reading a stream's declared length,
+            # which no reader of values is around.
             raise PdfReadError("Error reading PDF file.") from error
         # What pypdf found is cached, an object the file does not have too.
         self.cache_indirect_object(generation, number, item)

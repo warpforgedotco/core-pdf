@@ -161,6 +161,32 @@ def is_digit(c: cython.uchar) -> cython.bint:
     return 0x30 <= c <= 0x39
 
 
+@cython.cfunc
+@cython.inline
+@cython.nogil
+@cython.exceptval(check=False)
+def is_keyword(b: cython.p_const_uchar, p: cython.Py_ssize_t, n: cython.Py_ssize_t) -> cython.bint:
+    """Whether the token at p is true, false or null."""
+    length: cython.Py_ssize_t
+    c: cython.uchar = b[p]
+    if c == 0x74 and p + 4 <= n and b[p + 1] == 0x72 and b[p + 2] == 0x75 and b[p + 3] == 0x65:
+        length = 4
+    elif c == 0x6E and p + 4 <= n and b[p + 1] == 0x75 and b[p + 2] == 0x6C and b[p + 3] == 0x6C:
+        length = 4
+    elif (
+        c == 0x66
+        and p + 5 <= n
+        and b[p + 1] == 0x61
+        and b[p + 2] == 0x6C
+        and b[p + 3] == 0x73
+        and b[p + 4] == 0x65
+    ):
+        length = 5
+    else:
+        return False
+    return p + length >= n or IS_DELIM[b[p + length]]
+
+
 def irregular_strings(data: bytes) -> bool:
     """Whether pypdf's parser reads this content otherwise than core's lexer.
 
@@ -168,11 +194,14 @@ def irregular_strings(data: bytes) -> bool:
     has no escape for or before an octal code above 255, a backslash before a line end that
     another line end follows, for a hexadecimal string with a character that is neither a
     digit nor white-space, for data that ends inside a string, an array or a dictionary, for
-    a delimiter that closes nothing, and for a token starting with a character that starts
-    no operator, number or name. pypdf keeps the carriage return and those backslashes,
-    drops any two line ends after a backslash where core drops one line end, and raises for
-    the others; core reads all of them by ISO 32000-2 7.2 and 7.3.4. It may be True for
-    content both read alike: an inline image's data has any bytes.
+    a delimiter that closes nothing, for a token starting with a character that starts no
+    operator, number or name, for a word other than true, false and null or a malformed
+    number in an array or a dictionary, for one of those three words between operators, and
+    for the R of a reference. pypdf keeps the carriage return and those backslashes, drops
+    any two line ends after a backslash where core drops one line end, reads the three
+    words between operators as operators, and raises for the others; core reads all of them
+    by ISO 32000-2 7.2 and 7.3.4. It may be True for content both read alike: an inline
+    image's data has any bytes.
     """
     b: cython.p_const_uchar = cython.cast(cython.p_const_uchar, PyBytes_AS_STRING(data))
     n: cython.Py_ssize_t = len(data)
@@ -181,6 +210,8 @@ def irregular_strings(data: bytes) -> bool:
     arrays: cython.Py_ssize_t = 0
     dictionaries: cython.Py_ssize_t = 0
     inside: cython.bint = False
+    digits: cython.bint
+    dots: cython.bint
     c: cython.uchar
     while p < n:
         c = b[p]
@@ -198,6 +229,40 @@ def irregular_strings(data: bytes) -> bool:
                 or c == 0x2E
             ):
                 return True
+            if not inside:
+                if 0x41 <= c <= 0x5A or 0x61 <= c <= 0x7A or c == 0x27 or c == 0x22:
+                    if arrays or dictionaries:
+                        # In an array or a dictionary pypdf reads true, false and null,
+                        # and raises for another word.
+                        if not is_keyword(b, p - 1, n):
+                            return True
+                    elif is_keyword(b, p - 1, n):
+                        # Between operators the three are operators to pypdf.
+                        return True
+                    elif c == 0x52 and (p >= n or IS_DELIM[b[p]]):
+                        # The R of a reference, which pypdf cannot read in content.
+                        return True
+                elif arrays or dictionaries:
+                    # A number: pypdf takes the run of its characters, warns of one Python
+                    # cannot convert, and raises for a letter right after it.
+                    digits = is_digit(c)
+                    dots = c == 0x2E
+                    while p < n:
+                        c = b[p]
+                        if is_digit(c):
+                            digits = True
+                        elif c == 0x2E:
+                            if dots:
+                                return True
+                            dots = True
+                        elif c == 0x2B or c == 0x2D or not IS_DELIM[c]:
+                            return True
+                        else:
+                            break
+                        p += 1
+                    if not digits:
+                        return True
+                    continue
             inside = True
             continue
         inside = False

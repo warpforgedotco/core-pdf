@@ -350,11 +350,11 @@ def _read_stream_data(stream: Any, pdf: Any, data: dict[Any, Any]) -> None:
     length = _declared_length(stream, pdf, data)
     start = stream.tell()
     limit = get_configuration().maximum_declared_stream_length
-    if length > limit:
-        raise LimitReachedError(
-            f"Declared stream length of {length} exceeds maximum allowed length."
-        )
     if length >= 0:
+        if length > limit:
+            raise LimitReachedError(
+                f"Declared stream length of {length} exceeds maximum allowed length."
+            )
         data["__streamdata__"] = stream.read(length)
     else:
         data["__streamdata__"] = read_until_regex(stream, ENDSTREAM, limit)
