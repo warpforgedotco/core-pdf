@@ -1,7 +1,8 @@
-# ContentStream's attributes, messages and limits are ported from pypdf,
-# Copyright (c) 2006-2008, Mathieu Fenniak, under its BSD-style license. Its parsing
-# and writing are core_pdf.impl.spec's, except inline images: where their data ends, and how
-# they are written, follow pypdf.
+# ContentStream is ported from pypdf.generic._data_structures of pypdf 7.4.2,
+# Copyright (c) 2006-2008, Mathieu Fenniak, under its BSD-style license: its parsing, its
+# limits and its writing are pypdf's, step by step, so that an operand is the object pypdf
+# gives, with the bytes it was read from, and is written back as pypdf writes it. The image
+# scan below it is core_pdf.impl.spec's, for the callers that only look for images.
 """pypdf's content stream object, and stream decoding through core-pdf's filters."""
 
 from __future__ import annotations
@@ -17,15 +18,21 @@ from core_pdf.impl.base.types import PdfName, PdfString
 from core_pdf.impl.capture.recovery import KEYWORD_TOKENS
 from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_content.inline_images import InlineImage, parse_inline_image_dictionary
-from core_pdf.impl.spec.s_07_content.operations import (
-    parse_content_token,
-    serialize_content_operation,
-)
+from core_pdf.impl.spec.s_07_content.operations import parse_content_token
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf_compat.pypdf._configuration import get_configuration
 from core_pdf_compat.pypdf._deprecation import deprecate_no_replacement
-from core_pdf_compat.pypdf._generic_read import read_array
-from core_pdf_compat.pypdf._image_inline import read_inline_image_data
+from core_pdf_compat.pypdf._generic_read import (
+    read_array,
+    read_non_whitespace,
+    read_object,
+    read_until_regex,
+)
+from core_pdf_compat.pypdf._image_inline import (
+    read_inline_image,
+    read_inline_image_data,
+    read_settings_dictionary,
+)
 from core_pdf_compat.pypdf.errors import LimitReachedError, PdfReadError
 from core_pdf_compat.pypdf.generic import (
     ArrayObject,
@@ -33,22 +40,56 @@ from core_pdf_compat.pypdf.generic import (
     DecodedStreamObject,
     DictionaryObject,
     FloatObject,
+    NameObject,
     NullObject,
     NumberObject,
     StreamObject,
-    TextStringObject,
+    StreamParsingBudget,
     _generic_key,
     create_string_object,
-    to_core,
     to_generic,
 )
 lazy from core_pdf_cythonized._content import OPERANDS_KEPT, ContentScanner
+lazy from core_pdf_cythonized._pypdf_text import irregular_strings
 
 logger = logging.getLogger(__name__)
 
 CONTENT_STREAM_ARRAY_MAX_LENGTH = 10_000
 MAX_ARRAY_BASED_STREAM_OUTPUT_LENGTH = 75_000_000
 INLINE_IMAGE = b"INLINE IMAGE"
+
+# Most tokens of a content stream are numbers, names and operators, which pypdf matches at
+# once and leaves everything else to its generic parsing. The lengths are those up to which
+# that parsing never raises, whatever follows the token.
+_CONTENT_STREAM_SIMPLE_TOKEN = re.compile(
+    # Skip the whitespace before the token, like read_non_whitespace() does.
+    rb"[\x00\t\n\f\r ]*"
+    rb"(?:"
+    # A number, which the generic parsing reads up to the first character
+    # NumberObject.NumberPattern matches. The lookahead limits this run of
+    # characters to 47 bytes.
+    rb"(?=[+,\-.0-9]{1,47}(?![+,\-.0-9]))"
+    rb"(?:"
+    # A decimal number with an optional sign, like 1.5, -1. or .5. The
+    # lookahead rejects runs going on with more characters, like 1.2.3, 1,5 or
+    # 1-2, which the generic parsing reads differently.
+    rb"(?P<float>[+-]?(?:\d+\.\d*|\.\d+))(?![+,\-.0-9])"
+    # An integer with an optional sign. The second lookahead rejects the object
+    # number of what looks like an indirect reference, like "1 0 R", which
+    # read_object() reads instead.
+    rb"|(?P<int>[+-]?\d+)(?![+,\-.0-9])(?!\s+\d+\s+R(?![a-zA-Z]))"
+    rb")"
+    # A name of at most 4,079 bytes after the slash, ending at whitespace, a
+    # delimiter or the end of the data. Only printable ASCII characters without
+    # # are matched, so that names with # escapes or other bytes are decoded by
+    # NameObject.read_from_stream().
+    rb"|(?P<name>/[^\x00-\x20\x7f-\xff()<>\[\]{}/%#]{0,4079})(?=[\s()<>\[\]{}/%]|\Z)"
+    # An operator of at most 111 bytes, starting with a letter, ' or " like in
+    # the generic parsing, and ending at whitespace, a delimiter or the end of
+    # the data. BI is rejected, as an inline image follows it.
+    rb"|(?P<operator>(?!BI(?:[\s()<>\[\]{}/%]|\Z))[A-Za-z'\"][^\s()<>\[\]{}/%]{0,110})(?=[\s()<>\[\]{}/%]|\Z)"
+    rb")"
+)
 
 
 def decode_stream(stream: StreamObject) -> bytes:
@@ -60,21 +101,9 @@ def decode_stream(stream: StreamObject) -> bytes:
         raise PdfReadError(str(error)) from error
 
 
-class _ContentText(TextStringObject):
-    source: PdfString
-
-
-class _ContentBytes(ByteStringObject):
-    source: PdfString
-
-
 def _content_string(value: PdfString) -> Any:
-    # Text decoding loses a string's bytes and form, and those select glyphs here, so the
-    # parsed string is kept and written back as it was read.
-    text = create_string_object(value.data)
-    string: Any = _ContentText(text) if isinstance(text, str) else _ContentBytes(text)
-    string.source = value
-    return string
+    # As pypdf's read_object gives it: a text string keeps the bytes it was read from.
+    return create_string_object(bytes(value.data))
 
 
 def _generic_operand(value: Any) -> Any:
@@ -90,16 +119,6 @@ def _generic_operand(value: Any) -> Any:
             dict.__setitem__(dictionary, _generic_key(key), _generic_operand(item))
         return dictionary
     return to_generic(value)
-
-
-def _core_operand(value: Any) -> Any:
-    if isinstance(value, (_ContentText, _ContentBytes)):
-        return value.source
-    if isinstance(value, list):
-        return [_core_operand(item) for item in value]
-    if isinstance(value, dict) and not isinstance(value, StreamObject):
-        return {key[1:]: _core_operand(item) for key, item in dict.items(value)}
-    return to_core(value)
 
 
 def _operator_limit_error(available: int, limit: int) -> LimitReachedError:
@@ -181,6 +200,19 @@ def _at_inline_image(lexer: PdfLexer) -> bool:
     return after == lexer.data_len or bool(lexer.lexical_rules.separator_table[data[after]])
 
 
+def _settings_as_pypdf_reads(stream: IO[bytes], position: int) -> DictionaryObject | None:
+    """An inline image's dictionary from the position after its BI, read by pypdf's reader,
+    with its warnings and its error. None where it has a reference, which that reader reads
+    only for a document."""
+    stream.seek(position)
+    budget = StreamParsingBudget(
+        remaining_budget=get_configuration().stream_parsing_work_maximum_count
+    )
+    with suppress(AssertionError):
+        return cast("DictionaryObject", read_settings_dictionary(stream, None, budget, None))
+    return None
+
+
 def _inline_image_parts(
     lexer: PdfLexer,
     stream: IO[bytes],
@@ -189,13 +221,19 @@ def _inline_image_parts(
     *,
     data_length: int,
 ) -> tuple[Any, DictionaryObject, bytes]:
+    start = lexer.pos
     try:
         settings = parse_inline_image_dictionary(lexer)
     except PdfParseError as error:
+        # pypdf's reader raises its own error for what it cannot read.
+        _settings_as_pypdf_reads(stream, offset + start)
         raise PdfReadError("Unexpected end of stream.") from error
     if work is not None:
         work.inline_image_settings(settings)
     generic = _generic_operand(settings)
+    if irregular_strings(bytes(lexer.raw_data[start : lexer.pos])):
+        # A string pypdf's reader keeps otherwise than core's lexer, or refuses.
+        generic = _settings_as_pypdf_reads(stream, offset + start) or generic
     # pypdf reads ID and the byte after it.
     stream.seek(offset + lexer.pos + 1)
     data = read_inline_image_data(stream, generic, data_length)
@@ -395,7 +433,8 @@ def visited_operation(operator: str, operands: tuple[object, ...]) -> tuple[byte
 
 def image_operations(content: ContentStream) -> Iterator[tuple[Any, bytes]]:
     """The Do and INLINE IMAGE entries of ``content.operations``, without parsing the rest
-    for pypdf. A Do keeps its first operand only.
+    for pypdf. A Do keeps its first operand only. An ID or EI outside an image, which pypdf
+    reads as an operator and refuses, comes too, without its operands.
     """
     if content._operations:
         yield from content.operations  # Parsed or set already, so there is no data.
@@ -406,6 +445,8 @@ def image_operations(content: ContentStream) -> Iterator[tuple[Any, bytes]]:
                 yield [_generic_operand(operand) for operand in operands[:1]], b"Do"
             elif operator == "BI":
                 yield {"settings": operands[3], "data": operands[4]}, INLINE_IMAGE
+            elif operator in {"ID", "EI"}:
+                yield [], operator.encode("latin-1")
     except PdfParseError as error:
         raise PdfReadError(str(error)) from error
 
@@ -472,50 +513,86 @@ class ContentStream(DecodedStreamObject):
                 data += b"\n"
         return bytes(data)
 
+    @staticmethod
+    def _check_limits(
+        *, remaining_elements: int | None = None, parsing_budget: Any, token_decrement: int
+    ) -> int | None:
+        if remaining_elements is not None:
+            remaining_elements -= 1
+            if remaining_elements < 0:
+                raise LimitReachedError("Reached maximum number of tokens.")
+        parsing_budget.remaining_budget -= token_decrement
+        if parsing_budget.remaining_budget < 0:
+            raise LimitReachedError("Reached maximum number of tokens per stream.")
+        return remaining_elements
+
     def _parse_content_stream(self, stream: Any) -> None:
         stream.seek(0, 0)
-        lexer = PdfLexer(stream.read())
+        data = stream.read()
+        position = 0
         operands: list[Any] = []
-        work = _ParsingWork()
-        try:
-            while True:
-                lexer.skip_ignored()
-                if _at_inline_image(lexer):
+        parsing_budget = StreamParsingBudget(
+            remaining_budget=get_configuration().stream_parsing_work_maximum_count
+        )
+        while True:
+            match = _CONTENT_STREAM_SIMPLE_TOKEN.match(data, position)
+            if match is not None:
+                self._check_limits(parsing_budget=parsing_budget, token_decrement=1)
+                position = match.end()
+                float_value, int_value, name, operator = match.groups()
+                if operator is not None:
+                    self._operations.append((operands, operator))
+                    operands = []
+                # Only valid numbers are matched, so the constructors' error handling,
+                # which is costly for millions of numbers, is skipped.
+                elif float_value is not None:
+                    operands.append(float.__new__(FloatObject, float_value))
+                elif int_value is not None:
+                    operands.append(int.__new__(NumberObject, int_value))
+                else:
+                    operands.append(NameObject(name.decode()))
+                continue
+
+            stream.seek(position, 0)
+            peek = read_non_whitespace(stream)
+            if peek in (b"", 0):
+                break
+            stream.seek(-1, 1)
+            if peek.isalpha() or peek in (b"'", b'"'):
+                operator = read_until_regex(
+                    stream, NameObject.delimiter_pattern, self._OPERATOR_LENGTH_LIMIT
+                )
+                if operator == b"BI":
+                    # An inline image, which is parsed another way altogether.
                     if operands:
                         raise PdfReadError(BI_AFTER_OPERANDS)
-                    lexer.advance(2)
-                    work.top_level(2)
-                    image = _inline_image(lexer, stream, 0, work, data_length=len(self._data))
+                    self._check_limits(parsing_budget=parsing_budget, token_decrement=2)
+                    image = read_inline_image(
+                        content_stream=self, stream=stream, parsing_budget=parsing_budget
+                    )
                     self._operations.append((image, INLINE_IMAGE))
-                    continue
-                token = parse_content_token(lexer)
-                if token is None:
-                    return
-                work.top_level(1)
-                if not token.is_operator:
-                    work.value(token.value)
-                    operands.append(_generic_operand(token.value))
-                    continue
-                operator = str(token.value).encode("latin-1")
-                if len(operator) >= self._OPERATOR_LENGTH_LIMIT:
-                    available = lexer.data_len - token.start
-                    raise _operator_limit_error(available, self._OPERATOR_LENGTH_LIMIT)
-                self._operations.append((operands, operator))
-                operands = []
-        except PdfParseError as error:
-            raise PdfReadError(str(error)) from error
-        finally:
-            lexer.close()
+                else:
+                    self._check_limits(parsing_budget=parsing_budget, token_decrement=1)
+                    self._operations.append((operands, operator))
+                    operands = []
+            elif peek == b"%":
+                # read_object skips a comment before an object, but after this one an
+                # operator may follow, so it is skipped here.
+                while peek not in (b"\r", b"\n", b""):
+                    peek = stream.read(1)
+            else:
+                self._check_limits(parsing_budget=parsing_budget, token_decrement=1)
+                operands.append(
+                    read_object(stream, None, self.forced_encoding, parsing_budget=parsing_budget)
+                )
+            position = stream.tell()
 
     def _read_inline_image(self, stream: Any) -> dict[str, Any]:
         """Read an image from just after its BI, as pypdf does."""
-        start = stream.tell()
-        lexer = PdfLexer(stream.read())
-        try:
-            image = _inline_image(lexer, stream, start, data_length=len(self._data))
-        finally:
-            lexer.close()
-        return image
+        budget = StreamParsingBudget(
+            remaining_budget=get_configuration().stream_parsing_work_maximum_count
+        )
+        return read_inline_image(content_stream=self, stream=stream, parsing_budget=budget)
 
     def replicate(self, pdf_dest: Any) -> ContentStream:
         copy = self._reference_clone(self.__class__(None, None), pdf_dest, False)
@@ -558,7 +635,23 @@ class ContentStream(DecodedStreamObject):
 
     def get_data(self) -> bytes:
         if not self._data:
-            self._data = b"".join(map(_serialize_operation, self._operations))
+            new_data = BytesIO()
+            for operands, operator in self._operations:
+                if operator == INLINE_IMAGE:
+                    new_data.write(b"BI")
+                    dict_text = BytesIO()
+                    operands["settings"].write_to_stream(dict_text)
+                    new_data.write(dict_text.getvalue()[2:-2])
+                    new_data.write(b"ID ")
+                    new_data.write(operands["data"])
+                    new_data.write(b"EI")
+                else:
+                    for op in operands:
+                        op.write_to_stream(new_data)
+                        new_data.write(b" ")
+                    new_data.write(operator)
+                new_data.write(b"\n")
+            self._data = new_data.getvalue()
         return self._data
 
     def set_data(self, data: bytes) -> None:
@@ -586,13 +679,3 @@ class ContentStream(DecodedStreamObject):
             self._operations.append(([], b"Q"))
         elif self._data:
             self._data = b"q\n" + self._data + b"\nQ\n"
-
-
-def _serialize_operation(operation: tuple[Any, bytes]) -> bytes:
-    operands, operator = operation
-    if operator == INLINE_IMAGE:
-        # Written as pypdf writes it, so the data is read back as it was.
-        settings = BytesIO()
-        operands["settings"].write_to_stream(settings)
-        return b"BI" + settings.getvalue()[2:-2] + b"ID " + operands["data"] + b"EI\n"
-    return serialize_content_operation(operator, [_core_operand(item) for item in operands])

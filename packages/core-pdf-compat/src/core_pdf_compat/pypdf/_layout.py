@@ -15,10 +15,11 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any
 
-from core_pdf.impl.base.types import PdfString
+from core_pdf.impl.base.types import PdfName, PdfString
 from core_pdf.impl.spec.s_08_graphics.matrix import IDENTITY_MATRIX, multiply_affine
 from core_pdf_compat._text_state import orientation
 from core_pdf_compat.pypdf.errors import PdfReadError
+lazy from core_pdf_compat.pypdf.generic import to_generic
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,16 @@ class _TextState:
         if self.font is None:
             raise PdfReadError("font not set: is PDF missing a Tf operator?")
         return _Run(self, self.font, value, self.effective_transform())
+
+    def shown(self, operand: PdfString | PdfName) -> _Run:
+        """The run of a Tj operand. A name is a str to pypdf, which shows it as the text it
+        is and moves by its characters as codes."""
+        if type(operand) is PdfString:
+            return self.run(bytes(operand.data))
+        text = str(to_generic(operand))
+        run = self.run(text.encode("latin-1", "replace"))
+        run.text = text
+        return run
 
     def reset_text(self) -> None:
         self.shifts.clear()
@@ -374,8 +385,8 @@ class _Walker:
                 state.reset_text()
             case "cm":
                 state.add_cm(operands)
-            case "Tj" if operands and isinstance(operands[0], PdfString):
-                runs.append(state.run(bytes(operands[0].data)))
+            case "Tj" if operands and isinstance(operands[0], (PdfString, PdfName)):
+                runs.append(state.shown(operands[0]))
             case "TJ" if operands and isinstance(operands[0], list):
                 run = state.run()
                 # Only strings and numbers are TJ array items.
@@ -412,8 +423,8 @@ class _Walker:
     def _show_operand(self, operands: tuple[Any, ...], index: int, runs: list[_Run]) -> None:
         """Show the operand like Tj if it is a string; anything else shows no text."""
         value = operands[index] if index < len(operands) else None
-        if isinstance(value, PdfString):
-            runs.append(self.state.run(bytes(value.data)))
+        if isinstance(value, (PdfString, PdfName)):
+            runs.append(self.state.shown(value))
 
 
 def _jsonable(value: object, depth: int = 0) -> Any:

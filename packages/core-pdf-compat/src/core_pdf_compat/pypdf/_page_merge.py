@@ -103,6 +103,13 @@ def as_matrix(ctm: Transformation | Matrix) -> Matrix:
     return ctm.ctm if isinstance(ctm, Transformation) else ctm
 
 
+# A page box and the boxes it defaults to, as PageObject.cropbox and .trimbox read them.
+_MERGE_BOX_KEYS = {
+    "cropbox": ("/CropBox", "/MediaBox"),
+    "trimbox": ("/TrimBox", "/CropBox", "/MediaBox"),
+}
+
+
 def _box(page: DictionaryObject, *keys: str) -> RectangleObject:
     for key in keys:
         box = page.get_inherited(key)
@@ -273,12 +280,15 @@ class _Merge:
     ) -> dict[str, NameObject]:
         rename = {}
         for key, raw in list(dict.items(incoming)):
-            value = self.bring(raw)
+            # pypdf compares the page's entry with the source's as the source stores it. A
+            # reference into another document equals none of this writer's, so a resource
+            # the writer already copied from that document still gets a new name.
             name = key
             attempt = 0
-            while name in ours and dict.__getitem__(ours, name) != value:
+            while name in ours and dict.__getitem__(ours, name) != raw:
                 name = f"{key}-{attempt}"
                 attempt += 1
+            value = self.bring(raw)
             if name != key:
                 rename[key] = NameObject(name)
             dict.__setitem__(ours, NameObject(name), value)
@@ -435,7 +445,9 @@ class _Merge:
         if is_null_or_none(contents):
             return None
         stream = ContentStream(contents, self.writer)
-        left, bottom, right, top = map(float, _box(self.source, "/CropBox", "/MediaBox"))
+        # The box Configuration.page_merge_box names, the crop box unless it is changed.
+        keys = _MERGE_BOX_KEYS[get_configuration().page_merge_box]
+        left, bottom, right, top = map(float, _box(self.source, *keys))
         clip = [FloatObject(value) for value in (left, bottom, right - left, top - bottom)]
         stream.operations[:0] = [(clip, b"re"), ([], b"W"), ([], b"n")]
         if transform is not None:

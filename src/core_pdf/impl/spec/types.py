@@ -101,6 +101,10 @@ class PdfReference:
         self.object_number = object_number
         self.generation_number = generation_number
 
+    def __reduce__(self) -> tuple[type[PdfReference], tuple[int, int]]:
+        # For every pickle protocol: the two oldest refuse a class with slots otherwise.
+        return (PdfReference, (self.object_number, self.generation_number))
+
     def __eq__(self, other: object) -> bool:
         if type(other) is PdfReference:
             return (

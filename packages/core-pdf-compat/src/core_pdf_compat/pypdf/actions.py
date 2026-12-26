@@ -89,7 +89,7 @@ class Action(DictionaryObject, ABC):
         actions = page["/AA"]
         if not isinstance(actions.get_object(), DictionaryObject):
             received = type(actions).__name__
-            if getattr(page.pdf, "strict", False):
+            if page.pdf is not None and getattr(page.pdf, "strict", False):
                 raise ParseError(f"{_NOT_A_DICTIONARY}{received}.")
             logger.warning("%s%s.", _NOT_A_DICTIONARY, received)
             return

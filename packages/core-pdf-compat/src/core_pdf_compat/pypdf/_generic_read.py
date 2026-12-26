@@ -350,11 +350,11 @@ def _read_stream_data(stream: Any, pdf: Any, data: dict[Any, Any]) -> None:
     length = _declared_length(stream, pdf, data)
     start = stream.tell()
     limit = get_configuration().maximum_declared_stream_length
-    if length > limit:
-        raise LimitReachedError(
-            f"Declared stream length of {length} exceeds maximum allowed length."
-        )
     if length >= 0:
+        if length > limit:
+            raise LimitReachedError(
+                f"Declared stream length of {length} exceeds maximum allowed length."
+            )
         data["__streamdata__"] = stream.read(length)
     else:
         data["__streamdata__"] = read_until_regex(stream, ENDSTREAM, limit)
@@ -455,6 +455,9 @@ def read_object(
         peek = stream.read(20)
         match = INDIRECT_PATTERN.match(peek)
         if match is not None:
+            if pdf is None:
+                # pypdf's assertion: a reference is read for a document.
+                raise AssertionError("mypy")
             # Continue after the "R"; the match includes the character after it.
             stream.seek(match.end() - 1 - len(peek), 1)
             return IndirectObject(int(peek[: match.end(1)]), int(match[2]), pdf)

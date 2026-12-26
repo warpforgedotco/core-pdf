@@ -183,7 +183,11 @@ def reader_decipher(
 
 
 def create_recovered_security_handler(
-    document_id: Sequence[object], params: PdfDict, password: str | bytes = ""
+    document_id: Sequence[object],
+    params: PdfDict,
+    password: str | bytes = "",
+    *,
+    verify_permissions: bool = True,
 ) -> StandardSecurityHandler:
     normalized = normalize_values(
         params, ("V", "R", "P", "Length"), ("Filter", "StmF", "StrF", "EFF")
@@ -235,7 +239,11 @@ def create_recovered_security_handler(
                     normalized = dict(params)
                 normalized[name] = PdfString(bytes(data[:AES256_ENTRY_LENGTH]), is_literal=False)
     return create_standard_security_handler(
-        document_id, normalized, password, conforming_permissions=False
+        document_id,
+        normalized,
+        password,
+        conforming_permissions=False,
+        verify_permissions=verify_permissions,
     )
 
 
@@ -307,7 +315,9 @@ def init_security(self: PdfDocument[Any], password: str | bytes) -> None:
         trailer,
         self.resolver,
         password,
-        handler_factory=create_recovered_security_handler,
+        handler_factory=partial(
+            create_recovered_security_handler, verify_permissions=self.verify_permissions
+        ),
         unverified=partial(
             self._diagnostics.record,
             MALFORMED,
@@ -316,3 +326,11 @@ def init_security(self: PdfDocument[Any], password: str | bytes) -> None:
             "it was read unverified",
         ),
     )
+    handler = getattr(self.decipher, "__self__", None)
+    if isinstance(handler, StandardSecurityHandler) and not handler.permissions_valid:
+        self._diagnostics.record(
+            MALFORMED,
+            "encrypt-perms",
+            "/Perms does not match /P, so the permissions were altered: "
+            "the file was read as the caller asked",
+        )

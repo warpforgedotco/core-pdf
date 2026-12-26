@@ -218,17 +218,21 @@ def outcome(
     def rewritten(self: Any, streams: Any = None, data: bytes | None = None) -> str:
         nonlocal page_data, page_reads
         page_reads += streams is None
-        if rewrite is None:
-            return extract(self, streams, data)
-        if streams is None and page_data is not None:
+        if rewrite is not None and streams is None and page_data is not None:
             # The facade reads a page again, another way, after some errors.
-            return extract(self, data=page_data)
-        if data is None:
-            content = self.page.content_streams if streams is None else streams
-            data = b"\n".join(_text.pypdf_data(stream) for stream in content)
-        data = rewrite(data)
-        if streams is None:
-            page_data = data
+            data = page_data
+        else:
+            if data is None:
+                content = self.page.content_streams if streams is None else streams
+                data = b"\n".join(_text.pypdf_data(stream) for stream in content)
+            if rewrite is not None:
+                data = rewrite(data)
+                if streams is None:
+                    page_data = data
+        if not compiled and not _text.has_text_operator(data):
+            # Content with no operator that shows text is left unread unless a visitor is
+            # to see it, as in pypdf. The Python loop runs here as if one were, with none.
+            return ""
         return extract(self, data=data)
 
     paint = _text.LegacyTextExtractor.paint_form_xobject

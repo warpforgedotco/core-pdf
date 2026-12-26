@@ -167,9 +167,6 @@ class BooleanObject(_CopiedObject):
     def __hash__(self) -> int:
         return self.hash_bin()
 
-    def __bool__(self) -> bool:
-        return self.value
-
     def __repr__(self) -> str:
         return "True" if self.value else "False"
 
@@ -779,7 +776,9 @@ class StreamObject(DictionaryObject):
             output[NameObject("/DecodeParms")] = ArrayObject([NullObject(), *parms])
         else:
             output[NameObject("/Filter")] = flate
-        output._data = encode_flate(self._stored_data(), level)
+        # The bytes held, as in pypdf: a content stream whose operations were read holds
+        # none until get_data writes them back.
+        output._data = encode_flate(self._data, level)
         return output
 
 
@@ -902,14 +901,14 @@ class IndirectObject(PdfObject):
         return str(self.get_object())
 
     def __getattr__(self, name: str) -> Any:
-        if name.startswith("__"):
-            raise AttributeError(name)
+        # Any name, as in pypdf: so a reference made without its attributes, as unpickling
+        # makes one, looks itself up without end and raises RecursionError.
         try:
             return getattr(self._get_object_with_check(), name)
-        except AttributeError:
+        except AttributeError as exception:
             raise AttributeError(
                 f"No attribute {name} found in IndirectObject or pointed object"
-            ) from None
+            ) from exception
 
     def __float__(self) -> float:
         return float(self.get_object())

@@ -24,7 +24,11 @@ from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf_compat.pypdf._configuration import get_configuration
-from core_pdf_compat.pypdf._generic_read import read_until_whitespace, skip_over_whitespace
+from core_pdf_compat.pypdf._generic_read import (
+    read_until_whitespace,
+    skip_over_comment,
+    skip_over_whitespace,
+)
 from core_pdf_compat.pypdf.generic import (
     DictionaryObject,
     IndirectObject,
@@ -178,9 +182,27 @@ class XrefScan:
 
     def _object_number(self, offset: int) -> int:
         match = OBJECT_HEADER.match(self.data, offset)
-        if match is None:
-            raise ValueError(f"no object header at {offset}")
-        return int(match[1])
+        if match is not None:
+            return int(match[1])
+        # Anything else is read as pypdf's read_object_header reads it: two words that must
+        # be integers, and three bytes after them that it does not look at, so "10 0 obx"
+        # heads an object too.
+        stream = BytesIO(self.data)
+        stream.seek(offset)
+        skip_over_comment(stream)
+        skip_over_whitespace(stream)
+        stream.seek(-1, 1)
+        number = read_until_whitespace(stream, _MAXIMUM_PART_LENGTH, self.strict)
+        skip_over_whitespace(stream)
+        stream.seek(-1, 1)
+        generation = read_until_whitespace(stream, _MAXIMUM_PART_LENGTH, self.strict)
+        try:
+            int(generation)
+            return int(number)
+        except (ValueError, OverflowError) as error:
+            raise ValueError(
+                f"Invalid indirect object reference ({number!r} {generation!r} R): {error}"
+            ) from error
 
     def _correct_shifted_table(self) -> None:
         for generation, table in self.xref.items():
@@ -501,7 +523,9 @@ class XrefScan:
             return None
         stream.seek(-1, 1)
         _skip_whitespace(stream)
-        trailer = self._read_object()
+        # Read as pypdf reads it: a trailer with something wrong in it gives the entries
+        # before that, unless the reader is strict.
+        trailer = read_object(stream, self.pdf)
         if not isinstance(trailer, DictionaryObject):
             raise PdfReadError(
                 f"Expected a dictionary object in the trailer, got {trailer.__class__.__name__}"
@@ -579,11 +603,17 @@ class XrefScan:
         return lexer.parse_object()
 
     def _read_xref_stream(self) -> DictionaryObject:
-        value = self._read_indirect(self.stream.tell() - 1)
+        lexer = self.lexer
+        lexer.rewind(self.stream.tell() - 1)
+        number, generation = lexer.read_indirect_header()
+        value = lexer.parse_object()
         attributes = value.dictionary if isinstance(value, PdfStream) else value
         dictionary = to_generic(attributes, self.pdf)
         if dictionary["/Type"] != "/XRef":
             raise PdfReadError(f"Unexpected type {dictionary['/Type']!r}")
+        # pypdf keeps the stream in its cache of read objects, where get_object finds it.
+        found = to_generic(value, self.pdf)
+        self.pdf.cache_indirect_object(generation, number, found)
         if "/Size" not in dictionary:
             raise PdfReadError(f"Size missing from XRef stream {dictionary!r}!")
         widths = dictionary.get("/W")
@@ -591,7 +621,7 @@ class XrefScan:
             raise PdfReadError(f"XRef stream /W must have at least 3 entries, got {widths!r}.")
         if self.strict and len(widths) > XREF_STREAM_FIELDS:
             raise PdfReadError(f"Too many entry sizes: {widths}")
-        data = to_generic(value, self.pdf).get_data()
+        data = found.get_data()
         pairs = self._sanitized_pairs(
             dictionary.get("/Index", [0, dictionary["/Size"]]), widths, len(data)
         )
@@ -810,6 +840,25 @@ NAME_INTO_NUL = re.compile(rb"/[^\t\n\x0c\r ()<>\[\]{}/%\x00]*\x00")
 PYPDF_ONLY_ESCAPE = re.compile(rb"(?<!\\)(?:\\\\)*\\(?:[^nrtbf()\\0-7\r\n]|[4-7][0-7]{2})")
 # Where an object's own values end: its stream keyword or its endobj.
 OBJECT_VALUES_END = re.compile(rb"stream|endobj")
+# A hexadecimal string with a byte that is neither a digit nor white-space, which pypdf
+# refuses and PDF passes over.
+HEX_WITH_OTHER = re.compile(
+    rb"<(?!<)(?<!<<)[0-9A-Fa-f\x00\t\n\x0c\r ]*[^0-9A-Fa-f\x00\t\n\x0c\r >]"
+)
+# A carriage return in a literal string, which pypdf keeps and PDF reads as a line feed.
+# Only a hint: a parenthesis with a carriage return before the next closing one.
+STRING_ACROSS_CR = re.compile(rb"\([^)]*\r")
+
+
+def plain_header(data: bytes, offset: int, number: int, generation: int) -> bool:
+    """Whether `number generation obj` is what the file has at offset, which core and pypdf
+    then read alike."""
+    if data.startswith(b"%d %d obj" % (number, generation), offset):
+        return True
+    match = OBJECT_HEADER.match(data, offset)
+    return match is not None and int(match[1]) == number and int(match[2]) == generation
+
+
 INDIRECT_HEADER = re.compile(rb"[\x00\t\n\x0c\r ]*\d+[\x00\t\n\x0c\r ]+\d+[\x00\t\n\x0c\r ]+obj")
 OBJECT_HEADER = re.compile(rb"[\x00\t\n\x0c\r ]*(\d+)[\x00\t\n\x0c\r ]+(\d+)[\x00\t\n\x0c\r ]+obj")
 # A stream's decoding entry holding a reference, at its top or nested, which core's resolver
@@ -822,35 +871,30 @@ DECODE_KEY_REFERENCE = re.compile(
 PDF_WHITESPACE = b"\x00\t\n\x0c\r "
 
 
-def pypdf_stream_data(data: bytes, offset: int, declared: int | None) -> bytes | None:
-    """The data pypdf reads for the stream object at `offset`, whose /Length is `declared`.
-
-    A wrong /Length makes pypdf fall back in its own ways, and what it keeps differs from what
-    a recovering parser keeps by the end-of-line before `endstream`. None if the object does
-    not look like a stream here.
+def stream_framed_plainly(data: bytes, offset: int, declared: int) -> bool:
+    """Whether the stream object at `offset` is laid out as pypdf's reader takes without a
+    second look: its keyword right after the dictionary, any spaces and one line end, `declared`
+    bytes, and `endstream` after any white-space. Anything else pypdf reads in its own ways,
+    or refuses.
     """
     keyword = stream_keyword(data, offset)
-    if keyword is None:
-        return None
+    if keyword is None or b"%" in keyword[0]:
+        # A comment before the keyword: pypdf reads the dictionary and no stream.
+        return False
     start = keyword.end()
     while data[start : start + 1] == b" ":
         start += 1
-    if data[start : start + 1] == b"\r":
+    line_end = data[start : start + 1]
+    if line_end == b"\r":
+        start += 2 if data[start + 1 : start + 2] == b"\n" else 1
+    elif line_end == b"\n":
         start += 1
-    if data[start : start + 1] != b"\n" and data[start - 1 : start] != b"\r":
-        return None
-    if data[start : start + 1] == b"\n":
-        start += 1
-    if declared is None or declared < 0:
-        end = data.find(b"endstream", start)
-        return None if end < 0 else data[start:end]
-    content = data[start : start + declared]
+    else:
+        return False
     after = start + declared
-    while after < len(data) and data[after] in PDF_WHITESPACE:
+    size = len(data)
+    if after > size:
+        return False
+    while after < size and data[after] in PDF_WHITESPACE:
         after += 1
-    if data[after : after + 9] == b"endstream":
-        return content
-    if data[after - 1 : after + 8] == b"endstream":
-        return content[:-1]
-    end = data.find(b"endstream", start)
-    return None if end < 0 else data[start : end - 1]
+    return data.startswith(b"endstream", after)
