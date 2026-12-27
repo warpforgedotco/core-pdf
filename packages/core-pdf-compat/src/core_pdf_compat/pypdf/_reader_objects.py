@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import logging
+import sys
 from io import BytesIO
 from typing import Any, cast
 
@@ -54,6 +55,20 @@ logger = logging.getLogger("core_pdf_compat.pypdf")
 
 DECODE_KEYS = frozenset({"Filter", "DecodeParms", "DP", "FFilter", "FDecodeParms"})
 
+# What _read_with_core returns for an object get_object is to read with pypdf's own calls.
+READ_AS_PYPDF: Any = object()
+# With fewer frames than this left, an object is read with pypdf's own calls, which take
+# the stack pypdf's take.
+_DEEP_STACK_FRAMES = 256
+
+
+def _stack_is_deep() -> bool:
+    try:
+        sys._getframe(sys.getrecursionlimit() - _DEEP_STACK_FRAMES)
+    except ValueError:
+        return False
+    return True
+
 
 def _holds_reference(value: Any) -> bool:
     if isinstance(value, PdfReference):
@@ -78,6 +93,8 @@ class ObjectReader:
     resolved_objects: dict[tuple[Any, Any], Any]
     _pdf: PdfDocument | None
     _known_objects: set[tuple[int, int]]
+    _override_encryption: bool
+    _decryption_pending: bool
     _object_stream_resolution_stack: list[int]
     _object_recovery_cache: dict[tuple[int, int], int] | None
 
@@ -85,12 +102,12 @@ class ObjectReader:
     get_object: Any
     cache_indirect_object: Any
     read_object_header: Any
-    _check_header_as_pypdf: Any
 
-    def _get_object_from_stream(self, number: int) -> Any:
+    def _get_object_from_stream(self, indirect_reference: IndirectObject) -> Any:
         """pypdf's _get_object_from_stream: the object of an object stream, and with it every
         other object of that stream, which pypdf reads and caches in the same pass.
         """
+        number = indirect_reference.idnum
         # pypdf 7.0.0 tracks the objects it is reading from object streams, so a stream
         # stored in another stream that leads back to it is an error, not a recursion.
         stack = self._object_stream_resolution_stack
@@ -279,121 +296,105 @@ class ObjectReader:
         source.seek(-1, 1)
         return read_object(source, self)
 
-    def _read_object_unchecked(
-        self, number: int, generation: int, core: PdfReference | None = None
-    ) -> Any:
-        if (number, generation) in self._known_objects:
-            reference = IndirectObject(number, generation, self)
-            raise LimitReachedError(f"Detected loop with self reference for {reference!r}.")
+    def _read_with_core(self, number: int, generation: int, core: PdfReference | None) -> Any:
+        """The object as core's parser read it, where that is what pypdf's reads, or
+        READ_AS_PYPDF: get_object then reads it with pypdf's own calls, which give pypdf's
+        warnings, errors and recoveries, and take pypdf's stack.
+
+        Near the end of the stack it declines, and so does a parse that runs out of it.
+        """
         source = self._pdf
-        if getattr(self, "_stream_replaced", False):
-            return self._repaired_object(number, generation, PdfReadError("stream replaced"))
-        # Core has no object under a generation above 65535 or a negative number, and its
-        # key refuses them. pypdf looks such a reference up like any other and does not find it.
-        in_core = number >= 0 and 0 <= generation <= 65535
         if (
-            source is not None
-            and in_core
-            and (entry := source.xref.get(key_for(number, generation))) is not None
+            source is None
+            # As stored in the file: for /Encrypt, and metadata stored in clear.
+            or self._override_encryption
+            # pypdf reads the object, then finds that it has no key for it.
+            or self._decryption_pending
+            # An object whose read failed stays known, and pypdf refuses to read it again.
+            or (number, generation) in self._known_objects
+            or getattr(self, "_stream_replaced", False)
+            # Core has no object under a generation above 65535 or a negative number.
+            or number < 0
+            or not 0 <= generation <= 65535
+            # Core's parse takes a few frames fewer than pypdf's on some objects, so near
+            # the end of the stack pypdf's own calls decide.
+            or _stack_is_deep()
         ):
-            if self.strict:
-                header = self._check_header_as_pypdf(entry)
-                if header is not None and header != (number, generation):
-                    # Another object is there: pypdf searches the file, and fails in its way.
-                    return self._repaired_object(number, generation, None)
-            core_offset = entry.offset
-            gen_table = self.xref.get(generation)
-            offset = gen_table.get(number) if gen_table is not None else None
-            if (
-                offset is None
-                and number not in self.xref_objStm
-                and not self.xref_free_entry.get(generation, {}).get(number, False)
-            ):
-                # pypdf's tables do not list it, so pypdf searches the file for it.
-                return self._found_object(number, generation)
-            if isinstance(offset, int) and isinstance(core_offset, int) and offset != core_offset:
-                # Core recovered the object somewhere else than pypdf's xref walk found it.
-                return self._repaired_object(number, generation, None)
-            if isinstance(offset, int) and not plain_header(self._data, offset, number, generation):
+            return READ_AS_PYPDF
+        entry = source.xref.get(key_for(number, generation))
+        offset = self.xref[generation][number]
+        if (
+            entry is None
+            # Core's tables put in an object stream an object that pypdf's put in the file.
+            or getattr(entry, "object_stream", None) is not None
+            # Core recovered the object somewhere else than pypdf's xref walk found it.
+            or not isinstance(offset, int)
+            or offset != entry.offset
+        ):
+            return READ_AS_PYPDF
+        data = self._data
+        if not data.startswith(b"%d %d obj" % (number, generation), offset):
+            if not plain_header(data, offset, number, generation):
                 # Not this object's plain header ("10 0 obx", a comment first, another
                 # generation). Core then takes an object whose header is near; pypdf reads
                 # two numbers, passes three bytes without looking at them and reads the
                 # value that follows, or searches the file for the object.
                 self.__dict__["_plain_headers"] = False
-                return self._repaired_object(number, generation, None)
-            try:
-                resolved = source.resolver.resolve(
-                    PdfReference(number, generation) if core is None else core
-                )
-            except PdfParseError as error:
-                return self._repaired_object(number, generation, error)
+                return READ_AS_PYPDF
+            if self.strict:
+                # pypdf warns about the white-space of such a header.
+                return READ_AS_PYPDF
+        try:
+            resolved = source.resolver.resolve(
+                PdfReference(number, generation) if core is None else core
+            )
             if (number, generation) in getattr(source.resolver, "unterminated_objects", ()):
                 # Core kept a value that something other than endobj follows; pypdf reads
                 # such an object its own way, or fails.
-                return self._repaired_object(
-                    number, generation, PdfParseError("expected keyword 'endobj'")
-                )
-            # pypdf notes the object as one it is reading before it parses it, and forgets it
-            # only once it is parsed: an object whose read fails stays known, and reading it
-            # again raises LimitReachedError.
-            found: Any = None
-            ported = False
-            try:
-                is_stream = False
-                framed = True
-                if isinstance(resolved, PdfStream):
-                    is_stream = True
-                    length = resolved.dictionary.get("Length")
-                    if (
-                        type(length) is PdfReference
-                        and length.object_number == number
-                        and length.generation_number == generation
-                    ):
-                        # pypdf reads /Length while reading the object, so it meets it again.
-                        reference = IndirectObject(number, generation, self)
-                        raise LimitReachedError(
-                            f"Detected loop with self reference for {reference!r}."
-                        )
-                    self._check_stream_length(resolved, entry)
-                    framed = self._framed_plainly(resolved, entry)
-                    if framed:
-                        resolved = self._with_decode_references(resolved, entry)
-                in_object_stream = getattr(entry, "object_stream", None) is not None
-                if in_object_stream:
-                    pass
-                elif (
-                    not framed
-                    or self._has_pypdf_only_value(entry, is_stream=is_stream)
-                    or self._has_irregular_dictionary(number, generation)
+                return READ_AS_PYPDF
+        except PdfParseError, RecursionError:
+            return READ_AS_PYPDF
+        stream = resolved if isinstance(resolved, PdfStream) else None
+        # pypdf notes the object as one it is reading before it parses it, and forgets it
+        # only once it is parsed: an object whose read fails stays known, and reading it
+        # again raises LimitReachedError.
+        try:
+            if stream is not None:
+                length = stream.dictionary.get("Length")
+                if (
+                    type(length) is PdfReference
+                    and length.object_number == number
+                    and length.generation_number == generation
                 ):
-                    ported = True
-                    found = self._read_with_pypdf_rules(entry)
-                else:
-                    if source.security_handler is not None:
-                        resolved = self._with_signatures_decrypted(resolved, number, generation)
-                    self._bare_keywords_raise = True
-                    try:
-                        return to_generic(resolved, self)
-                    except BareKeywordFound:
-                        # Core tolerated a word pypdf's parser refuses, and pypdf keeps only
-                        # what it read before it, so this object is read with pypdf's rules.
-                        ported = True
-                        found = self._read_with_pypdf_rules(entry)
-                    finally:
-                        self._bare_keywords_raise = False
-            except BaseException:
-                self._known_objects.add((number, generation))
-                raise
-            if ported:
-                return self._decrypted_as_pypdf(found, number, generation)
-            # Core's tables put in an object stream an object that pypdf's put in the file
-            # itself: pypdf reads the one in the file.
-            return self._repaired_object(number, generation, None)
-        # Core cannot read it: pypdf's get_object, from the object stream its xref names,
-        # from its own xref, then by searching.
-        if number in self.xref.get(generation, {}):
-            return self._repaired_object(number, generation, None)
-        return self._found_object(number, generation)
+                    # pypdf reads /Length while reading the object, so it meets it again.
+                    return READ_AS_PYPDF
+                self._check_stream_length(stream, entry)
+        except BaseException:
+            self._known_objects.add((number, generation))
+            raise
+        try:
+            if stream is not None:
+                if not self._framed_plainly(stream, entry):
+                    return READ_AS_PYPDF
+                resolved = self._with_decode_references(stream, entry)
+            if self._has_pypdf_only_value(
+                entry, is_stream=stream is not None
+            ) or self._has_irregular_dictionary(number, generation):
+                return READ_AS_PYPDF
+            if source.security_handler is not None:
+                resolved = self._with_signatures_decrypted(resolved, number, generation)
+            self._bare_keywords_raise = True
+            try:
+                return to_generic(resolved, self)
+            finally:
+                self._bare_keywords_raise = False
+        except BareKeywordFound, RecursionError:
+            # Core tolerated a word pypdf's parser refuses, and pypdf keeps only what it
+            # read before it; or the stack ran out, which pypdf's own calls must find.
+            return READ_AS_PYPDF
+        except BaseException:
+            self._known_objects.add((number, generation))
+            raise
 
     def _framed_plainly(self, stream: PdfStream, entry: Any) -> bool:
         """Whether pypdf reads the stream's data as core did: see stream_framed_plainly.
@@ -528,105 +529,18 @@ class ObjectReader:
         )
         return bool(duplicates) and (number, generation) in duplicates
 
-    def _repaired_object(self, number: int, generation: int, error: Exception | None) -> Any:
-        """The object as pypdf's get_object reads it, when core cannot parse the one at its
-        offset: pypdf's own xref offset, then the first `number generation obj` in the file,
-        then wherever its failed header read left off, with its messages in strict mode.
-        """
-        offset = self.xref.get(generation, {}).get(number)
-        if not isinstance(offset, int):
-            return self._found_object(number, generation)
-        stream = BytesIO(self._data)
-        stream.seek(offset)
-        try:
-            found_number, found_generation = self.read_object_header(stream)
-            if (found_number, found_generation) != (number, generation):
-                raise PdfReadError("Not matching, we parse the file for it")
-        except Exception:  # noqa: BLE001
-            recovered = self._object_recovery_offset(number, generation)
-            if recovered is not None:
-                logger.warning("Object ID %d,%d ref repaired", number, generation)
-                self.xref[generation][number] = recovered
-                stream.seek(recovered)
-                found_number, found_generation = self.read_object_header(stream)
-            else:
-                found_number = found_generation = -1
-        if found_number != number and getattr(self, "xref_index", False):
-            if self.strict:
-                raise PdfReadError(
-                    f"Expected object ID ({number} {generation}) does not match actual "
-                    f"({found_number} {found_generation}); xref table not zero-indexed."
-                ) from error
-        elif found_number != number and self.strict:
-            raise PdfReadError(
-                f"Expected object ID ({number} {generation}) does not match actual "
-                f"({found_number} {found_generation})."
-            ) from error
-        current = (number, generation)
-        if current in self._known_objects:
-            # As in pypdf, an object stays known once its read fails.
-            reference = IndirectObject(number, generation, self)
-            raise LimitReachedError(f"Detected loop with self reference for {reference!r}.")
-        self._known_objects.add(current)
-        found = read_object(stream, self)
-        self._known_objects.remove(current)
-        return self._decrypted_as_pypdf(found, number, generation)
-
-    def _object_recovery_offset(self, number: int, generation: int) -> int | None:
-        """Where the file first has `number generation obj`, from one search of the file for
+    def _get_object_recovery_offset(self, idnum: int, generation: int) -> int | None:
+        """Where the file first has `idnum generation obj`, from one search of the file for
         all its objects (pypdf 7.4.0), not one search for each object asked for."""
-        cache = self._object_recovery_cache
-        if cache is None:
-            cache = self._object_recovery_cache = {}
-            for found_number, found_generation, start in find_objects(self._data):
-                cache.setdefault((found_number, found_generation), start)
-        return cache.get((number, generation))
-
-    def _stream_closed(self) -> bool:
-        """Whether the reader's stream is closed, by close() or by the caller. pypdf reads
-        each object from the stream when it is first asked for, so what it has not read
-        and cached by then it cannot read any more."""
-        return getattr(self.stream, "closed", False) is True
-
-    def _read_closed_stream(self, number: int, generation: int) -> None:
-        """Make the call pypdf first makes on its stream to read this object, which raises
-        for a closed one: a seek to the object its tables list, a tell before it searches
-        the file for one they do not.
-        """
-        offset = self.xref.get(generation, {}).get(number)
-        if offset is None:
-            self.stream.tell()
-        else:
-            self.stream.seek(offset, 0)
-
-    def _found_object(self, number: int, generation: int) -> Any:
-        """pypdf's reading of an object its xref does not list: the first `number generation
-        obj` in the file, or nothing.
-        """
-        offset = self._object_recovery_offset(number, generation)
-        if offset is None:
-            logger.warning("Object %d %d not defined.", number, generation)
-            if self.strict:
-                raise PdfReadError("Could not find object.")
-            return None
-        logger.warning("Object %d %d found", number, generation)
-        self.xref.setdefault(generation, {})[number] = offset
-        stream = BytesIO(self._data)
-        stream.seek(offset)
-        self.read_object_header(stream)
-        found = read_object(stream, self)
-        return self._decrypted_as_pypdf(found, number, generation)
-
-    def _read_with_pypdf_rules(self, entry: Any) -> Any:
-        offset = getattr(entry, "offset", None)
-        header = INDIRECT_HEADER.match(self._data, offset) if isinstance(offset, int) else None
-        if header is None:
-            return None
-        stream = BytesIO(self._data)
-        stream.seek(header.end())
-        read_non_whitespace(stream)
-        stream.seek(-1, 1)
-        return read_object(stream, self)
+        if self._object_recovery_cache is None:
+            cache: dict[tuple[int, int], int] = {}
+            for object_number, generation_number, object_start in find_objects(self._data):
+                key = (object_number, generation_number)
+                if key not in cache:
+                    # Always use the first match.
+                    cache[key] = object_start
+            self._object_recovery_cache = cache
+        return self._object_recovery_cache.get((idnum, generation))
 
     def _with_decode_references(self, stream: PdfStream, entry: Any) -> PdfStream:
         """Put back the references core resolves in /Filter and its siblings while reading,

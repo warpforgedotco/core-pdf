@@ -622,10 +622,8 @@ class PdfWriter(
         # For each source document, by id, its object numbers' numbers here. The document
         # is kept too, because an id can be reused once its object is freed.
         self._id_translated: dict[int, dict[Any, Any]] = {}
-        self._chain_visited: set[tuple[int, int]] = set()
-        # Copies of a page a link reached before the page itself was added; see _import_page.
+        # Copies of a page a link reached before the page itself was added; see _add_page.
         self._superseded_pages: set[int] = set()
-        self._importing = False
         self._encryption: Encryption | None = None
         self._encrypt_entry: dict[Any, Any] | None = None
         self._file_id: bytes | None = None
@@ -773,14 +771,20 @@ class PdfWriter(
             translated = self._id_translated[key] = {"PreventGC": source}
         return translated
 
-    def _add_object(self, value: Any) -> IndirectObject:
-        reference = getattr(value, "indirect_reference", None)
-        if reference is not None and reference.pdf is self:
-            return reference
-        self._objects.append(value)
-        reference = IndirectObject(len(self._objects), 0, self)
-        value.indirect_reference = reference
-        return reference
+    def _add_object(self, obj: Any) -> IndirectObject:
+        if (
+            getattr(obj, "indirect_reference", None) is not None
+            and obj.indirect_reference.pdf == self
+        ):
+            return obj.indirect_reference
+        # check for /Contents in Pages (/Contents in annotations are strings)
+        if isinstance(obj, DictionaryObject) and isinstance(
+            obj.get("/Contents", None), (ArrayObject, DictionaryObject)
+        ):
+            obj[NameObject("/Contents")] = self._add_object(obj["/Contents"])
+        self._objects.append(obj)
+        obj.indirect_reference = IndirectObject(len(self._objects), 0, self)
+        return obj.indirect_reference
 
     def _contents_of_other_pages(self, page: PageObject) -> set[int]:
         """Stream numbers other pages use. Pages can share a content stream."""
@@ -798,32 +802,33 @@ class PdfWriter(
                         numbers.add(item.idnum)
         return numbers
 
-    def _replace_object(self, indirect: Any, obj: Any) -> Any:
-        if isinstance(indirect, IndirectObject):
-            if indirect.pdf is not self:
+    def _replace_object(self, indirect_reference: Any, obj: Any) -> Any:
+        if isinstance(indirect_reference, IndirectObject):
+            if indirect_reference.pdf != self:
                 raise ValueError("PDF must be self")
-            number = indirect.idnum
-        else:
-            number = indirect
-        current = getattr(obj, "indirect_reference", None)
-        if current is not None and current.pdf is not self:
-            imported: Any = self._import(obj, current.pdf)
-            obj = imported.get_object() if isinstance(imported, IndirectObject) else imported
-        generation = getattr(indirect, "generation", 0)
-        self._objects[number - 1] = obj
-        obj.indirect_reference = IndirectObject(number, generation, self)
+            indirect_reference = indirect_reference.idnum
+        gen = self._objects[indirect_reference - 1].indirect_reference.generation
+        if (
+            getattr(obj, "indirect_reference", None) is not None
+            and obj.indirect_reference.pdf != self
+        ):
+            obj = obj.clone(self)
+        self._objects[indirect_reference - 1] = obj
+        obj.indirect_reference = IndirectObject(indirect_reference, gen, self)
+
+        assert isinstance(obj, PdfObject), "mypy"
         return obj
 
     def get_object(self, indirect_reference: Any) -> Any:
-        if isinstance(indirect_reference, IndirectObject) and indirect_reference.pdf is not self:
+        if isinstance(indirect_reference, int):
+            obj = self._objects[indirect_reference - 1]
+        elif indirect_reference.pdf != self:
             raise ValueError("PDF must be self")
-        number = getattr(indirect_reference, "idnum", indirect_reference)
-        # Indexed as pypdf indexes its list: a number past the end raises IndexError, and 0
-        # gives the last object.
-        found = self._objects[number - 1]
-        if found is None:
+        else:
+            obj = self._objects[indirect_reference.idnum - 1]
+        if obj is None:
             raise PdfReadError(f"Object {indirect_reference!r} not found!")
-        return found
+        return obj
 
     def get_reference(self, obj: Any) -> IndirectObject:
         reference = getattr(obj, "indirect_reference", None)
@@ -945,15 +950,32 @@ class PdfWriter(
     def _add_page(self, page: Any, index: int, excluded_keys: Iterable[Any] = ()) -> PageObject:
         if not isinstance(page, PageObject) or page.get("/Type") != "/Page":
             raise ValueError("Invalid page object")
-        # Numbers in the list mean a limit on the depth in pypdf: only the page's level is cut.
-        fields = [*excluded_keys, "/Parent", "/StructParents"]
-        excluded = {key for key in fields[:-2] if isinstance(key, str)}
-        if getattr(page.indirect_reference, "pdf", None) is self:
-            # A page of this writer: pypdf's clone gives back the page itself, which is
-            # then in the page tree twice, and a change to one shows in both.
-            output = page
-        else:
-            output = self._import_page(page, fields)
+        page_org = page
+        excluded_keys = list(excluded_keys)
+        excluded = {key for key in excluded_keys if isinstance(key, str)}
+        excluded_keys += ["/Parent", "/StructParents"]
+        # Acrobat does not accept two indirect references pointing on the same page;
+        # therefore in order to add multiple copies of the same page, we need to create a
+        # new dictionary for the page, however the objects below (including content) are
+        # not duplicated:
+        reference: Any = page_org.indirect_reference
+        if reference is not None and (
+            earlier := self._id_translated.get(id(reference.pdf), {}).get(
+                (reference.idnum, reference.generation)
+            )
+        ):
+            # A copy a link made earlier stays in the file unreached once the link is
+            # patched to this one, as in pypdf. It duplicates a page still in the document,
+            # so its being written hides nothing removed, and _report_save does not warn.
+            self._superseded_pages.add(earlier)
+        try:  # delete an already existing page
+            del self._id_translated[id(reference.pdf)][(reference.idnum, reference.generation)]
+        except MemoryError:
+            raise
+        except Exception:  # noqa: BLE001, S110
+            pass
+        # A page of this writer comes back itself, and is then in the page tree twice.
+        output = cast("PageObject", page_org.clone(self, False, excluded_keys).get_object())
         source = page.pdf
         if source is not None:
             self._header = highest_header(self.pdf_header, source.pdf_header).encode()
@@ -990,12 +1012,13 @@ class PdfWriter(
     def insert_page(
         self, page: Any, index: int = 0, excluded_keys: Iterable[Any] = ()
     ) -> PageObject:
-        count = len(self.flattened_pages)
         if index < 0:
-            index += count
+            index += len(self.flattened_pages)
         if index < 0:
             raise ValueError("Invalid index value")
-        return self._add_page(page, min(index, count), excluded_keys)
+        if index >= len(self.flattened_pages):
+            return self.add_page(page, excluded_keys)
+        return self._add_page(page, index, excluded_keys)
 
     def add_blank_page(self, width: float | None = None, height: float | None = None) -> PageObject:
         return self.add_page(PageObject.create_blank_page(self, width, height))

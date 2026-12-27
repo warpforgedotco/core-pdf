@@ -36,6 +36,7 @@ to ``generic.to_core`` through ``core_form``, and core_pdf.impl.spec's serialize
 
 from __future__ import annotations
 
+import binascii
 import bisect
 import codecs
 import logging
@@ -55,6 +56,7 @@ from core_pdf_compat.pypdf.constants import (
 )
 from core_pdf_compat.pypdf.constants import TypArguments as TA  # noqa: N817
 from core_pdf_compat.pypdf.generic import (
+    WHITESPACES,
     ArrayObject,
     BooleanObject,
     ByteStringObject,
@@ -70,6 +72,7 @@ from core_pdf_compat.pypdf.generic import (
     TextStringObject,
     create_string_object,
     is_null_or_none,
+    logger_warning,
 )
 lazy from core_pdf_compat.pypdf.errors import (
     STREAM_TRUNCATED_PREMATURELY,
@@ -93,17 +96,31 @@ PDFDOC_DECODE_MAP = "".join(
     for code, character in enumerate(PDFDOC_ENCODING_TABLE)
 )
 PDFDOC_ENCODE_MAP = codecs.charmap_build(PDFDOC_DECODE_MAP)
-HEX_DIGITS = b"0123456789abcdefABCDEF"
-WHITESPACE = b" \n\r\t\x00\x0c"
-STRING_ESCAPES = {
+WHITESPACES_AS_BYTES = b"".join(WHITESPACES)
+_HEX_DIGITS_AND_WHITESPACES = b"0123456789abcdefABCDEF" + WHITESPACES_AS_BYTES
+_HEX_STRING_CHUNK_SIZE = 256
+__ESCAPE_DICT__ = {
     b"n": ord(b"\n"),
     b"r": ord(b"\r"),
     b"t": ord(b"\t"),
     b"b": ord(b"\b"),
     b"f": ord(b"\f"),
-    **{symbol: ord(symbol) for symbol in (bytes((c,)) for c in b"()/\\ %<>[]#_&$")},
+    b"(": ord(b"("),
+    b")": ord(b")"),
+    b"/": ord(b"/"),
+    b"\\": ord(b"\\"),
+    b" ": ord(b" "),
+    b"%": ord(b"%"),
+    b"<": ord(b"<"),
+    b">": ord(b">"),
+    b"[": ord(b"["),
+    b"]": ord(b"]"),
+    b"#": ord(b"#"),
+    b"_": ord(b"_"),
+    b"&": ord(b"&"),
+    b"$": ord(b"$"),
 }
-BACKSLASH = 0x5C
+__BACKSLASH_CODE__ = 92
 
 
 def encode_pdfdocencoding(unicode_string: str) -> bytes:
@@ -137,95 +154,94 @@ def hex_to_rgb(value: str) -> tuple[float, float, float]:
     )
 
 
-def _next_token(stream: Any) -> bytes:
-    token = stream.read(1)
-    while token and token in WHITESPACE:
-        token = stream.read(1)
-    return token
-
-
 def read_hex_string_from_stream(
     stream: Any, forced_encoding: str | list[str] | dict[int, str] | None = None
 ) -> TextStringObject | ByteStringObject:
-    """Read a hex string, assuming the stream is on its opening delimiter."""
     stream.read(1)
-    output = bytearray()
-    pending = b""
+    chunk = stream.read(_HEX_STRING_CHUNK_SIZE)
+    if chunk.startswith(b">"):
+        stream.seek(1 - len(chunk), 1)
+        return create_string_object(b"", forced_encoding)
+    parts = []
     while True:
-        token = _next_token(stream)
-        if not token:
+        if not chunk:
             raise PdfStreamError(STREAM_TRUNCATED_PREMATURELY)
-        if token == b">":
+        end = len(chunk) - len(chunk.lstrip(_HEX_DIGITS_AND_WHITESPACES))
+        parts.append(chunk[:end])
+        if end < len(chunk):
             break
-        if token not in HEX_DIGITS:
-            raise PdfStreamError(f"Invalid hexadecimal character {token!r} in hex string")
-        pending += token
-        if len(pending) == 2:
-            output.append(int(pending, 16))
-            pending = b""
-    if pending:
-        output.append(int(pending + b"0", 16))
-    return create_string_object(bytes(output), forced_encoding)
-
-
-def _read_octal_escape(stream: Any, first: bytes) -> int:
-    start = stream.tell() - 1
-    digits = first
-    for _ in range(2):
-        following = stream.read(1)
-        if not b"0" <= following <= b"7":
-            if following:
-                stream.seek(-1, 1)
-            break
-        digits += following
-    code = int(digits, 8)
-    if code > 255:
-        stream.seek(start)
-        return BACKSLASH
-    return code
-
-
-def _read_escape(stream: Any, output: bytearray) -> None:
-    """Handle the bytes after a backslash in a literal string."""
-    token = stream.read(1)
-    if not token:
-        raise PdfStreamError(STREAM_TRUNCATED_PREMATURELY)
-    if token in STRING_ESCAPES:
-        output.append(STRING_ESCAPES[token])
-    elif b"0" <= token <= b"7":
-        output.append(_read_octal_escape(stream, token))
-    elif token in b"\n\r":
-        # An escaped line break adds nothing. A two-byte break is one line break.
-        following = stream.read(1)
-        if following and following not in b"\n\r":
-            stream.seek(-1, 1)
-    else:
-        logger.warning("Unexpected escaped string: %s", token.decode("utf-8", "ignore"))
-        output += b"\\" + token
+        chunk = stream.read(_HEX_STRING_CHUNK_SIZE)
+    stream.seek(end + 1 - len(chunk), 1)
+    tok = chunk[end : end + 1]
+    if tok != b">":
+        raise PdfStreamError(f"Invalid hexadecimal character {tok!r} in hex string")
+    hex_data = b"".join(parts).translate(None, WHITESPACES_AS_BYTES)
+    if len(hex_data) % 2 == 1:
+        hex_data += b"0"
+    return create_string_object(binascii.unhexlify(hex_data), forced_encoding)
 
 
 def read_string_from_stream(
     stream: Any, forced_encoding: str | list[str] | dict[int, str] | None = None
 ) -> TextStringObject | ByteStringObject:
-    """Read a literal string, assuming the stream is on its opening delimiter."""
-    stream.read(1)
-    depth = 1
-    output = bytearray()
+    tok = stream.read(1)
+    parens = 1
+    txt = []
     while True:
-        token = stream.read(1)
-        if not token:
+        tok = stream.read(1)
+        if not tok:
             raise PdfStreamError(STREAM_TRUNCATED_PREMATURELY)
-        if token == b"\\":
-            _read_escape(stream, output)
-            continue
-        if token == b"(":
-            depth += 1
-        elif token == b")":
-            depth -= 1
-            if depth == 0:
+        if tok == b"(":
+            parens += 1
+        elif tok == b")":
+            parens -= 1
+            if parens == 0:
                 break
-        output.append(token[0])
-    return create_string_object(bytes(output), forced_encoding)
+        elif tok == b"\\":
+            tok = stream.read(1)
+            try:
+                txt.append(__ESCAPE_DICT__[tok])
+                continue
+            except KeyError:
+                if b"0" <= tok <= b"7":
+                    # "The number ddd may consist of one, two, or three
+                    # octal digits; high-order overflow shall be ignored.
+                    # Three octal digits shall be used, with leading zeros
+                    # as needed, if the next character of the string is also
+                    # a digit." (PDF reference 7.3.4.2, p 16)
+                    sav = stream.tell() - 1
+                    for _ in range(2):
+                        ntok = stream.read(1)
+                        if b"0" <= ntok <= b"7":
+                            tok += ntok
+                        else:
+                            stream.seek(-1, 1)  # ntok has to be analyzed
+                            break
+                    i = int(tok, base=8)
+                    if i > 255:
+                        txt.append(__BACKSLASH_CODE__)
+                        stream.seek(sav)
+                    else:
+                        txt.append(i)
+                    continue
+                if tok in b"\n\r":
+                    # This case is hit when a backslash followed by a line
+                    # break occurs. If it's a multi-char EOL, consume the
+                    # second character:
+                    tok = stream.read(1)
+                    if tok not in b"\n\r":
+                        stream.seek(-1, 1)
+                    # Then don't add anything to the actual string, since this
+                    # line break was escaped:
+                    continue
+                logger_warning(
+                    "Unexpected escaped string: %(token)s",
+                    source=__name__,
+                    token=tok.decode("utf-8", "ignore"),
+                )
+                txt.append(__BACKSLASH_CODE__)
+        txt.append(ord(tok))
+    return create_string_object(bytes(txt), forced_encoding)
 
 
 class Fit:

@@ -22,12 +22,7 @@ from core_pdf.impl.spec.s_07_content.operations import parse_content_token
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
 from core_pdf_compat.pypdf._configuration import get_configuration
 from core_pdf_compat.pypdf._deprecation import deprecate_no_replacement
-from core_pdf_compat.pypdf._generic_read import (
-    read_array,
-    read_non_whitespace,
-    read_object,
-    read_until_regex,
-)
+from core_pdf_compat.pypdf._generic_read import read_non_whitespace, read_object, read_until_regex
 from core_pdf_compat.pypdf._image_inline import (
     read_inline_image,
     read_inline_image_data,
@@ -46,7 +41,7 @@ from core_pdf_compat.pypdf.generic import (
     StreamObject,
     StreamParsingBudget,
     _generic_key,
-    create_string_object,
+    string_from_core,
     to_generic,
 )
 lazy from core_pdf_cythonized._content import OPERANDS_KEPT, ContentScanner
@@ -103,7 +98,7 @@ def decode_stream(stream: StreamObject) -> bytes:
 
 def _content_string(value: PdfString) -> Any:
     # As pypdf's read_object gives it: a text string keeps the bytes it was read from.
-    return create_string_object(bytes(value.data))
+    return string_from_core(bytes(value.data))
 
 
 def _generic_operand(value: Any) -> Any:
@@ -359,7 +354,9 @@ def _scanned_operations(
                 if work is not None and len(data) - start > uncounted:
                     work.top_level(1)
                     stream.seek(start)
-                    read_array(stream, None, parsing_budget=_ArrayBudget(work.remaining))
+                    ArrayObject.read_from_stream(
+                        stream, None, parsing_budget=cast(Any, _ArrayBudget(work.remaining))
+                    )
                 return
             if data[start] in b")]>":
                 before = max(0, start - 20)
@@ -403,7 +400,7 @@ def inline_image_spans(data: bytes) -> list[tuple[int, int, InlineImage]]:
 
 def _visited_operand(value: Any, *, as_bytes: bool = True) -> Any:
     if isinstance(value, PdfString):
-        return ByteStringObject(value.data) if as_bytes else create_string_object(value.data)
+        return ByteStringObject(value.data) if as_bytes else string_from_core(value.data)
     if isinstance(value, (list, tuple)):
         array = ArrayObject()
         array.extend(_visited_operand(item, as_bytes=as_bytes) for item in value)

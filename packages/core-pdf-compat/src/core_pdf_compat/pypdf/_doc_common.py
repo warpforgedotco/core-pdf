@@ -54,7 +54,6 @@ from core_pdf_compat.pypdf.generic import (
     Field,
     Fit,
     FloatObject,
-    IndirectObject,
     NameObject,
     NullObject,
     NumberObject,
@@ -292,7 +291,7 @@ class PdfDocCommon:
             dests[NameObject("/Names")] = output
         return output
 
-    def _replace_object(self, indirect: IndirectObject, obj: Any) -> Any:
+    def _replace_object(self, indirect_reference: Any, obj: Any, /) -> Any:
         raise NotImplementedError
 
     @property
