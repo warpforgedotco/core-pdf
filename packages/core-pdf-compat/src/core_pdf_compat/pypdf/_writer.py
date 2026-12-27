@@ -175,6 +175,8 @@ def _page_box(name: str, *fallbacks: str) -> property:
 class PageObject(DictionaryObject):
     """A page as a dictionary, like pypdf's. It may be held by a writer or stand alone."""
 
+    original_page: PageObject  # very local use in writer when appending
+
     def __init__(self, pdf: Any = None, indirect_reference: Any = None) -> None:
         super().__init__()
         # pypdf's attribute: the document the page was made for. A page a writer copies in
