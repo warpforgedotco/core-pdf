@@ -23,7 +23,7 @@ from ._configuration import get_configuration
 from ._deprecation import deprecation, deprecation_no_replacement, deprecation_with_replacement
 from ._doc_common import _VirtualList
 from ._images import ImageFile, VirtualListImages, content_stream_images, image_ids, page_image
-from ._read_trace import Reads, read_contents, read_data, read_resources
+from ._read_trace import Reads, read_contents, read_resources
 from ._text import (
     ALL_ORIENTATIONS,
     TextOptions,
@@ -461,7 +461,10 @@ class PageObject(DictionaryObject):
                 return ""  # No content can be extracted (certainly an empty page).
             read_contents(contents)
         elif "/Contents" in self:
-            read_contents(self["/Contents"])
+            try:
+                read_contents(self["/Contents"])
+            except AttributeError:
+                return ""  # As pypdf: no content can be extracted.
         fonts = resources.get_resolved("/Font")
         if is_null_or_none(self.get_resolved("/Contents")) and not fonts:
             return ""  # Without contents, only reading a font can still fail.
@@ -585,7 +588,7 @@ class PageObject(DictionaryObject):
         reads = None
         if resources:
             reads = Reads(resources, self._fonts_read())
-            read_data(xform)
+            read_contents(xform)
         return extract_form_text(source, to_core(xform), pdf.text_caches, options, reads)
 
     def add_action(self, trigger: Any, action: Any) -> None:

@@ -41,6 +41,7 @@ from core_pdf_compat.pypdf.generic import (
     StreamObject,
     StreamParsingBudget,
     _generic_key,
+    logger_warning,
     string_from_core,
     to_generic,
 )
@@ -460,19 +461,56 @@ class ContentStream(DecodedStreamObject):
 
     _OPERATOR_LENGTH_LIMIT = 128
 
-    def __init__(self, stream: Any, pdf: Any, forced_encoding: Any = None) -> None:
-        super().__init__()
+    def __init__(
+        self, stream: Any, pdf: Any, forced_encoding: str | list[str] | dict[int, str] | None = None
+    ) -> None:
         self.pdf = pdf
-        self.forced_encoding = forced_encoding
         self._operations: list[tuple[Any, bytes]] = []
         if stream is None:
-            return
-        stream = stream.get_object()
-        self._data = (
-            self._joined(stream)
-            if isinstance(stream, ArrayObject)
-            else stream._get_data_without_caching()
-        )
+            super().set_data(b"")
+        else:
+            stream = stream.get_object()
+            if isinstance(stream, ArrayObject):
+                configuration = get_configuration()
+                if (stream_length := len(stream)) > CONTENT_STREAM_ARRAY_MAX_LENGTH:
+                    raise LimitReachedError(
+                        f"Array-based stream has {stream_length} > "
+                        f"{CONTENT_STREAM_ARRAY_MAX_LENGTH} elements."
+                    )
+                data = bytearray()
+                length = 0
+                for s in stream:
+                    s_resolved = s.get_object()
+                    if isinstance(s_resolved, NullObject):
+                        continue
+                    if not isinstance(s_resolved, StreamObject):
+                        logger_warning(
+                            (
+                                "Expected StreamObject, got %(type_name)s instead. "
+                                "Data might be wrong."
+                            ),
+                            source=__name__,
+                            type_name=type(s_resolved).__name__,
+                        )
+                    else:
+                        new_data = s_resolved._get_data_without_caching()
+                        length += len(new_data)
+                        if length > configuration.array_based_stream_maximum_output_length:
+                            raise LimitReachedError(
+                                f"Array-based stream has at least {length} > "
+                                f"{configuration.array_based_stream_maximum_output_length} "
+                                "output bytes."
+                            )
+                        data += new_data
+                    if len(data) == 0 or data[-1:] != b"\n":
+                        length += 1
+                        data += b"\n"
+                super().set_data(bytes(data))
+            else:
+                stream_data = stream._get_data_without_caching()
+                assert stream_data is not None
+                super().set_data(stream_data)
+        self.forced_encoding = forced_encoding
 
     def write_to_stream(self, stream: Any, encryption_key: str | bytes | None = None) -> None:
         if encryption_key is not None:
@@ -482,33 +520,6 @@ class ContentStream(DecodedStreamObject):
         if not self._data and self._operations:
             self.get_data()
         super().write_to_stream(stream)
-
-    @staticmethod
-    def _joined(streams: ArrayObject) -> bytes:
-        if (count := len(streams)) > CONTENT_STREAM_ARRAY_MAX_LENGTH:
-            raise LimitReachedError(
-                f"Array-based stream has {count} > {CONTENT_STREAM_ARRAY_MAX_LENGTH} elements."
-            )
-        data = bytearray()
-        for item in streams:
-            resolved = item.get_object()
-            if isinstance(resolved, NullObject):
-                continue
-            if isinstance(resolved, StreamObject):
-                data += resolved._get_data_without_caching()
-                limit = get_configuration().array_based_stream_maximum_output_length
-                if len(data) > limit:
-                    raise LimitReachedError(
-                        f"Array-based stream has at least {len(data)} > {limit} output bytes."
-                    )
-            else:
-                logger.warning(
-                    "Expected StreamObject, got %s instead. Data might be wrong.",
-                    type(resolved).__name__,
-                )
-            if data[-1:] != b"\n":
-                data += b"\n"
-        return bytes(data)
 
     @staticmethod
     def _check_limits(

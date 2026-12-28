@@ -561,10 +561,13 @@ class ByteStringObject(bytes, PdfObject):
 
 class ArrayObject(list[Any], PdfObject):
     def replicate(self, pdf_dest: Any) -> ArrayObject:
-        array = self._reference_clone(ArrayObject(), pdf_dest, False)
-        for item in self:
-            array.append(item.replicate(pdf_dest) if hasattr(item, "replicate") else item)
-        return array
+        arr = cast("ArrayObject", self._reference_clone(ArrayObject(), pdf_dest, False))
+        for data in self:
+            if hasattr(data, "replicate"):
+                arr.append(data.replicate(pdf_dest))
+            else:
+                arr.append(data)
+        return arr
 
     def clone(
         self,
@@ -619,31 +622,39 @@ class ArrayObject(list[Any], PdfObject):
     def items(self) -> Iterable[Any]:
         return enumerate(self)
 
-    @staticmethod
-    def _to_lst(items: Any) -> list[Any]:
-        if isinstance(items, (list, tuple, set)):
-            return list(items)
-        if isinstance(items, PdfObject):
-            return [items]
-        if isinstance(items, str):
-            return [NameObject(items) if items[0] == "/" else TextStringObject(items)]
-        if isinstance(items, bytes):
-            return [ByteStringObject(items)]
-        return [items]
+    def _to_lst(self, lst: Any) -> list[Any]:
+        result: list[Any]
+        if isinstance(lst, (list, tuple, set)):
+            result = list(lst)
+        elif isinstance(lst, PdfObject):
+            result = [lst]
+        elif isinstance(lst, str):
+            if lst[0] == "/":
+                result = [NameObject(lst)]
+            else:
+                result = [TextStringObject(lst)]
+        elif isinstance(lst, bytes):
+            result = [ByteStringObject(lst)]
+        else:
+            result = [lst]
+        return result
 
-    def __add__(self, items: Any) -> ArrayObject:
-        output = ArrayObject(self)
-        output.extend(self._to_lst(items))
-        return output
+    def __add__(self, lst: Any) -> ArrayObject:
+        temp = ArrayObject(self)
+        temp.extend(self._to_lst(lst))
+        return temp
 
-    def __iadd__(self, items: Any) -> Self:
-        self.extend(self._to_lst(items))
+    def __iadd__(self, lst: Any) -> Self:
+        self.extend(self._to_lst(lst))
         return self
 
-    def __isub__(self, items: Any) -> Self:
-        for item in self._to_lst(items):
-            if item in self:
-                del self[self.index(item)]
+    def __isub__(self, lst: Any) -> Self:
+        for x in self._to_lst(lst):
+            try:
+                index = self.index(x)
+                del self[index]
+            except ValueError:
+                pass
         return self
 
     @staticmethod
@@ -754,12 +765,12 @@ class DictionaryObject(dict[Any, Any], PdfObject):
         return self.__class__()
 
     def replicate(self, pdf_dest: Any) -> DictionaryObject:
-        copy = self._reference_clone(self._new_for_clone(), pdf_dest, False)
-        for key, value in dict.items(self):
-            copy[key.replicate(pdf_dest)] = (
-                value.replicate(pdf_dest) if hasattr(value, "replicate") else value
-            )
-        return copy
+        d__ = cast(
+            "DictionaryObject", self._reference_clone(self._new_for_clone(), pdf_dest, False)
+        )
+        for k, v in self.items():
+            d__[k.replicate(pdf_dest)] = v.replicate(pdf_dest) if hasattr(v, "replicate") else v
+        return d__
 
     def clone(
         self,
@@ -912,8 +923,7 @@ class DictionaryObject(dict[Any, Any], PdfObject):
         stream.write(b">>")
 
     def __getitem__(self, key: Any) -> Any:
-        # pypdf asks every value for its object, a direct one too.
-        return dict.__getitem__(self, key).get_object()
+        return cast(PdfObject, dict.__getitem__(self, key).get_object())
 
     def __setitem__(self, key: Any, value: Any) -> Any:
         if not isinstance(key, PdfObject):
@@ -1132,8 +1142,12 @@ class DictionaryObject(dict[Any, Any], PdfObject):
     def xmp_metadata(self) -> Any:
         from .xmp import XmpInformation
 
-        metadata = self.get_resolved("/Metadata")
-        return None if is_null_or_none(metadata) else XmpInformation(metadata)
+        metadata = self.get("/Metadata", None)
+        if is_null_or_none(metadata):
+            return None
+        assert metadata is not None, "mypy"
+        metadata = metadata.get_object()
+        return XmpInformation(metadata)
 
     def get_resolved(self, key: Any, default: Any = None) -> Any:
         # pypdf's get returns references as stored, which a writer needs. Readers that want
@@ -1141,22 +1155,23 @@ class DictionaryObject(dict[Any, Any], PdfObject):
         return self[key] if key in self else default  # noqa: SIM401
 
     def get_inherited(self, key: str, default: Any = None) -> Any:
-        """A value from this dictionary or the nearest /Parent that has it."""
+        current = self
         visited: set[int] = set()
-        node: Any = self
         while True:
-            if id(node) in visited:
+            obj_id = id(current)
+            if obj_id in visited:
                 raise LimitReachedError(
                     f"Detected cycle in /Parent hierarchy when retrieving value for key {key!r}."
                 )
-            visited.add(id(node))
-            if key in node:
-                return node[key]
-            if "/Parent" not in node:
+            visited.add(obj_id)
+            if key in current:
+                return current[key]
+            if "/Parent" not in current:
                 return default
-            node = node["/Parent"]
-            if not isinstance(node, DictionaryObject):
+            parent = current["/Parent"].get_object()
+            if not isinstance(parent, DictionaryObject):
                 return default
+            current = parent
 
 
 # The stream classes' behaviour is ported from pypdf, Copyright (c) 2006-2008, Mathieu
@@ -1167,14 +1182,21 @@ class StreamObject(DictionaryObject):
         self.decoded_self: DecodedStreamObject | None = None
 
     def replicate(self, pdf_dest: Any) -> StreamObject:
-        copy = self._reference_clone(self.__class__(), pdf_dest, False)
-        copy._data = self._data
-        self._replicate_decoded(pdf_dest)
-        for key, value in dict.items(self):
-            copy[key.replicate(pdf_dest)] = (
-                value.replicate(pdf_dest) if hasattr(value, "replicate") else value
-            )
-        return copy
+        d__ = cast("StreamObject", self._reference_clone(self.__class__(), pdf_dest, False))
+        d__._data = self._data
+        try:
+            decoded_self = self.decoded_self
+            if decoded_self is None:
+                self.decoded_self = None
+            else:
+                self.decoded_self = cast("DecodedStreamObject", decoded_self.replicate(pdf_dest))
+        except MemoryError:
+            raise
+        except Exception:
+            pass
+        for k, v in self.items():
+            d__[k.replicate(pdf_dest)] = v.replicate(pdf_dest) if hasattr(v, "replicate") else v
+        return d__
 
     def _replicate_decoded(self, pdf_dest: Any) -> None:
         decoded = getattr(self, "decoded_self", None)
@@ -1235,14 +1257,23 @@ class StreamObject(DictionaryObject):
         return self._data
 
     def decode_as_image(self, pillow_parameters: dict[str, Any] | None = None) -> Any:
-        from core_pdf_compat.pypdf._images import xobject_image
+        from ._image_xobject import _xobj_to_image
 
         if self.get("/Subtype", "") != "/Image":
-            if hasattr(self, "indirect_reference"):
-                logger.warning("%s does not seem to be an Image", self.indirect_reference)
-            else:
-                logger.warning("%r object does not seem to be an Image", self)
-        return xobject_image(self, pillow_parameters)[2]
+            try:
+                logger_warning(
+                    "%(indirect_reference)s does not seem to be an Image",
+                    source=__name__,
+                    indirect_reference=self.indirect_reference,
+                )
+            except AttributeError:
+                logger_warning(
+                    "%(obj)r object does not seem to be an Image", source=__name__, obj=self
+                )
+        extension, _, img = _xobj_to_image(self, pillow_parameters)
+        if extension is None:
+            return None
+        return img
 
     @staticmethod
     def initialize_from_dictionary(
@@ -1304,14 +1335,22 @@ class EncodedStreamObject(StreamObject):
         return DictionaryObject.hash_value_data(self) + self._data
 
     def get_data(self) -> bytes:
-        if self.decoded_self is None:
-            decoded = DecodedStreamObject()
-            decoded.set_data(decode_stream(self))
-            for key, value in dict.items(self):
-                if key not in {"/Length", "/Filter", "/DecodeParms"}:
-                    dict.__setitem__(decoded, key, value)
-            self.decoded_self = decoded
-        return self.decoded_self.get_data()
+        # The facade's own: core's decoders say ValueError where pypdf says PdfReadError.
+        from ._generic_content import decode_stream as decode_stream_data
+
+        if self.decoded_self is not None:
+            return self.decoded_self.get_data()
+        decoded = DecodedStreamObject()
+        decoded.set_data(decode_stream_data(self))
+        for key, value in self.items():
+            if key not in (
+                StreamAttributes.LENGTH,
+                StreamAttributes.FILTER,
+                StreamAttributes.DECODE_PARMS,
+            ):
+                decoded[key] = value
+        self.decoded_self = decoded
+        return decoded.get_data()
 
     def set_data(self, data: bytes) -> None:
         from .filters import FlateDecode
@@ -1398,13 +1437,14 @@ class IndirectObject(PdfObject):
         return dup.indirect_reference
 
     def get_object(self) -> Any:
-        return self.pdf.get_object(self)
+        obj: PdfObject | None = self.pdf.get_object(self)
+        return obj
 
     def _get_object_with_check(self) -> Any:
-        target = self.get_object()
-        if isinstance(target, IndirectObject):
-            raise PdfStreamError(f"{self!r} references an IndirectObject {target!r}")
-        return target
+        o = self.get_object()
+        if isinstance(o, IndirectObject):
+            raise PdfStreamError(f"{self.__repr__()} references an IndirectObject {o.__repr__()}")
+        return o
 
     def __deepcopy__(self, memo: Any) -> IndirectObject:
         # A copied reference points at the same document, which is not copied.
@@ -1419,17 +1459,21 @@ class IndirectObject(PdfObject):
 
     def __eq__(self, other: object) -> bool:
         return (
-            isinstance(other, IndirectObject)
-            and self.idnum == other.idnum
-            and self.generation == other.generation
-            and self.pdf is other.pdf
+            other is not None
+            and isinstance(other, IndirectObject)
+            and (self.idnum == other.idnum)
+            and (self.generation == other.generation)
+            and (self.pdf is other.pdf)
         )
+
+    def __ne__(self, other: object) -> bool:
+        return not self.__eq__(other)
 
     def __repr__(self) -> str:
         return f"IndirectObject({self.idnum!r}, {self.generation!r}, {id(self.pdf)})"
 
     def __str__(self) -> str:
-        return str(self.get_object())
+        return self.get_object().__str__()
 
     def __getattr__(self, name: str) -> Any:
         # Any name, as in pypdf: so a reference made without its attributes, as unpickling
@@ -1441,11 +1485,11 @@ class IndirectObject(PdfObject):
                 f"No attribute {name} found in IndirectObject or pointed object"
             ) from exception
 
-    def __float__(self) -> float:
-        return float(self.get_object())
+    def __float__(self) -> str:
+        return self.get_object().__float__()
 
     def __int__(self) -> int:
-        return int(self.get_object())
+        return self.get_object().__int__()
 
     @staticmethod
     def read_from_stream(stream: Any, pdf: Any) -> IndirectObject:
@@ -1489,7 +1533,7 @@ class IndirectObject(PdfObject):
         return key in self._get_object_with_check()
 
     def __iter__(self) -> Any:
-        return iter(self._get_object_with_check())
+        return self._get_object_with_check().__iter__()
 
 
 class RectangleObject(ArrayObject):
@@ -1964,7 +2008,7 @@ from core_pdf_compat.pypdf._generic_read import (  # noqa: E402
     read_until_regex,
     skip_over_comment,
 )
-lazy from core_pdf_compat.pypdf._generic_content import ContentStream, decode_stream  # noqa: E402
+lazy from core_pdf_compat.pypdf._generic_content import ContentStream  # noqa: E402
 
 __all__ = (
     "PAGE_FIT",

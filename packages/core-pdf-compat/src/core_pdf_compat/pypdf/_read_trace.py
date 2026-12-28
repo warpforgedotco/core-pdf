@@ -17,11 +17,10 @@ from typing import Any, cast
 from core_pdf_compat.pypdf.generic import (
     ArrayObject,
     DictionaryObject,
-    EncodedStreamObject,
-    IndirectObject,
     StreamObject,
     is_null_or_none,
 )
+lazy from core_pdf_compat.pypdf._generic_content import ContentStream
 lazy from core_pdf_compat.pypdf._text import LegacyTextExtractor, reference_reads_cff_encodings
 lazy from core_pdf_compat.pypdf.errors import LimitReachedError, PdfReadError
 
@@ -122,7 +121,7 @@ def read_font(font: Any) -> None:
         descriptor.get("/MissingWidth")
         read_descriptor(descriptor)
     elif "/FontBBox" in font:
-        font["/FontBBox"]
+        read_bbox(font["/FontBBox"])
 
 
 def read_composite_font(font: Any) -> None:
@@ -251,6 +250,8 @@ def read_descriptor(descriptor: Any) -> None:
     for key in DESCRIPTOR_KEYS:
         if key in descriptor:
             descriptor[key]
+    if "/FontBBox" in descriptor:
+        read_bbox(descriptor["/FontBBox"])
     found = False
     for key in FONT_FILE_KEYS:
         if key in descriptor:
@@ -264,30 +265,22 @@ def read_descriptor(descriptor: Any) -> None:
 
 
 def read_data(stream: Any) -> None:
-    """What get_data reads of a stream it has not decoded yet: decode_stream_data's /Filter
-    and decoding parameters."""
-    if not isinstance(stream, EncodedStreamObject) or stream.decoded_self is not None:
-        return
-    filters = stream.get("/Filter", ())
-    if isinstance(filters, IndirectObject):
-        filters = filters.get_object()
-    if not isinstance(filters, ArrayObject):
-        filters = (filters,)
-    parameters = stream.get("/DecodeParms", (DictionaryObject(),) * len(filters))
-    if not isinstance(parameters, (list, tuple)):
-        parameters = (parameters,)
-    if not stream._data:
-        return
-    for _, item in zip(filters, parameters, strict=False):
-        item.get_object()
+    """get_data, where pypdf decodes a font's stream: the decoder reads what it reads, keeps
+    the decoded data on the stream and fails where it fails."""
+    stream.get_data()
 
 
 def read_contents(contents: Any) -> None:
-    """ContentStream's reading of a page's /Contents, already resolved."""
-    if isinstance(contents, ArrayObject):
-        for item in contents:
-            resolved = item.get_object()
-            if isinstance(resolved, StreamObject):
-                read_data(resolved)
-    else:
-        read_data(contents)
+    """pypdf's ContentStream over a page's /Contents or a form: each stream is decoded as
+    pypdf decodes it, with its limits, its warnings and its errors, and nothing is kept."""
+    ContentStream(contents, None, "bytes")
+
+
+def read_bbox(raw_bbox: Any) -> None:
+    """Font._parse_bbox: each coordinate is converted, which reads a reference, and one that
+    has no number behind it fails as it does there."""
+    try:
+        for value in raw_bbox:
+            float(value)
+    except TypeError, ValueError:
+        return

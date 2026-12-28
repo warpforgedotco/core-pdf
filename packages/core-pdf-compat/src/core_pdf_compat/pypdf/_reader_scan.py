@@ -22,7 +22,6 @@ from typing import Any
 
 from core_pdf.impl.spec.exceptions import PdfParseError
 from core_pdf.impl.spec.s_07_syntax.lexer import PdfLexer
-from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf_compat.pypdf._configuration import get_configuration
 from core_pdf_compat.pypdf._generic_read import (
     read_until_whitespace,
@@ -379,7 +378,7 @@ class XrefScan:
             elif byte.isdigit():
                 try:
                     dictionary = self._read_xref_stream()
-                except (PdfReadError, LimitReachedError, PdfParseError, ValueError) as error:
+                except Exception as error:  # noqa: BLE001 - as pypdf, whatever fails
                     if "/Root" in self.trailer:
                         logger.warning("Previous trailer cannot be read: %s", error.args)
                         break
@@ -605,17 +604,15 @@ class XrefScan:
         return lexer.parse_object()
 
     def _read_xref_stream(self) -> DictionaryObject:
-        lexer = self.lexer
-        lexer.rewind(self.stream.tell() - 1)
-        number, generation = lexer.read_indirect_header()
-        value = lexer.parse_object()
-        attributes = value.dictionary if isinstance(value, PdfStream) else value
-        dictionary = to_generic(attributes, self.pdf)
+        # The stream is read as pypdf reads it, with its own parser, and kept in its cache of
+        # read objects, where get_object finds it.
+        stream = self.stream
+        stream.seek(-1, 1)
+        number, generation = self.pdf.read_object_header(stream)
+        dictionary = read_object(stream, self.pdf)
         if dictionary["/Type"] != "/XRef":
             raise PdfReadError(f"Unexpected type {dictionary['/Type']!r}")
-        # pypdf keeps the stream in its cache of read objects, where get_object finds it.
-        found = to_generic(value, self.pdf)
-        self.pdf.cache_indirect_object(generation, number, found)
+        self.pdf.cache_indirect_object(generation, number, dictionary)
         if "/Size" not in dictionary:
             raise PdfReadError(f"Size missing from XRef stream {dictionary!r}!")
         widths = dictionary.get("/W")
@@ -623,7 +620,7 @@ class XrefScan:
             raise PdfReadError(f"XRef stream /W must have at least 3 entries, got {widths!r}.")
         if self.strict and len(widths) > XREF_STREAM_FIELDS:
             raise PdfReadError(f"Too many entry sizes: {widths}")
-        data = found.get_data()
+        data = dictionary.get_data()
         pairs = self._sanitized_pairs(
             dictionary.get("/Index", [0, dictionary["/Size"]]), widths, len(data)
         )

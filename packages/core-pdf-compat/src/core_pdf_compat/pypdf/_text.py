@@ -64,7 +64,12 @@ lazy from core_pdf_compat.pypdf._generic_content import (
     visited_operation,
 )
 lazy from core_pdf_compat.pypdf._layout import layout_text
-lazy from core_pdf_compat.pypdf._read_trace import NONE_LEFT_OUT, Reads, read_data, read_resources
+lazy from core_pdf_compat.pypdf._read_trace import (
+    NONE_LEFT_OUT,
+    Reads,
+    read_contents,
+    read_resources,
+)
 lazy from core_pdf_compat.pypdf.errors import LimitReachedError, PdfReadError
 lazy from core_pdf_cythonized._pypdf_text import PypdfGlyphs, PypdfTextWalker, irregular_strings
 
@@ -1861,7 +1866,7 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         if not resources:
             return None
         reads = Reads(resources, self.caches.fonts_read)
-        read_data(form)
+        read_contents(form)
         return reads
 
     def paint_form_xobject(self, operands: tuple[object, ...]) -> None:
