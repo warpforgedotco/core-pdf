@@ -3,7 +3,7 @@
 
 The methods that write are pypdf's own, statement for statement, so a saved file holds the
 bytes pypdf's holds and the stream is written to as pypdf writes to it. last_save, write_bytes
-and the warning about objects a save keeps are the facade's.
+and the DEBUG message about objects a save keeps are the facade's.
 """
 
 from __future__ import annotations
@@ -393,7 +393,8 @@ class SaveWriter:
             kept = tuple(number for number in written if number not in reached)
             self.last_save = SaveReport("full", len(written), (), kept)
             if set(kept) - self._superseded_pages:
-                logger.warning(
+                # At DEBUG: pypdf logs nothing here, so nothing shows at the usual level.
+                logger.debug(
                     "Saved %d objects the document no longer reaches, as pypdf does. "
                     "EditableDocument.save leaves them out.",
                     len(kept),
@@ -406,7 +407,7 @@ class SaveWriter:
         )
         self.last_save = SaveReport("incremental", len(changed), superseded, removed)
         if removed:
-            logger.warning(
+            logger.debug(
                 "Saved incrementally, so the %d removed objects stay readable in the earlier "
                 "revision of the file. Write a full rewrite to remove them.",
                 len(removed),

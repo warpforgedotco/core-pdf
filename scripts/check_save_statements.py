@@ -9,12 +9,13 @@ removed and the file saved. The marker is what a caller believes is gone.
 
 full: EditableDocument.save must drop the marker and say it was a full rewrite. PdfWriter
 writes every object it holds, as pypdf does, so the marker stays, and the save must say so:
-last_save names the objects the document no longer reaches, and a warning is logged.
+last_save names the objects the document no longer reaches, and a message is logged at DEBUG,
+no higher: pypdf logs nothing there.
 
 incremental: PdfWriter(incremental=True) and EditableDocument.save_incremental. The marker must
 stay, because the source's bytes stay, and the save must say so: SavedPdf.incremental and
 SavedPdf.removed naming all six objects, and for the writer a last_save that names them and a
-logged warning.
+message logged at DEBUG.
 
 encrypted: PdfWriter.encrypt, with the page kept. The marker must not appear, and SavedPdf must
 name the algorithm.
@@ -52,14 +53,19 @@ MARKER = b"corepdfremovedmarker7f3a91"
 ALGORITHMS = ("RC4-40", "RC4-128", "AES-128", "AES-256-R5", "AES-256")
 
 
-class Warnings(logging.Handler):
+class Messages(logging.Handler):
+    """Counts the facade's messages about removed objects, and those logged above DEBUG."""
+
     def __init__(self) -> None:
-        super().__init__(logging.WARNING)
+        super().__init__(logging.DEBUG)
         self.removed = 0
+        self.loud = 0
 
     def emit(self, record: logging.LogRecord) -> None:
         message = record.getMessage()
-        self.removed += "removed objects stay readable" in message or "no longer reaches" in message
+        if "removed objects stay readable" in message or "no longer reaches" in message:
+            self.removed += 1
+            self.loud += record.levelno > logging.DEBUG
 
 
 def name(value: str) -> NameObject:
@@ -132,7 +138,7 @@ def with_marked_page(path: str) -> tuple[bytes, set[int]] | None:
     return output.getvalue(), marked
 
 
-def check_writer(source: bytes, marked: set[int], seen: Warnings, report: Any) -> None:
+def check_writer(source: bytes, marked: set[int], seen: Messages, report: Any) -> None:
     writer = PdfWriter(clone_from=BytesIO(source))
     del writer.pages[-1]
     before = seen.removed
@@ -143,7 +149,7 @@ def check_writer(source: bytes, marked: set[int], seen: Warnings, report: Any) -
     saved = writer.last_save
     report("writer full: last_save is not full", saved is None or saved.kind != "full")
     report("writer full: kept objects not named", saved is None or len(saved.removed) < len(marked))
-    report("writer full: no warning", seen.removed == before)
+    report("writer full: no message", seen.removed == before)
 
     writer = PdfWriter(BytesIO(source), incremental=True)
     del writer.pages[-1]
@@ -157,7 +163,8 @@ def check_writer(source: bytes, marked: set[int], seen: Warnings, report: Any) -
         "writer incremental: removed not in last_save", saved is None or marked - set(saved.removed)
     )
     report("writer incremental: removed not in SavedPdf", marked - set(update.removed))
-    report("writer incremental: no warning", seen.removed == before)
+    report("writer incremental: no message", seen.removed == before)
+    report("writer: message above DEBUG, where pypdf logs nothing", seen.loud)
 
 
 def without_last_page(editor: EditableDocument) -> None:
@@ -191,8 +198,10 @@ def check_encrypted(source: bytes, algorithm: str, report: Any) -> None:
 
 
 def main() -> int:
-    seen = Warnings()
-    logging.getLogger().addHandler(seen)
+    seen = Messages()
+    writer_log = logging.getLogger("core_pdf_compat.pypdf._writer")
+    writer_log.addHandler(seen)
+    writer_log.setLevel(logging.DEBUG)
     counts: collections.Counter[str] = collections.Counter()
     problems: list[str] = []
     paths = sorted({path for pattern in PATTERNS for path in glob.glob(pattern, recursive=True)})

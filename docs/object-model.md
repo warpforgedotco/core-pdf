@@ -95,19 +95,20 @@ objects and an xref stream. Use `EditableDocument.save` to remove data.
 `write` returns what pypdf returns, so the writer states how a save was made in
 `writer.last_save`, a `SaveReport` with the kind (`"full"` or `"incremental"`), the objects
 written, the earlier versions left readable (`superseded`) and the objects the document no
-longer reaches that are still in the file (`removed`). A save with any of those logs a warning.
-`last_save`, the warning and `write_bytes`, which returns the same bytes as a `SavedPdf`, are
+longer reaches that are still in the file (`removed`). A save that keeps removed objects
+also logs a message at DEBUG: pypdf logs nothing there, so nothing shows at the usual level.
+`last_save`, the message and `write_bytes`, which returns the same bytes as a `SavedPdf`, are
 the facade's own; pypdf has none of them.
 
 `scripts/check_save_statements.py` checks these statements on the upstream PDFs. It adds a
 page with a marker in its content, an image, an annotation and an embedded font, removes the
-page and saves. On all 168 files that open unencrypted, `EditableDocument.save` drops the
+page and saves. On all 174 files that open unencrypted, `EditableDocument.save` drops the
 marker and says it is full. A `PdfWriter` full rewrite keeps it, as pypdf does, names the kept
-objects in `last_save` and logs a warning. An incremental update keeps the marker and the
-source's bytes, says it is
-incremental and names the six objects in `SavedPdf.removed`; `PdfWriter` also names them in
-`last_save` and logs a warning. An encrypted `PdfWriter` save hides the
-marker and names its algorithm in `SavedPdf.encryption`.
+objects in `last_save` and logs the DEBUG message. An incremental update keeps the marker and
+the source's bytes, says it is incremental and names the six objects in `SavedPdf.removed`;
+`PdfWriter` also names them in `last_save` and logs the DEBUG message, and the check fails if
+either message is logged above DEBUG. An encrypted `PdfWriter` save hides the marker and names
+its algorithm in `SavedPdf.encryption`.
 
 `scripts/check_pypdf_bytes.py` writes each upstream PDF through the real pypdf 7.4.2 and the
 facade the same way and compares the bytes: an incremental update with a new title, a
