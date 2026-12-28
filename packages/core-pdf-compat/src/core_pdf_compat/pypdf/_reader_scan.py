@@ -30,6 +30,7 @@ from core_pdf_compat.pypdf._generic_read import (
 )
 from core_pdf_compat.pypdf.generic import (
     DictionaryObject,
+    EncodedStreamObject,
     IndirectObject,
     NameObject,
     StreamObject,
@@ -509,12 +510,19 @@ class XrefScan:
             else:
                 logger.warning("entry %d in Xref table invalid; object not found", number)
                 generation, offset, kind = 65535, -1, b"f"
-        table = self.xref.setdefault(generation, {})
-        free = self.xref_free_entry.setdefault(generation, {})
+        if generation not in self.xref:
+            self.xref[generation] = {}
+            self.xref_free_entry[generation] = {}
+        table = self.xref[generation]
         if number not in table:  # Read backwards, so the newest table comes first.
             if kind == b"n":
                 table[number] = offset
-            free[number] = kind == b"f"
+            # pypdf notes the entry under its generation and under 65535 too, each only
+            # where a table has had that generation: a cross-reference stream adds none.
+            for key in (generation, 65535):
+                free = self.xref_free_entry.get(key)
+                if free is not None:
+                    free[number] = kind == b"f"
         return recovered
 
     def _read_table_and_trailer(self) -> int | None:
@@ -621,6 +629,9 @@ class XrefScan:
         if self.strict and len(widths) > XREF_STREAM_FIELDS:
             raise PdfReadError(f"Too many entry sizes: {widths}")
         data = dictionary.get_data()
+        # As pypdf: the stream stays in resolved_objects, without its decoded data.
+        if isinstance(dictionary, EncodedStreamObject):
+            dictionary.decoded_self = None
         pairs = self._sanitized_pairs(
             dictionary.get("/Index", [0, dictionary["/Size"]]), widths, len(data)
         )

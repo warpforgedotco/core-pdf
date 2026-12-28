@@ -197,8 +197,13 @@ class PdfReader(ObjectReader, PdfDocCommon):
         """pypdf's rebuild of the cross-reference table, from the objects found in `stream`."""
         stream.seek(0, 0)
         scan = XrefScan(stream.read(), self.strict, self)
-        scan._rebuild()
-        self.xref = scan.xref
+        # pypdf adds what it finds to the reader's own xref_objStm and trailer.
+        scan.xref_objStm = self.xref_objStm
+        scan.trailer = self.trailer
+        try:
+            scan._rebuild()
+        finally:
+            self.xref = scan.xref
 
     def _handle_encryption(self, password: str | bytes | None) -> None:
         self._override_encryption = True

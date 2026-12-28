@@ -226,7 +226,8 @@ def pypdf_table_entries(rows: bytes, start: object, offsets: dict, free: dict):
     """Add the rows of a cross-reference table to pypdf's xref and xref_free_entry.
 
     False, with nothing added, unless every row has the standard's form. An object already
-    in the table keeps its entry: pypdf reads the newest table first. The first row's key is
+    in the table keeps its entry: pypdf reads the newest table first. A new generation starts
+    both of its dictionaries empty, as pypdf does. The first row's key is
     start itself, the number object pypdf read, and the others are the ints it counts on to.
     """
     data: cython.p_const_uchar = rows
@@ -236,7 +237,9 @@ def pypdf_table_entries(rows: bytes, start: object, offsets: dict, free: dict):
     generation: cython.longlong
     previous: cython.longlong = -1
     generation_offsets: dict = offsets
-    generation_free: dict = free
+    generation_free: object = None
+    last_free: object = None
+    is_free: object
     number: object
     if len(rows) != count * ROW_SIZE or not are_regular_rows(data, count):
         return False
@@ -250,13 +253,23 @@ def pypdf_table_entries(rows: bytes, start: object, offsets: dict, free: dict):
         generation = decimal(row + 11, 5)
         if generation != previous:
             previous = generation
-            generation_offsets = offsets.setdefault(generation, {})
-            generation_free = free.setdefault(generation, {})
+            if generation not in offsets:
+                offsets[generation] = {}
+                free[generation] = {}
+            generation_offsets = offsets[generation]
+            # pypdf notes an entry under its generation and under 65535 too, each only where
+            # a table has had that generation: a cross-reference stream adds none.
+            generation_free = free.get(generation)
+            last_free = free.get(65535)
         number = given if i == 0 else first + i
         if number not in generation_offsets:
             if row[17] == 0x6E:
                 generation_offsets[number] = decimal(row, 10)
-            generation_free[number] = row[17] == 0x66
+            is_free = row[17] == 0x66
+            if generation_free is not None:
+                generation_free[number] = is_free
+            if last_free is not None:
+                last_free[number] = is_free
     return True
 
 
