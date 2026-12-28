@@ -264,9 +264,7 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
             node: DictionaryObject, reference: IndirectObject | None, inherit: dict[str, Any]
         ) -> PageObject:
             page = PageObject(self, reference)
-            # pypdf's PageObject fills itself from its reference; an inline node is copied
-            # only when not list_only.
-            if reference is not None or not list_only:
+            if not list_only:
                 page.update(node)
             for key, value in inherit.items():
                 if key not in page:
@@ -921,6 +919,5 @@ __all__ = (
     "Rectangle",
 )
 
-from ._page import _VirtualList  # noqa: E402
-from ._page_merge import Transformation  # noqa: E402
-from ._writer import PageObject, PdfWriter  # noqa: E402
+from ._page import PageObject, Transformation, _VirtualList  # noqa: E402
+from ._writer import PdfWriter  # noqa: E402

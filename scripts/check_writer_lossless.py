@@ -141,7 +141,7 @@ def check_clone(path: str, counts: collections.Counter[str], problems: list[str]
     writer = PdfWriter(clone_from=reader)
     output = BytesIO()
     writer.write(output)
-    renumber = {k: v for k, v in writer._translation(reader).items() if isinstance(k, int)}
+    renumber = {k: v for k, v in writer._id_translated[id(reader)].items() if isinstance(k, int)}
     rereader = PdfReader(BytesIO(output.getvalue()))
     with PdfDocument.open(output.getvalue()) as written:
         for number, new_number in sorted(renumber.items()):

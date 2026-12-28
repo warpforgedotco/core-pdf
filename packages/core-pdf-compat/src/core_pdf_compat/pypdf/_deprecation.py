@@ -6,7 +6,23 @@ import functools
 import inspect
 import warnings
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NoReturn
+
+from .errors import DeprecationError
+
+
+def deprecation(msg: str) -> NoReturn:
+    raise DeprecationError(msg)
+
+
+def deprecation_with_replacement(old_name: str, new_name: str, removed_in: str) -> NoReturn:
+    deprecation(
+        f"{old_name} is deprecated and was removed in pypdf {removed_in}. Use {new_name} instead."
+    )
+
+
+def deprecation_no_replacement(name: str, removed_in: str) -> NoReturn:
+    deprecation(f"{name} is deprecated and was removed in pypdf {removed_in}.")
 
 
 def deprecate(message: str, stacklevel: int = 3) -> None:

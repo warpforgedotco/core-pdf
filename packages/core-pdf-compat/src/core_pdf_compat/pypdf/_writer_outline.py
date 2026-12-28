@@ -82,7 +82,7 @@ class OutlineWriter:
     def add_outline_item_destination(
         self, page_destination: Any, parent: Any = None, before: Any = None, is_open: bool = True
     ) -> IndirectObject:
-        from ._writer import PageObject
+        from ._page import PageObject
 
         target = page_destination.get_object()
         if isinstance(target, PageObject):
@@ -112,7 +112,7 @@ class OutlineWriter:
         return self.add_outline_item_destination(item, parent, before, is_open)
 
     def _page_reference(self, page_number: Any) -> Any:
-        from ._writer import PageObject
+        from ._page import PageObject
 
         reference: Any = None
         if isinstance(page_number, IndirectObject):

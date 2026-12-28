@@ -1374,30 +1374,16 @@ class IndirectObject(PdfObject):
         return iter(self._get_object_with_check())
 
 
-def _number(value: Any) -> FloatObject | NumberObject:
-    return value if isinstance(value, (FloatObject, NumberObject)) else FloatObject(value)
-
-
-def _side(index: int) -> property:
-    def setter(self: RectangleObject, value: float) -> None:
-        self[index] = FloatObject(value)
-
-    return property(lambda self: self[index], setter)
-
-
-def _corner(horizontal: int, vertical: int) -> property:
-    def setter(self: RectangleObject, value: tuple[float, float]) -> None:
-        self[horizontal], self[vertical] = _number(value[0]), _number(value[1])
-
-    return property(lambda self: (self[horizontal], self[vertical]), setter)
-
-
 class RectangleObject(ArrayObject):
-    def __init__(self, values: Iterable[Any]) -> None:
-        items = list(values)
-        if (length := len(items)) != 4:
-            raise ValueError(f"Expected four values for a rectangle, got {length}: {values}")
-        super().__init__(_number(item) for item in items)
+    def __init__(self, arr: Sequence[Any]) -> None:
+        if (length := len(arr)) != 4:
+            raise ValueError(f"Expected four values for a rectangle, got {length}: {arr}")
+        ArrayObject.__init__(self, [self._ensure_is_number(x) for x in arr])
+
+    def _ensure_is_number(self, value: Any) -> FloatObject | NumberObject:
+        if not isinstance(value, (FloatObject, NumberObject)):
+            return FloatObject(value)
+        return value
 
     def scale(self, sx: float, sy: float) -> RectangleObject:
         return RectangleObject(
@@ -1412,16 +1398,81 @@ class RectangleObject(ArrayObject):
     def __repr__(self) -> str:
         return f"RectangleObject({list(self)!r})"
 
-    left = _side(0)
-    bottom = _side(1)
-    right = _side(2)
-    top = _side(3)
-    lower_left = _corner(0, 1)
-    lower_right = _corner(2, 1)
-    upper_left = _corner(0, 3)
-    upper_right = _corner(2, 3)
-    width = property(lambda self: self.right - self.left)
-    height = property(lambda self: self.top - self.bottom)
+    @property
+    def left(self) -> FloatObject:
+        value: FloatObject = self[0]
+        return value
+
+    @left.setter
+    def left(self, f: float) -> None:
+        self[0] = FloatObject(f)
+
+    @property
+    def bottom(self) -> FloatObject:
+        value: FloatObject = self[1]
+        return value
+
+    @bottom.setter
+    def bottom(self, f: float) -> None:
+        self[1] = FloatObject(f)
+
+    @property
+    def right(self) -> FloatObject:
+        value: FloatObject = self[2]
+        return value
+
+    @right.setter
+    def right(self, f: float) -> None:
+        self[2] = FloatObject(f)
+
+    @property
+    def top(self) -> FloatObject:
+        value: FloatObject = self[3]
+        return value
+
+    @top.setter
+    def top(self, f: float) -> None:
+        self[3] = FloatObject(f)
+
+    @property
+    def lower_left(self) -> tuple[float, float]:
+        return (self.left, self.bottom)
+
+    @lower_left.setter
+    def lower_left(self, value: tuple[float, float]) -> None:
+        self[0], self[1] = (self._ensure_is_number(x) for x in value)
+
+    @property
+    def lower_right(self) -> tuple[float, float]:
+        return (self.right, self.bottom)
+
+    @lower_right.setter
+    def lower_right(self, value: tuple[float, float]) -> None:
+        self[2], self[1] = (self._ensure_is_number(x) for x in value)
+
+    @property
+    def upper_left(self) -> tuple[float, float]:
+        return (self.left, self.top)
+
+    @upper_left.setter
+    def upper_left(self, value: tuple[float, float]) -> None:
+        self[0], self[3] = (self._ensure_is_number(x) for x in value)
+
+    @property
+    def upper_right(self) -> tuple[float, float]:
+        return (self.right, self.top)
+
+    @upper_right.setter
+    def upper_right(self, value: tuple[float, float]) -> None:
+        self[2], self[3] = (self._ensure_is_number(x) for x in value)
+
+    @property
+    def width(self) -> float:
+        return self.right - self.left
+
+    @property
+    def height(self) -> float:
+        return self.top - self.bottom
 
 
 def is_null_or_none(value: object) -> bool:

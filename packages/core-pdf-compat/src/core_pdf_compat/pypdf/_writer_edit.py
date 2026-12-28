@@ -128,7 +128,7 @@ class EditWriter:
     _get_page_reference: Any
 
     def add_annotation(self, page_number: Any, annotation: Any) -> DictionaryObject:
-        from ._writer import PageObject
+        from ._page import PageObject
 
         page = self.pages[page_number] if isinstance(page_number, int) else page_number
         if not isinstance(page, PageObject):
@@ -137,6 +137,7 @@ class EditWriter:
         added[NameObject("/P")] = page.indirect_reference
         if page.annotations is None:
             page[NameObject("/Annots")] = ArrayObject()
+        assert page.annotations is not None
         deferred = added.get("/Dest")
         if (
             added.get("/Subtype") == "/Link"
@@ -161,7 +162,8 @@ class EditWriter:
     def add_uri(self, page_number: int, uri: str, rect: Any, border: Any = None) -> None:
         page = self._get_page_reference(page_number).get_object()
         if isinstance(rect, str):
-            rect = RectangleObject(float(item) for item in rect.strip("[] ").split())
+            coords = [float(n) for n in rect.strip().strip("[]").split()]
+            rect = RectangleObject(coords)
         elif not isinstance(rect, RectangleObject):
             rect = RectangleObject(rect)
         link = DictionaryObject(
@@ -278,7 +280,7 @@ class EditWriter:
     def remove_objects_from_page(
         self, page: Any, to_delete: Any, text_filters: dict[str, Any] | None = None
     ) -> None:
-        from ._writer import PageObject
+        from ._page import PageObject
 
         if isinstance(to_delete, (list, tuple)):
             for flag in to_delete:
@@ -443,7 +445,7 @@ class EditWriter:
         remove_duplicates: bool = True,
         remove_unreferenced: bool = True,
     ) -> None:
-        from ._writer import PageObject
+        from ._page import PageObject
 
         if remove_identicals is not _UNSET:
             _deprecated("remove_identicals", "remove_duplicates")

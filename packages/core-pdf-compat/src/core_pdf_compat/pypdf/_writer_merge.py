@@ -38,7 +38,7 @@ from .pagerange import PageRange, PageRangeSpec
 
 # The mixin is one of PdfWriter's bases, so its module cannot import _writer eagerly.
 lazy from . import PdfReader
-lazy from ._writer import PageObject
+lazy from ._page import PageObject
 
 # pypdf logs these from its _writer module.
 _SOURCE = "core_pdf_compat.pypdf._writer"

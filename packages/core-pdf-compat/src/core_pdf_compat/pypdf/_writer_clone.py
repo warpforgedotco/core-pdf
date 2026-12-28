@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
 from copy import copy
 from typing import Any, cast
 
@@ -24,13 +23,11 @@ from .generic import (
 )
 
 # The mixin is one of PdfWriter's bases, so its module cannot import _writer eagerly.
-lazy from ._writer import PageObject, PdfWriter, _digest_core
+lazy from ._page import PageObject
+lazy from ._writer import PdfWriter, _digest_core
 
 # pypdf logs these from its _writer module.
 logger = logging.getLogger("core_pdf_compat.pypdf._writer")
-
-
-_NO_REFERENCE: Any = object()
 
 
 class CloneWriter:
@@ -55,28 +52,8 @@ class CloneWriter:
     root_object: Any
     _add_object: Any
     _core_form: Any
-    _translation: Any
     _replace_object: Any
     _reachable: Any
-
-    def _import(self, value: Any, owner: Any = None, fields: Sequence[Any] = ()) -> Any:
-        """pypdf's clone of a value of another document into this one, for the callers that
-        number their copies themselves: a container given directly is copied as a direct
-        one, a stream as a new object, and a plain value is the value.
-        """
-        del owner
-        if isinstance(value, IndirectObject):
-            return value.clone(self, False, fields)
-        if not isinstance(value, (DictionaryObject, ArrayObject)):
-            return value
-        # Without a reference of its own the clone is not entered in the object table.
-        own = value.__dict__.pop("indirect_reference", _NO_REFERENCE)
-        try:
-            duplicate = value.clone(self, False, fields)
-        finally:
-            if own is not _NO_REFERENCE:
-                value.indirect_reference = own
-        return self._add_object(duplicate) if isinstance(duplicate, StreamObject) else duplicate
 
     @staticmethod
     def _empty_copy(value: Any) -> Any:
@@ -204,7 +181,7 @@ class CloneWriter:
             node: DictionaryObject, reference: IndirectObject | None, inherit: dict[str, Any]
         ) -> PageObject:
             page = PageObject(self, reference)
-            if reference is not None or not list_only:
+            if not list_only:
                 for key, item in dict.items(node):
                     dict.__setitem__(page, key, item)
             for key, item in inherit.items():
