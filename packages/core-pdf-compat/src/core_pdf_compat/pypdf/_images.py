@@ -136,38 +136,51 @@ class ImageFile:
         return self._stream.get(ImageAttributes.HEIGHT)
 
     def replace(self, new_image: Any, **kwargs: Any) -> None:
+        # pypdf imports Pillow with its page module; here it loads on first use.
+        Image = _pillow().Image  # noqa: N806
         from . import PdfReader  # noqa: PLC0415
+        from ._image_xobject import _xobj_to_image  # noqa: PLC0415
 
-        image = _pillow()
-        reference = self.indirect_reference
-        if reference is None:
+        if self.indirect_reference is None:
             raise TypeError("Cannot replace an inline image.")
-        if not hasattr(reference.pdf, "_id_translated"):
+        if not hasattr(self.indirect_reference.pdf, "_id_translated"):
             raise TypeError("Cannot replace an image not belonging to a PdfWriter.")
-        if not isinstance(new_image, image.Image):
+        if not isinstance(new_image, Image):
             raise TypeError("new_image shall be a PIL Image")
-        output = BytesIO()
-        new_image.save(output, "PDF", **kwargs)
-        replacement = PdfReader(output).pages[0].images[0]
-        assert replacement.indirect_reference is not None
-        reference.pdf._replace_object(reference, replacement.indirect_reference.get_object())
-        extension, data, converted = xobject_image(reference.get_object(), pillow_parameters=kwargs)
+        b = BytesIO()
+        new_image.save(b, "PDF", **kwargs)
+        reader = PdfReader(b)
+        page_image = reader.pages[0].images[0]
+        assert page_image.indirect_reference is not None
+        self.indirect_reference.pdf._objects[self.indirect_reference.idnum - 1] = (
+            page_image.indirect_reference.get_object()
+        )
+        self.indirect_reference.get_object().indirect_reference = self.indirect_reference
+        extension, byte_stream, img = _xobj_to_image(
+            self.indirect_reference.get_object(), pillow_parameters=kwargs
+        )
         assert extension is not None
-        self._image_data = _ImageData(extension=extension, data=data, image=converted)
+        self._image_data = _ImageData(extension=extension, data=byte_stream, image=img)
 
     def __str__(self) -> str:
-        data = self._load().data
-        if data is None:
-            return f"{type(self).__name__}(name={self.name}, data: unavailable)"
-        return f"{type(self).__name__}(name={self.name}, data: {_human_readable_bytes(len(data))})"
+        image_data = self._load()
+        if image_data.data is None:
+            return f"{self.__class__.__name__}(name={self.name}, data: unavailable)"
+        return (
+            f"{self.__class__.__name__}("
+            f"name={self.name}, "
+            f"data: {_human_readable_bytes(len(image_data.data))})"
+        )
 
     def __repr__(self) -> str:
         if self._image_data is None:
             return (
-                f"{type(self).__name__}(is_inline={self.is_inline}, "
-                f"is_displayed={self.is_displayed}, loaded=False)"
+                f"{self.__class__.__name__}("
+                f"is_inline={self.is_inline}, "
+                f"is_displayed={self.is_displayed}, "
+                f"loaded=False)"
             )
-        return f"{str(self)[:-1]}, hash: {hash(self._image_data.data)})"
+        return self.__str__()[:-1] + f", hash: {hash(self._image_data.data)})"
 
 
 class VirtualListImages(Sequence[ImageFile]):
@@ -184,31 +197,34 @@ class VirtualListImages(Sequence[ImageFile]):
     def keys(self) -> list[Any]:
         return self.ids_function()
 
-    def items(self) -> list[tuple[Any, ImageFile]]:
-        return [(key, self.get_function(key)) for key in self.ids_function()]
+    def items(self) -> list[tuple[str | list[str], ImageFile]]:
+        return [(x, self.get_function(x)) for x in self.ids_function()]
 
     def __getitem__(self, index: Any) -> Any:
-        keys = self.ids_function()
+        lst = self.ids_function()
         if isinstance(index, slice):
-            selected = [keys[position] for position in range(*index.indices(len(keys)))]
-            return type(self)(lambda: selected, self.get_function)
+            indices = range(*index.indices(len(self)))
+            lst = [lst[x] for x in indices]
+            cls = type(self)
+            return cls(lambda: lst, self.get_function)
         if isinstance(index, (str, list, tuple)):
             return self.get_function(index)
         if not isinstance(index, int):
             raise TypeError("Invalid sequence indices type")
-        position = index + len(keys) if index < 0 else index
-        if not 0 <= position < len(keys):
+        len_self = len(lst)
+        if index < 0:
+            index += len_self
+        if not 0 <= index < len_self:
             raise IndexError("Sequence index out of range")
-        return self.get_function(keys[position])
+        return self.get_function(lst[index])
 
     def __iter__(self) -> Iterator[ImageFile]:
-        # The identifiers are listed once, not once per image.
-        for key in self.ids_function():
-            yield self.get_function(key)
+        for image_id in self.ids_function():
+            yield self.get_function(image_id)
 
     def __str__(self) -> str:
-        names = (f"Image_{index}={key}" for index, key in enumerate(self.ids_function()))
-        return f"[{', '.join(names)}]"
+        p = [f"Image_{i}={n}" for i, n in enumerate(self.ids_function())]
+        return f"[{', '.join(p)}]"
 
 
 def _inline_value(page: Any, key: str, value: Any) -> Any:
