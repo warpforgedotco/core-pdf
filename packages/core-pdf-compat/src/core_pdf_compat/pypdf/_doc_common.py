@@ -42,7 +42,11 @@ from datetime import datetime
 from typing import Any, cast
 
 from core_pdf_compat.pypdf._configuration import get_configuration
-from core_pdf_compat.pypdf.constants import CheckboxRadioButtonAttributes, Core
+from core_pdf_compat.pypdf.constants import (
+    CheckboxRadioButtonAttributes,
+    Core,
+    UserAccessPermissions,
+)
 from core_pdf_compat.pypdf.constants import FieldDictionaryAttributes as FA  # noqa: N814
 from core_pdf_compat.pypdf.generic import (
     ArrayObject,
@@ -62,6 +66,7 @@ from core_pdf_compat.pypdf.generic import (
     create_string_object,
     is_null_or_none,
 )
+lazy from core_pdf_compat.pypdf._page_labels import index2labels
 lazy from core_pdf_compat.pypdf.errors import (
     DeprecationError,
     LimitReachedError,
@@ -257,6 +262,8 @@ class PdfDocCommon:
 
     flattened_pages: Any = None
 
+    _encryption: Any = None
+
     _readonly: bool = False
 
     @property
@@ -278,6 +285,24 @@ class PdfDocCommon:
     @property
     def root_object(self) -> Any:
         raise NotImplementedError
+
+    @property
+    def page_labels(self) -> list[str]:
+        return index2labels(self, len(self.pages))
+
+    @property
+    def user_access_permissions(self) -> UserAccessPermissions | None:
+        if self._encryption is None:
+            return None
+        return UserAccessPermissions(self._encryption.permissions)
+
+    @property
+    def are_permissions_valid(self) -> bool | None:
+        if self._encryption is None:
+            return None
+        if not self._encryption.is_decrypted():
+            return None
+        return self._encryption._are_permissions_valid
 
     def get_named_dest_root(self) -> ArrayObject:
         output = ArrayObject()

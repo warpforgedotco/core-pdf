@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import logging
 import sys
@@ -34,16 +33,11 @@ from core_pdf_compat.pypdf._reader_scan import (
     stream_keyword,
 )
 from core_pdf_compat.pypdf.generic import (
-    ArrayObject,
     BareKeywordFound,
-    ByteStringObject,
-    DictionaryObject,
     IndirectObject,
     NullObject,
     NumberObject,
     StreamObject,
-    TextStringObject,
-    create_string_object,
     to_generic,
 )
 lazy from core_pdf.impl.spec.s_07_security.output import is_signature_contents
@@ -94,7 +88,7 @@ class ObjectReader:
     _pdf: PdfDocument | None
     _known_objects: set[tuple[int, int]]
     _override_encryption: bool
-    _decryption_pending: bool
+    _encryption: Any
     _object_stream_resolution_stack: list[int]
     _object_recovery_cache: dict[tuple[int, int], int] | None
 
@@ -308,8 +302,6 @@ class ObjectReader:
             source is None
             # As stored in the file: for /Encrypt, and metadata stored in clear.
             or self._override_encryption
-            # pypdf reads the object, then finds that it has no key for it.
-            or self._decryption_pending
             # An object whose read failed stays known, and pypdf refuses to read it again.
             or (number, generation) in self._known_objects
             or getattr(self, "_stream_replaced", False)
@@ -319,6 +311,10 @@ class ObjectReader:
             # Core's parse takes a few frames fewer than pypdf's on some objects, so near
             # the end of the stack pypdf's own calls decide.
             or _stack_is_deep()
+            # Core reads an encrypted file for pypdf only under pypdf's key: without one
+            # pypdf reads the object, then finds that it has no key for it. Asked last, as
+            # the question takes frames the end of the stack does not have.
+            or not self._core_has_key(source)
         ):
             return READ_AS_PYPDF
         entry = source.xref.get(key_for(number, generation))
@@ -417,31 +413,14 @@ class ObjectReader:
             return False
         return self._pdf.security_handler is not None or declared == len(stream.raw_data)
 
-    def _decrypted_as_pypdf(self, value: Any, number: int, generation: int) -> Any:
-        """Decrypt what pypdf's parser read, as pypdf's reader does after parsing."""
-        handler = None if self._pdf is None else self._pdf.security_handler
-        if handler is None:
-            return value
-        if isinstance(value, (TextStringObject, ByteStringObject)):
-            try:
-                data = handler.decrypt(number, generation, value.original_bytes)
-            except PdfDecryptionError, ValueError:
-                data = self._decrypted_despite_padding(number, generation, value.original_bytes)
-            return create_string_object(data)
-        if isinstance(value, StreamObject):
-            if value.get("/Type") != "/XRef":
-                with contextlib.suppress(PdfDecryptionError, ValueError):
-                    value._data = handler.decrypt(number, generation, value._data, None)
-            for key, item in list(dict.items(value)):
-                dict.__setitem__(value, key, self._decrypted_as_pypdf(item, number, generation))
-            return value
-        if isinstance(value, DictionaryObject):
-            for key, item in list(dict.items(value)):
-                dict.__setitem__(value, key, self._decrypted_as_pypdf(item, number, generation))
-        elif isinstance(value, ArrayObject):
-            for index, item in enumerate(value):
-                list.__setitem__(value, index, self._decrypted_as_pypdf(item, number, generation))
-        return value
+    def _core_has_key(self, source: Any) -> bool:
+        """Whether core's document decrypts as pypdf's reader does now: both read a plain
+        file, or both hold the same key."""
+        encryption = self._encryption
+        handler = source.security_handler
+        if encryption is None or handler is None:
+            return encryption is None and handler is None
+        return bool(encryption._key) and encryption._key == handler.file_key
 
     def _with_signatures_decrypted(self, value: Any, number: int, generation: int) -> Any:
         """Decrypt a signature's /Contents too, as pypdf does, though PDF leaves it in the clear."""

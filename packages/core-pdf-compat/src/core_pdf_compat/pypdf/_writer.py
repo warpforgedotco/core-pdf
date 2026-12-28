@@ -10,8 +10,6 @@ from io import BytesIO, IOBase
 from pathlib import Path
 from typing import IO, Any, Literal, NamedTuple, NoReturn, Self, cast
 
-lazy from core_pdf_compat.pypdf._page_labels import index2labels
-
 from ._deprecation import deprecation_with_replacement
 from ._doc_common import DocumentInformation, PdfDocCommon, _VirtualList
 from ._encryption import Encryption
@@ -24,7 +22,7 @@ from ._writer_merge import MergeWriter
 from ._writer_outline import OutlineWriter
 from ._writer_save import SaveWriter
 from .actions import Action
-from .constants import CatalogAttributes, Core, PagesAttributes, UserAccessPermissions
+from .constants import CatalogAttributes, Core, PagesAttributes
 from .errors import PdfReadError, PyPdfError
 from .generic import (
     PAGE_FIT,
@@ -684,24 +682,6 @@ class PdfWriter(
                 )
             mode_name = NameObject(mode)
         self._root_object.update({NameObject(CatalogAttributes.PAGE_MODE): mode_name})
-
-    @property
-    def page_labels(self) -> list[str]:
-        return index2labels(self, len(self.pages))
-
-    @property
-    def user_access_permissions(self) -> UserAccessPermissions | None:
-        if self._encryption is None:
-            return None
-        return UserAccessPermissions(self._encryption.permissions)
-
-    @property
-    def are_permissions_valid(self) -> bool | None:
-        if self._encryption is None:
-            return None
-        if not self._encryption.is_decrypted():
-            return None
-        return self._encryption._are_permissions_valid
 
     def create_viewer_preferences(self) -> ViewerPreferences:
         o = ViewerPreferences()
