@@ -25,13 +25,17 @@ from ._generic_trees import NamedReferenceLink, ReferenceLink
 from .constants import TrailerKeys, UserAccessPermissions
 from .generic import (
     ArrayObject,
+    BooleanObject,
     ByteStringObject,
     DictionaryObject,
+    FloatObject,
     IndirectObject,
     NameObject,
+    NullObject,
     NumberObject,
     PdfObject,
     StreamObject,
+    TextStringObject,
     logger_warning,
     to_core,
 )
@@ -48,6 +52,21 @@ ALL_DOCUMENT_PERMISSIONS = UserAccessPermissions.all()
 def _is_internal_key(key: Any) -> bool:
     """A key DictionaryObject.write_to_stream leaves out, like /%Serialized%."""
     return len(key) > 2 and key[1] == "%" and key[-1] == "%"
+
+
+# The types of the values that hold no reference, by exact type: a subclass is looked at.
+_LEAF_TYPES = frozenset(
+    {
+        NameObject,
+        NumberObject,
+        FloatObject,
+        TextStringObject,
+        ByteStringObject,
+        BooleanObject,
+        NullObject,
+        type(None),
+    }
+)
 
 
 class SaveWriter:
@@ -312,31 +331,42 @@ class SaveWriter:
         A full rewrite writes the others too, as pypdf does, so removed pages and images
         stay in the output as unused objects; last_save names them.
         """
+        objects = self._objects
+        count = len(objects)
         pending: list[Any] = [self._root_object.indirect_reference, self._info_obj]
         pending.append(self._file_identifiers)
         if self._encrypt_entry:
             pending.append(self._encrypt_entry.indirect_reference)
         reached: set[int] = set()
+        # Most values are names, numbers and strings, which lead nowhere: they are left
+        # out as a container is read, and only what may hold a reference is looked at.
+        leaves = _LEAF_TYPES
         while pending:
             item = pending.pop()
             if isinstance(item, IndirectObject):
                 number = item.idnum
                 if not isinstance(number, int) or number in reached:
                     continue
-                if not 0 < number <= len(self._objects) or self._objects[number - 1] is None:
+                if not 0 < number <= count or objects[number - 1] is None:
                     continue
                 reached.add(number)
-                pending.append(self._objects[number - 1])
+                target = objects[number - 1]
+                if type(target) not in leaves:
+                    pending.append(target)
                 continue
             written = getattr(item, "core_form", None)
             if written is not None:
                 item = written()
             if isinstance(item, dict):
                 pending.extend(
-                    value for key, value in dict.items(item) if not _is_internal_key(key)
+                    [
+                        value
+                        for key, value in dict.items(item)
+                        if type(value) not in leaves and not _is_internal_key(key)
+                    ]
                 )
             elif isinstance(item, list):
-                pending.extend(item)
+                pending.extend([value for value in item if type(value) not in leaves])
         return reached
 
     def _core_document(self) -> bytes:

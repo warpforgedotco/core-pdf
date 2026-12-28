@@ -335,6 +335,10 @@ class NameObject(str, PdfObject):  # noqa: SLOT000
         return hash((self.__class__, self))
 
     def renumber(self) -> bytes:
+        # The facade's own: a name the loop below leaves as it is, under the table pypdf
+        # ships (one changed in place is not seen), is written without the loop.
+        if self.renumber_table is _RENUMBER_TABLE and _PLAIN_NAME(self) is not None:
+            return str.encode(self, "utf-8")
         out = self[0].encode("utf-8")
         if out != b"/":
             raise PdfStreamError(
@@ -423,6 +427,15 @@ def _name_bytes(name: str) -> bytes:
     if not name.startswith("/"):
         raise PdfStreamError(f"Incorrect first char in NameObject, should start with '/': ({name})")
     return name[1:].encode("utf-8")
+
+
+_RENUMBER_TABLE = NameObject.renumber_table
+# "/" and characters renumber() writes as they are: none after "~", none in the table.
+_PLAIN_NAME = re.compile(
+    "/["
+    + re.escape("".join(chr(code) for code in range(33, 127) if chr(code) not in _RENUMBER_TABLE))
+    + "]*"
+).fullmatch
 
 
 class TextStringObject(str, PdfObject):  # noqa: SLOT000
@@ -516,13 +529,27 @@ class TextStringObject(str, PdfObject):  # noqa: SLOT000
     def write_to_stream(self, stream: Any) -> None:
         bytearr = self.get_encoded_bytes()
         stream.write(b"(")
-        for c_ in iter_unpack("c", bytearr):
-            c = cast(bytes, c_[0])
-            if not c.isalnum() and c != b" ":
-                stream.write(b"\\%03o" % ord(c))
-            else:
-                stream.write(c)
+        if type(bytearr) is bytes:
+            # The facade's own: the writes of pypdf's loop below, each byte's from a table.
+            written = _STRING_BYTE_WRITES
+            for code in bytearr:
+                stream.write(written[code])
+        else:
+            for c_ in iter_unpack("c", bytearr):
+                c = cast(bytes, c_[0])
+                if not c.isalnum() and c != b" ":
+                    stream.write(b"\\%03o" % ord(c))
+                else:
+                    stream.write(c)
         stream.write(b")")
+
+
+# What TextStringObject.write_to_stream writes for each byte: a letter, a digit or a space as
+# it is, any other byte as its octal escape.
+_STRING_BYTE_WRITES = tuple(
+    bytes((code,)) if bytes((code,)).isalnum() or code == ord(" ") else b"\\%03o" % code
+    for code in range(256)
+)
 
 
 class ByteStringObject(bytes, PdfObject):
@@ -1178,8 +1205,44 @@ class DictionaryObject(dict[Any, Any], PdfObject):
 # Fenniak, under its BSD-style license. core_pdf.impl.spec does the decoding and encoding.
 class StreamObject(DictionaryObject):
     def __init__(self) -> None:
-        self._data: bytes = b""
+        self._data = b""
         self.decoded_self: DecodedStreamObject | None = None
+
+    # The facade's own. pypdf copies a stream's data out of the file when it reads the
+    # object. Data core-pdf read stays a view of the file's bytes until it is first asked
+    # for, so a stream read for its dictionary alone, like an image on a page whose text
+    # is extracted, takes no memory of its own.
+    @property
+    def _data(self) -> bytes:
+        try:
+            data = self.__dict__["_data"]
+        except KeyError:
+            raise AttributeError(
+                f"{type(self).__name__!r} object has no attribute '_data'", name="_data", obj=self
+            ) from None
+        if type(data) is memoryview:
+            data = self.__dict__["_data"] = bytes(data)
+        return data
+
+    @_data.setter
+    def _data(self, value: bytes) -> None:
+        self.__dict__["_data"] = value
+
+    @_data.deleter
+    def _data(self) -> None:
+        try:
+            del self.__dict__["_data"]
+        except KeyError:
+            raise AttributeError(
+                f"{type(self).__name__!r} object has no attribute '_data'", name="_data", obj=self
+            ) from None
+
+    def __getstate__(self) -> Any:
+        # pickle and copy take the attributes as they are, so the data is bytes by then.
+        data = self.__dict__.get("_data")
+        if type(data) is memoryview:
+            self.__dict__["_data"] = bytes(data)
+        return super().__getstate__()
 
     def replicate(self, pdf_dest: Any) -> StreamObject:
         d__ = cast("StreamObject", self._reference_clone(self.__class__(), pdf_dest, False))
@@ -1805,7 +1868,7 @@ def _to_generic_by_checks(value: Any, pdf: Any = None) -> Any:
         items: dict[str, Any] = {
             _generic_key(key): to_generic(item, pdf) for key, item in value.dictionary.items()
         }
-        items["__streamdata__"] = bytes(value.raw_data)
+        items["__streamdata__"] = value.raw_data
         return StreamObject.initialize_from_dictionary(items)
     if isinstance(value, Mapping):
         output = DictionaryObject()
@@ -1946,7 +2009,7 @@ def _generic_stream(value: PdfStream, pdf: Any) -> StreamObject:
     items: dict[str, Any] = {
         _generic_key(key): to_generic(item, pdf) for key, item in value.dictionary.items()
     }
-    items["__streamdata__"] = bytes(value.raw_data)
+    items["__streamdata__"] = value.raw_data
     return StreamObject.initialize_from_dictionary(items)
 
 
