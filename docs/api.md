@@ -298,8 +298,8 @@ associated files, so other documents serialize as before:
 `core_pdf_compat` holds local projections of common third-party PDF interfaces:
 `pdfminer`, `pdfplumber`, `pypdf`, `unstructured`, `llamaindex`, and x-ray.
 Each facade imports independently; the package root resolves its convenience exports
-lazily. They reproduce useful high-level behavior, not every upstream implementation
-detail or private API. The facades ship in the separately installable `core-pdf-compat`
+lazily. They follow the semantics of the library each stands for: the same results, errors
+and warnings for the same calls. The facades ship in the separately installable `core-pdf-compat`
 package, which pins the exact core release because they use internal core stages; core
 never imports or discovers them.
 

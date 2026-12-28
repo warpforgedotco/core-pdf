@@ -1,24 +1,25 @@
-# Follows pypdf 7.4.2's merging, Copyright (c) 2006-2008, Mathieu Fenniak,
-# under its BSD-style license.
+# Ported from pypdf 7.4.2, Copyright (c) 2006, Mathieu Fenniak, under its BSD-style license.
 """The parts of PdfWriter that merge another document: pages, outline, links, forms, articles.
 
-Only what the selected pages use comes across. An outline item, a named destination or a link
-aimed at a page left out is dropped, so a partial merge carries no titles from those pages.
+pypdf's own methods, statement for statement, so a merge numbers, orders and drops objects as
+pypdf's does, and runs out of stack where pypdf's does.
 """
 
 from __future__ import annotations
 
-import logging
 import re
-from io import BytesIO, IOBase
+from io import BytesIO, FileIO, IOBase
+from itertools import pairwise
 from pathlib import Path
 from re import Pattern
 from typing import Any, cast
 
 from ._configuration import get_configuration
-from ._doc_common import TraversalState
+from ._doc_common import PdfDocCommon, TraversalState
+from .constants import Core
 from .errors import LimitReachedError
 from .generic import (
+    PAGE_FIT,
     ArrayObject,
     Destination,
     DictionaryObject,
@@ -27,18 +28,89 @@ from .generic import (
     NameObject,
     NullObject,
     NumberObject,
+    PdfObject,
     TextStringObject,
     TreeObject,
     is_null_or_none,
+    logger_warning,
 )
-from .pagerange import PageRange
+from .pagerange import PageRange, PageRangeSpec
 
-logger = logging.getLogger(__name__)
+# The mixin is one of PdfWriter's bases, so its module cannot import _writer eagerly.
+lazy from . import PdfReader
+lazy from ._page import PageObject
+
+# pypdf logs these from its _writer module.
+_SOURCE = "core_pdf_compat.pypdf._writer"
+
+# An index of the named destinations only pays off above this many of them.
+_NAMED_DESTINATION_INDEX_MINIMUM = 32
+
+
+class _NamedDestinationIndex:
+    def __init__(self, *, is_enabled: bool) -> None:
+        self._is_enabled = is_enabled
+        self._names: list[Any] | None = None
+        self._length = 0
+        self._strings: set[str] = set()
+        self._is_sorted = False
+        self._pending: list[tuple[str, Any]] = []
+
+    def _update(self, names: list[Any]) -> None:
+        if names is self._names and len(names) == self._length:
+            return
+        self.flush()
+        self._names = names
+        self._length = len(names)
+        self._strings = {entry for entry in names if isinstance(entry, str)}
+        keys = names[::2]
+        self._is_sorted = (
+            self._length % 2 == 0
+            and all(isinstance(key, str) for key in keys)
+            and all((previous <= key for previous, key in pairwise(keys)))
+        )
+
+    def contains(self, container: Any, title: Any) -> bool:
+        if isinstance(container, IndirectObject):
+            container = container.get_object()
+        if not self._is_enabled or not isinstance(container, list) or (not isinstance(title, str)):
+            return title in container
+        self._update(container)
+        return title in self._strings
+
+    def insert(self, names: list[Any], title: Any, destination: Any) -> bool:
+        if not self._is_enabled:
+            return False
+        self._update(names)
+        if not self._is_sorted or not isinstance(title, str):
+            self.flush()
+            return False
+        self._pending.append((title, destination))
+        self._strings.add(title)
+        return True
+
+    def record_insertion(self, names: list[Any], title: Any) -> None:
+        if names is self._names and isinstance(title, str):
+            self._strings.add(title)
+            self._length = len(names)
+
+    def flush(self) -> None:
+        if not self._pending:
+            return
+        names = self._names
+        assert names is not None, "mypy"
+        pairs = [(names[i], names[i + 1]) for i in range(0, len(names), 2)]
+        pairs += [(TextStringObject(title), destination) for title, destination in self._pending]
+        pairs.sort(key=lambda pair: pair[0])
+        names[:] = [entry for pair in pairs for entry in pair]
+        self._pending = []
+        self._length = len(names)
 
 
 class MergeWriter:
     _objects: list[Any]
     _root_object: DictionaryObject
+    _id_translated: dict[int, dict[Any, Any]]
     pages: Any
     threads: Any
 
@@ -47,619 +119,618 @@ class MergeWriter:
     get_outline_root: Any
     add_outline_item: Any
     add_named_destination_array: Any
+    get_object: Any
     _add_object: Any
-    _translation: Any
-    _import: Any
     add_page: Any
     insert_page: Any
 
-    @staticmethod
-    def _create_stream(fileobj: Any) -> BytesIO:
+    def clean_page(self, page: PageObject | IndirectObject) -> PageObject:
+        page = cast("PageObject", page.get_object())
+        for a in page.get("/Annots", []):
+            a_obj = a.get_object()
+            d = a_obj.get("/Dest", None)
+            act = a_obj.get("/A", None)
+            if isinstance(d, NameObject):
+                a_obj[NameObject("/Dest")] = TextStringObject(d)
+            elif act is not None:
+                act = act.get_object()
+                d = act.get("/D", None)
+                if isinstance(d, NameObject):
+                    act[NameObject("/D")] = TextStringObject(d)
+        return page
+
+    def _create_stream(self, fileobj: Any) -> IOBase:
+        stream: IOBase
         if isinstance(fileobj, (str, Path)):
-            return BytesIO(Path(fileobj).read_bytes())
-        if hasattr(fileobj, "seek") and hasattr(fileobj, "read"):
+            with FileIO(fileobj, "rb") as f:
+                stream = BytesIO(f.read())
+        elif hasattr(fileobj, "seek") and hasattr(fileobj, "read"):
             fileobj.seek(0)
-            return BytesIO(fileobj.read())
-        raise NotImplementedError(
-            "Merging requires an object that PdfReader can parse. "
-            "Typically, that is a Path or a string representing a Path, "
-            "a file object, or an object implementing .seek and .read. "
-            "Passing a PdfReader directly works as well."
-        )
+            filecontent = fileobj.read()
+            stream = BytesIO(filecontent)
+        else:
+            raise NotImplementedError(
+                "Merging requires an object that PdfReader can parse. "
+                "Typically, that is a Path or a string representing a Path, "
+                "a file object, or an object implementing .seek and .read. "
+                "Passing a PdfReader directly works as well."
+            )
+        return stream
 
     def append(
         self,
         fileobj: Any,
-        outline_item: Any = None,
-        pages: Any = None,
+        outline_item: str
+        | PageRange
+        | tuple[int, int]
+        | tuple[int, int, int]
+        | list[int]
+        | None = None,
+        pages: PageRange
+        | tuple[int, int]
+        | tuple[int, int, int]
+        | list[int]
+        | list[PageObject]
+        | None = None,
         import_outline: bool = True,
-        excluded_fields: Any = None,
+        excluded_fields: list[str] | tuple[str, ...] | None = None,
     ) -> None:
-        excluded = () if excluded_fields is None else excluded_fields
+        if excluded_fields is None:
+            excluded_fields = ()
         if isinstance(outline_item, (tuple, list, PageRange)):
             if isinstance(pages, bool):
                 if not isinstance(import_outline, bool):
-                    excluded = import_outline
+                    excluded_fields = import_outline
                 import_outline = pages
-            self.merge(None, fileobj, None, outline_item, import_outline, excluded)
+            pages = outline_item
+            self.merge(None, fileobj, None, pages, import_outline, excluded_fields)
         else:
-            self.merge(None, fileobj, outline_item, pages, import_outline, excluded)
-
-    @staticmethod
-    def _selected_pages(pages: Any, reader: Any) -> list[Any]:
-        count = len(reader.pages)
-        if pages is None:
-            return list(range(count))
-        if isinstance(pages, PageRange):
-            return list(range(*pages.indices(count)))
-        if isinstance(pages, list):
-            return pages
-        if isinstance(pages, tuple) and len(pages) <= 3:
-            return list(range(*pages))
-        if isinstance(pages, tuple):
-            # pypdf reads a longer tuple as the pages themselves, like a list.
-            return list(pages)
-        raise TypeError('"pages" must be a tuple of (start, stop[, step]) or a list')
+            self.merge(None, fileobj, outline_item, pages, import_outline, excluded_fields)
 
     def merge(
         self,
         position: int | None,
         fileobj: Any,
         outline_item: str | None = None,
-        pages: Any = None,
+        pages: PageRangeSpec | list[PageObject] | None = None,
         import_outline: bool = True,
-        excluded_fields: Any = (),
+        excluded_fields: list[str] | tuple[str, ...] | None = (),
     ) -> None:
-        from . import PdfReader
-        from ._doc_common import PdfDocCommon
-        from ._writer import PageObject
-
         if isinstance(fileobj, PdfDocCommon):
-            reader: Any = fileobj
-        elif isinstance(fileobj, (IOBase, str, Path)) or hasattr(fileobj, "read"):
-            reader = PdfReader(self._create_stream(fileobj), strict=False)
+            reader = fileobj
         else:
-            self._create_stream(fileobj)
-        excluded = list(() if excluded_fields is None else excluded_fields)
-        source_pages: dict[tuple[int, int], Any] = {}
-        for page in self._selected_pages(pages, reader):
-            original = page if isinstance(page, PageObject) else reader.pages[page]
-            source = cast(IndirectObject, original.indirect_reference)
-            number = (source.idnum, source.generation)
-            # As in pypdf: /B and /Annots are left out of the page itself only, one level.
-            cut = [*excluded, 1, "/B", 1, "/Annots"]
-            if position is None:
-                source_pages[number] = self.add_page(original, cut)
+            stream = self._create_stream(fileobj)
+            reader = PdfReader(stream, strict=False)
+        if excluded_fields is None:
+            excluded_fields = ()
+        if pages is None:
+            pages = list(range(len(reader.pages)))
+        elif isinstance(pages, PageRange):
+            pages = list(range(*pages.indices(len(reader.pages))))
+        elif isinstance(pages, list):
+            pass
+        elif isinstance(pages, tuple) and len(pages) <= 3:
+            pages = list(range(*pages))
+        elif not isinstance(pages, tuple):
+            raise TypeError('"pages" must be a tuple of (start, stop[, step]) or a list')
+        srcpages: dict[tuple[int, int], PageObject] = {}
+        for page in pages:
+            if isinstance(page, PageObject):
+                pg = page
             else:
-                source_pages[number] = self.insert_page(original, position, cut)
+                pg = reader.pages[page]
+            assert pg.indirect_reference is not None
+            source_key = (pg.indirect_reference.idnum, pg.indirect_reference.generation)
+            if position is None:
+                srcpages[source_key] = self.add_page(
+                    pg, [*list(excluded_fields), 1, "/B", 1, "/Annots"]
+                )
+            else:
+                srcpages[source_key] = self.insert_page(
+                    pg, position, [*list(excluded_fields), 1, "/B", 1, "/Annots"]
+                )
                 position += 1
-            source_pages[number].original_page = original
-
+            srcpages[source_key].original_page = pg
         reader._named_destinations = reader.named_destinations
-        for destination in reader._named_destinations.values():
-            self._merge__process_named_dests(destination, reader, source_pages)
-
-        root = reader.root_object
-        if outline_item is not None and source_pages:
-            first = next(iter(source_pages.values())).indirect_reference
-            parent = self.add_outline_item(
-                title=TextStringObject(outline_item), page_number=first
-            ).get_object()
-        else:
-            parent = self.get_outline_root()
-        if import_outline and "/Outlines" in root:
-            filtered = self._get_filtered_outline(
-                node=root.get("/Outlines"), pages=source_pages, reader=reader
+        arr: Any
+        named_destinations = _NamedDestinationIndex(
+            is_enabled=len(reader._named_destinations) >= _NAMED_DESTINATION_INDEX_MINIMUM
+        )
+        try:
+            for dest in reader._named_destinations.values():
+                self._merge__process_named_dests(
+                    dest=dest,
+                    reader=reader,
+                    srcpages=srcpages,
+                    named_destinations=named_destinations,
+                )
+        finally:
+            named_destinations.flush()
+        outline_item_typ: TreeObject
+        if outline_item is not None:
+            outline_item_typ = cast(
+                "TreeObject",
+                self.add_outline_item(
+                    title=TextStringObject(outline_item),
+                    page_number=next(iter(srcpages.values())).indirect_reference,
+                    fit=PAGE_FIT,
+                ).get_object(),
             )
-            self._insert_filtered_outline(filtered, parent, None)
-
-        if "/Annots" not in excluded:
+        else:
+            outline_item_typ = self.get_outline_root()
+        _ro = reader.root_object
+        if import_outline and Core.OUTLINES in _ro:
+            outline = self._get_filtered_outline(
+                node=_ro.get(Core.OUTLINES, None), pages=srcpages, reader=reader
+            )
+            self._insert_filtered_outline(outline, outline_item_typ, None)
+        if "/Annots" not in excluded_fields:
             parent_fields: dict[tuple[int, int], DictionaryObject] = {}
-            for added in source_pages.values():
-                links = self._insert_filtered_annotations(
-                    added.original_page.get("/Annots", []),
-                    added,
-                    source_pages,
-                    reader,
+            for pag in srcpages.values():
+                lst = self._insert_filtered_annotations(
+                    annots=pag.original_page.get("/Annots", []),
+                    page=pag,
+                    pages=srcpages,
+                    reader=reader,
                     parent_fields=parent_fields,
                 )
-                if len(links) > 0:
-                    added[NameObject("/Annots")] = links
-                self.clean_page(added)
+                if len(lst) > 0:
+                    pag[NameObject("/Annots")] = lst
+                self.clean_page(pag)
             self._set_cloned_kids(parent_fields, reader)
-        self._merge_form(reader)
-        if "/B" not in excluded:
-            self.add_filtered_articles("", source_pages, reader)
-
-    def _merge_form(self, reader: Any) -> None:
-        # pypdf 7.0.0 skips a form that is not a dictionary and /Fields that are not an
-        # array, with a warning, and keeps only the fields copied through the pages.
-        root = reader.root_object
-        if "/AcroForm" not in root:
-            return
-        form = root["/AcroForm"]
-        if is_null_or_none(form):
-            return
-        if not isinstance(form, DictionaryObject):
-            logger.warning("AcroForm is not a dictionary: %s", form)
-            return
-        translated = self._translation(reader)
-        raw_form = root.raw_get("/AcroForm")
-        writer_form = self._root_object.get("/AcroForm")
-        if writer_form is None or not isinstance(writer_form.get_object(), DictionaryObject):
-            kept = DictionaryObject()
-            if (
-                isinstance(raw_form, IndirectObject)
-                and (raw_form.idnum, raw_form.generation) in translated
-            ):
-                # Already copied, through a field that refers to it: pypdf reuses that copy.
-                reference = IndirectObject(
-                    translated[(raw_form.idnum, raw_form.generation)], 0, self
+        acro_form = _ro.get("/AcroForm")
+        if acro_form is not None:
+            acro_form = acro_form.get_object()
+            if not is_null_or_none(acro_form) and (not isinstance(acro_form, DictionaryObject)):
+                logger_warning(
+                    "AcroForm is not a dictionary: %(acro_form)s",
+                    source=_SOURCE,
+                    acro_form=acro_form,
                 )
-            elif isinstance(raw_form, IndirectObject):
-                # pypdf clones the form through its reference: the dictionary is numbered
-                # first, then what it holds, in order.
-                reference = self._add_object(kept)
-                translated[(raw_form.idnum, raw_form.generation)] = reference.idnum
-                for key, value in dict.items(form):
-                    if key != "/Fields":
-                        dict.__setitem__(kept, key, self._import(value, reader))
+        if isinstance(acro_form, DictionaryObject):
+            writer_acro_form = self._root_object.get("/AcroForm")
+            if writer_acro_form is None or not isinstance(
+                writer_acro_form.get_object(), DictionaryObject
+            ):
+                self._root_object[NameObject("/AcroForm")] = self._add_object(
+                    acro_form.clone(self, False, ("/Fields",))
+                )
+                arr = ArrayObject()
             else:
-                for key, value in dict.items(form):
-                    if key != "/Fields":
-                        dict.__setitem__(kept, key, value)
-                reference = self._add_object(self._import(kept, reader))
-            self._root_object[NameObject("/AcroForm")] = reference
-            fields: Any = ArrayObject()
-        else:
-            fields = writer_form.get_object().get("/Fields", ArrayObject()).get_object()
+                arr = (
+                    cast(DictionaryObject, writer_acro_form.get_object())
+                    .get("/Fields", ArrayObject())
+                    .get_object()
+                )
+                if not isinstance(arr, ArrayObject):
+                    arr = ArrayObject()
+            fields = acro_form.get("/Fields", ArrayObject()).get_object()
             if not isinstance(fields, ArrayObject):
+                logger_warning(
+                    "AcroForm /Fields is not an array: %(fields)s", source=_SOURCE, fields=fields
+                )
                 fields = ArrayObject()
-        source_fields = form.get("/Fields", ArrayObject()).get_object()
-        if not isinstance(source_fields, ArrayObject):
-            logger.warning("AcroForm /Fields is not an array: %s", source_fields)
-            source_fields = ArrayObject()
-        for field in source_fields:
-            # Only the fields copied through the pages are known.
-            if isinstance(field, IndirectObject) and (field.idnum, field.generation) in translated:
-                reference = IndirectObject(translated[(field.idnum, field.generation)], 0, self)
-                if reference not in fields:
-                    fields.append(reference)
-        self._root_object["/AcroForm"][NameObject("/Fields")] = fields
+            trslat = self._id_translated[id(reader)]
+            known = {
+                x.idnum
+                for x in arr
+                if isinstance(x, IndirectObject) and x.generation == 0 and (x.pdf is self)
+            }
+            for f in fields:
+                if not isinstance(f, IndirectObject):
+                    continue
+                field_key = (f.idnum, f.generation)
+                if field_key in trslat and trslat[field_key] not in known:
+                    known.add(trslat[field_key])
+                    arr.append(IndirectObject(trslat[field_key], 0, self))
+            cast(DictionaryObject, self._root_object["/AcroForm"])[NameObject("/Fields")] = arr
+        if "/B" not in excluded_fields:
+            self.add_filtered_articles("", srcpages, reader)
 
     def _merge__process_named_dests(
-        self, dest: Any, reader: Any, pages: dict[tuple[int, int], Any]
+        self,
+        dest: Any,
+        reader: PdfDocCommon,
+        srcpages: dict[tuple[int, int], PageObject],
+        named_destinations: _NamedDestinationIndex,
     ) -> None:
-        array: Any = dest.dest_array
-        # The root is the tree's one array of names, flattened if it had /Kids.
-        known = self.get_named_dest_root() if "/Names" in self._root_object else ()
-        page = dest["/Page"]
-        if dest["/Title"] in known or is_null_or_none(page):
-            return
-        if isinstance(page, int):
-            # A page number instead of a reference is only meant for remote destinations.
+        arr: Any = dest.dest_array
+        if (
+            "/Names" in self._root_object
+            and named_destinations.contains(self.get_named_dest_root(), dest["/Title"])
+            or dest["/Page"] is None
+            or isinstance(dest["/Page"], NullObject)
+        ):
+            pass
+        elif isinstance(dest["/Page"], int):
             try:
-                source = reader.pages[page].indirect_reference
+                p = reader.pages[dest["/Page"]]
             except IndexError:
                 return
-            if (key := (source.idnum, source.generation)) in pages:
-                array[NumberObject(0)] = NumberObject(pages[key].page_number)
-                self.add_named_destination_array(dest["/Title"], array)
-        elif (key := (page.indirect_reference.idnum, page.indirect_reference.generation)) in pages:
-            array[NumberObject(0)] = pages[key].indirect_reference
-            self.add_named_destination_array(dest["/Title"], array)
+            assert p.indirect_reference is not None
+            source_key = (p.indirect_reference.idnum, p.indirect_reference.generation)
+            try:
+                arr[NumberObject(0)] = NumberObject(srcpages[source_key].page_number)
+                self._add_named_destination_array_indexed(dest["/Title"], arr, named_destinations)
+            except KeyError:
+                pass
+        else:
+            page_reference = dest["/Page"].indirect_reference
+            source_key = (page_reference.idnum, page_reference.generation)
+            if source_key in srcpages:
+                arr[NumberObject(0)] = srcpages[source_key].indirect_reference
+                self._add_named_destination_array_indexed(dest["/Title"], arr, named_destinations)
 
-    def _clone(self, value: Any, reader: Any, ignored: tuple[str, ...] = ()) -> Any:
-        """A copy of a source dictionary without some keys, with what it refers to."""
-        reference = getattr(value, "indirect_reference", None)
-        if not ignored and reference is not None and reference.pdf is reader:
-            # Recorded as a copy, so that /Fields can find a field that came with a page.
-            return self._import(reference, reader).get_object()
-        kept = DictionaryObject()
-        for key, item in dict.items(value):
-            if key not in ignored:
-                dict.__setitem__(kept, key, item)
-        return self._import(kept, reader)
+    def _add_named_destination_array_indexed(
+        self, title: Any, destination: Any, named_destinations: _NamedDestinationIndex
+    ) -> None:
+        names = self.get_named_dest_root()
+        if not named_destinations.insert(names, title, destination):
+            self.add_named_destination_array(title, destination)
+            named_destinations.record_insertion(names, title)
 
     def _add_articles_thread(
-        self, *, thread: Any, pages: dict[tuple[int, int], Any], reader: Any, traversal_state: Any
-    ) -> Any:
-        """Clone a thread with the articles on the pages given. traversal_state holds the
-        number of articles one call of add_filtered_articles has read, in every thread."""
-        new_thread = self._clone(thread, reader, ("/F",))
-        reference = self._add_object(new_thread)
-        self.threads.append(reference)
-        if thread.indirect_reference is not None:
-            self._translation(reader)[
-                (thread.indirect_reference.idnum, thread.indirect_reference.generation)
-            ] = reference.idnum
-        first = thread["/F"]
-        current: Any = first
-        article: Any = None
-        new_first: Any = None
+        self,
+        *,
+        thread: DictionaryObject,
+        pages: dict[tuple[int, int], PageObject],
+        reader: Any,
+        traversal_state: TraversalState,
+    ) -> IndirectObject:
+        new_thread = thread.clone(self, force_duplicate=True, ignore_fields=("/F",))
+        self.threads.append(new_thread.indirect_reference)
+        first_article = cast("DictionaryObject", thread["/F"])
+        current_article: DictionaryObject | None = first_article
+        new_article: DictionaryObject | None = None
         visited: set[int] = set()
-        limit = get_configuration().articles_maximum_entries
-        while current is not None:
-            if id(current) in visited:
+        configuration = get_configuration()
+        while current_article is not None:
+            article_id = id(current_article)
+            if article_id in visited:
                 raise LimitReachedError("Detected cyclic article structure.")
-            visited.add(id(current))
+            visited.add(article_id)
             traversal_state.entry_count += 1
-            if (count := traversal_state.entry_count) > limit:
-                raise LimitReachedError(f"Maximum article entry limit reached: {count} > {limit}.")
+            if traversal_state.entry_count > configuration.articles_maximum_entries:
+                raise LimitReachedError(
+                    f"Maximum article entry limit reached: "
+                    f"{traversal_state.entry_count} > {configuration.articles_maximum_entries}."
+                )
             page = self._get_cloned_page(
-                current.get("/P", NullObject()).get_object(), pages, reader
+                cast("PageObject", current_article.get("/P", NullObject()).get_object()),
+                pages,
+                reader,
             )
             if page is not None:
-                following = DictionaryObject()
-                self._add_object(following)
-                if article is None:
-                    new_first = following
-                    new_thread[NameObject("/F")] = following.indirect_reference
+                if new_article is None:
+                    new_article = cast(
+                        "DictionaryObject", self._add_object(DictionaryObject()).get_object()
+                    )
+                    new_first = new_article
+                    new_thread[NameObject("/F")] = new_article.indirect_reference
                 else:
-                    following[NameObject("/V")] = article.indirect_reference
-                    article[NameObject("/N")] = following.indirect_reference
-                article = following
-                article[NameObject("/P")] = page
-                article[NameObject("/T")] = reference
-                article[NameObject("/R")] = current["/R"]
-                page_object = page.get_object()
+                    new_article2 = cast(
+                        "DictionaryObject",
+                        self._add_object(
+                            DictionaryObject({NameObject("/V"): new_article.indirect_reference})
+                        ).get_object(),
+                    )
+                    new_article[NameObject("/N")] = new_article2.indirect_reference
+                    new_article = new_article2
+                new_article[NameObject("/P")] = page
+                new_article[NameObject("/T")] = new_thread.indirect_reference
+                new_article[NameObject("/R")] = current_article["/R"]
+                page_object = cast("PageObject", page.get_object())
                 if "/B" not in page_object:
                     page_object[NameObject("/B")] = ArrayObject()
-                page_object["/B"].append(article.indirect_reference)
-            current = current["/N"]
-            if current == first:
-                if article is not None:
-                    article[NameObject("/N")] = new_first.indirect_reference
-                    new_first[NameObject("/V")] = article.indirect_reference
-                current = None
-        return reference
+                cast("ArrayObject", page_object["/B"]).append(new_article.indirect_reference)
+            current_article = cast("DictionaryObject", current_article["/N"])
+            if current_article == first_article:
+                new_article[NameObject("/N")] = new_first.indirect_reference  # type: ignore[index]  # ty: ignore[invalid-assignment]
+                new_first[NameObject("/V")] = new_article.indirect_reference  # type: ignore[union-attr]  # ty: ignore[unresolved-attribute]
+                current_article = None
+        assert new_thread.indirect_reference is not None
+        return new_thread.indirect_reference
 
     def add_filtered_articles(
-        self, fltr: Any, pages: dict[tuple[int, int], Any], reader: Any
+        self, fltr: Pattern[Any] | str, pages: dict[tuple[int, int], PageObject], reader: Any
     ) -> None:
-        pattern = re.compile(fltr) if isinstance(fltr, str) else fltr
-        if not isinstance(pattern, Pattern):
-            pattern = re.compile("")
-        translated = self._translation(reader)
+        if isinstance(fltr, str):
+            fltr = re.compile(fltr)
         traversal_state = TraversalState()
         for page in pages.values():
-            for item in page.original_page.get("/B", ()):
-                article = item.get_object()
-                if is_null_or_none(article):
+            original_page = page.original_page
+            for article in original_page.get("/B", ()):
+                article_obj = article.get_object()
+                if is_null_or_none(article_obj):
                     continue
-                thread = article.get("/T")
+                thread = article_obj.get("/T")
                 if thread is None:
                     continue
                 thread = thread.get_object()
-                info = thread.get_resolved("/I", {})
-                if (
-                    thread.indirect_reference.idnum,
-                    thread.indirect_reference.generation,
-                ) not in translated and pattern.search(info.get("/Title", "")):
+                thread_reference = thread.indirect_reference
+                thread_key = (thread_reference.idnum, thread_reference.generation)
+                if thread_key not in self._id_translated[id(reader)] and fltr.search(
+                    thread.get("/I", {}).get("/Title", "")
+                ):
                     self._add_articles_thread(
                         thread=thread, pages=pages, reader=reader, traversal_state=traversal_state
                     )
 
-    def _get_cloned_page(self, page: Any, pages: dict[tuple[int, int], Any], reader: Any) -> Any:
+    def _get_cloned_page(
+        self,
+        page: IndirectObject | PageObject | NullObject | int | None,
+        pages: dict[tuple[int, int], PageObject],
+        reader: Any,
+    ) -> IndirectObject | None:
         if isinstance(page, NullObject):
             return None
         if isinstance(page, int):
-            # A destination can name the page by its index in the source document.
             try:
                 page = reader.pages[page].indirect_reference
             except IndexError:
                 return None
-        if isinstance(page, DictionaryObject) and page.get_resolved("/Type") == "/Page":
-            page = page.indirect_reference
-        if not isinstance(page, IndirectObject):
+        if isinstance(page, DictionaryObject) and page.get("/Type", "") == "/Page":
+            _i = page.indirect_reference
+        elif isinstance(page, IndirectObject):
+            _i = page
+        try:
+            return pages[_i.idnum, _i.generation].indirect_reference  # type: ignore[union-attr]  # ty: ignore[unresolved-attribute]
+        except MemoryError:
+            raise
+        except Exception:
             return None
-        added = pages.get((page.idnum, page.generation))
-        return None if added is None else added.indirect_reference
-
-    def _link_with_page(self, page: Any, reader: Any, array: ArrayObject) -> Any:
-        return ArrayObject([page, *(self._import(item, reader) for item in array[1:])])
 
     def _insert_filtered_annotations(
         self,
-        annots: Any,
-        page: Any,
-        pages: dict[tuple[int, int], Any],
+        *,
+        annots: IndirectObject | list[PdfObject] | None,
+        page: PageObject,  # noqa: ARG002
+        pages: dict[tuple[int, int], PageObject],
         reader: Any,
         parent_fields: dict[tuple[int, int], DictionaryObject] | None = None,
-    ) -> ArrayObject:
-        del page
-        output = ArrayObject()
+    ) -> list[Destination]:
+        outlist = ArrayObject()
         if isinstance(annots, IndirectObject):
-            annots = annots.get_object()
+            annots = cast("list[Any]", annots.get_object())
         if annots is None:
-            return output
+            return outlist
         if not isinstance(annots, list):
-            logger.warning(
-                "Expected list of annotations, got %s of type %s.", annots, type(annots).__name__
+            logger_warning(
+                "Expected list of annotations, got %(annots)s of type %(annots_type)s.",
+                source=_SOURCE,
+                annots=annots,
+                annots_type=annots.__class__.__name__,
             )
-            return output
-        if len(annots) > (most := get_configuration().annotations_maximum_per_page):
+            return outlist
+        configuration = get_configuration()
+        if len(annots) > configuration.annotations_maximum_per_page:
             raise LimitReachedError(
-                f"Maximum annotations per page exceeded: {len(annots)} > {most}."
+                f"Maximum annotations per page exceeded: "
+                f"{len(annots)} > {configuration.annotations_maximum_per_page}."
             )
-        for item in annots:
-            annotation = item.get_object()
-            action = annotation.get_resolved("/A")
-            go_to = (
-                annotation.get_resolved("/Subtype") == "/Link"
-                and isinstance(action, DictionaryObject)
-                and action.get_resolved("/S") == "/GoTo"
-                and "/Dest" not in annotation
-            )
-            if go_to:
-                self._filter_go_to(annotation, action, pages, reader, output)
-            elif (
-                parent_fields is not None
-                and annotation.get("/Subtype") == "/Widget"
-                and isinstance(annotation.get("/Parent"), IndirectObject)
+        for an in annots:
+            ano = cast("DictionaryObject", an.get_object())
+            if (
+                ano.get("/Subtype") != "/Link"
+                or "/A" not in ano
+                or cast("DictionaryObject", ano["/A"])["/S"] != "/GoTo"
+                or ("/Dest" in ano)
             ):
-                output.append(self._clone_widget_annotation(annotation, reader, parent_fields))
-            elif "/Dest" not in annotation:
-                output.append(self._add_object(self._clone(annotation, reader)))
+                if (
+                    parent_fields is not None
+                    and ano.get("/Subtype") == "/Widget"
+                    and isinstance(ano.get("/Parent"), IndirectObject)
+                ):
+                    outlist.append(self._clone_widget_annotation(ano, parent_fields))
+                elif "/Dest" not in ano:
+                    outlist.append(self._add_object(ano.clone(self)))
+                else:
+                    d = ano["/Dest"]
+                    if isinstance(d, str):
+                        if str(d) in self.get_named_dest_root():
+                            outlist.append(ano.clone(self).indirect_reference)
+                    else:
+                        if not isinstance(d, ArrayObject) or not d:
+                            continue
+                        p = self._get_cloned_page(d[0], pages, reader)
+                        if p is not None:
+                            anc = ano.clone(self, ignore_fields=("/Dest",))
+                            anc[NameObject("/Dest")] = ArrayObject([p, *d[1:]])
+                            outlist.append(self._add_object(anc))
             else:
-                self._filter_dest(annotation, pages, reader, output)
-        return output
-
-    def _clone_ignoring(self, source: Any, reader: Any, ignored: tuple[str, ...]) -> Any:
-        """pypdf's clone with top-level keys left out: numbered first, then its entries in
-        order, and recorded as the copy of its source, which a second clone returns."""
-        translated = self._translation(reader)
-        reference = source.indirect_reference
-        own = reference is not None and reference.pdf is reader
-        if own and (reference.idnum, reference.generation) in translated:
-            existing = IndirectObject(
-                translated[(reference.idnum, reference.generation)], 0, self
-            ).get_object()
-            if existing is not None and len(existing) > 0:
-                return existing
-        copy = DictionaryObject()
-        number = self._add_object(copy)
-        if own:
-            translated[(reference.idnum, reference.generation)] = number.idnum
-        for key, item in dict.items(source):
-            if key not in ignored:
-                dict.__setitem__(copy, key, self._import(item, reader))
-        return copy
+                d = cast("DictionaryObject", ano["/A"]).get("/D", NullObject())
+                if is_null_or_none(d):
+                    continue
+                if isinstance(d, str):
+                    if str(d) in self.get_named_dest_root():
+                        outlist.append(ano.clone(self).indirect_reference)
+                else:
+                    if not isinstance(d, ArrayObject) or not d:
+                        continue
+                    p = self._get_cloned_page(d[0], pages, reader)
+                    if p is not None:
+                        anc = ano.clone(self, ignore_fields=("/D",))
+                        cast("DictionaryObject", anc["/A"])[NameObject("/D")] = ArrayObject(
+                            [p, *d[1:]]
+                        )
+                        outlist.append(self._add_object(anc))
+        return outlist
 
     def _clone_widget_annotation(
-        self, annotation: Any, reader: Any, parent_fields: dict[tuple[int, int], DictionaryObject]
+        self, annotation: DictionaryObject, parent_fields: dict[tuple[int, int], DictionaryObject]
     ) -> IndirectObject:
-        """A widget linked to copies of its parent fields made without their /Kids, so that
-        sibling fields' widgets and pages left out stay out (pypdf #4078). _set_cloned_kids
-        fills the kids in once every annotation is copied."""
-        clone = self._clone_ignoring(annotation, reader, ("/Parent",))
-        source, target = annotation, clone
+        clone = annotation.clone(self, ignore_fields=(1, "/Parent"))
+        source, target = (annotation, clone)
         while isinstance(source.get("/Parent"), IndirectObject):
-            parent_reference = source.get("/Parent")
+            parent_reference = cast(IndirectObject, source.get("/Parent"))
             source_parent = parent_reference.get_object()
             if not isinstance(source_parent, DictionaryObject):
                 break
-            parent = self._clone_ignoring(source_parent, reader, ("/Kids", "/Parent"))
+            parent = source_parent.clone(self, ignore_fields=(1, "/Kids", 1, "/Parent"))
             target[NameObject("/Parent")] = parent.indirect_reference
-            if (parent_reference.idnum, parent_reference.generation) in parent_fields:
-                # The ancestors are linked already.
+            parent_key = (parent_reference.idnum, parent_reference.generation)
+            if parent_key in parent_fields:
                 break
-            parent_fields[(parent_reference.idnum, parent_reference.generation)] = source_parent
-            source, target = source_parent, parent
-        return cast(IndirectObject, clone.indirect_reference)
+            parent_fields[parent_key] = source_parent
+            source, target = (source_parent, parent)
+        assert clone.indirect_reference is not None
+        return clone.indirect_reference
 
     def _set_cloned_kids(
         self, parent_fields: dict[tuple[int, int], DictionaryObject], reader: Any
     ) -> None:
-        """The copied parent fields' /Kids: the copied kids, in their original order."""
-        translated = self._translation(reader)
+        translated = self._id_translated.get(id(reader), {})
         for parent_key, source_parent in parent_fields.items():
             kids = source_parent.get("/Kids", ArrayObject())
-            parent = IndirectObject(translated[parent_key], 0, self).get_object()
+            parent = cast(DictionaryObject, self.get_object(translated[parent_key]))
             parent[NameObject("/Kids")] = ArrayObject(
-                IndirectObject(translated[(kid.idnum, kid.generation)], 0, self)
-                for kid in kids
+                IndirectObject(translated[kid.idnum, kid.generation], 0, self)
+                for kid in cast(ArrayObject, kids)
                 if isinstance(kid, IndirectObject) and (kid.idnum, kid.generation) in translated
             )
-
-    def _filter_dest(self, annotation: Any, pages: Any, reader: Any, output: ArrayObject) -> None:
-        target = annotation["/Dest"]
-        if isinstance(target, str):
-            if str(target) in self.get_named_dest_root():
-                output.append(self._add_object(self._clone(annotation, reader)))
-        elif isinstance(target, ArrayObject) and target:
-            page = self._get_cloned_page(target[0], pages, reader)
-            if page is not None:
-                copy = self._clone(annotation, reader, ("/Dest",))
-                copy[NameObject("/Dest")] = self._link_with_page(page, reader, target)
-                output.append(self._add_object(copy))
-
-    def _filter_go_to(
-        self, annotation: Any, action: Any, pages: Any, reader: Any, output: ArrayObject
-    ) -> None:
-        target = action.get_resolved("/D")
-        if is_null_or_none(target):
-            return
-        if isinstance(target, str):
-            if str(target) in self.get_named_dest_root():
-                output.append(self._add_object(self._clone(annotation, reader)))
-        elif isinstance(target, ArrayObject) and target:
-            page = self._get_cloned_page(target[0], pages, reader)
-            if page is not None:
-                link = self._link_with_page(page, reader, target)
-                output.append(self._copy_go_to(annotation, action, link, reader))
-
-    def _copy_go_to(self, annotation: Any, action: Any, link: Any, reader: Any) -> Any:
-        """A link with a new destination, numbered and ordered as pypdf's clone that leaves
-        out /D at every level: the link first, then its entries in order, its action among
-        them, which gets the new /D last.
-        """
-        copy = DictionaryObject()
-        source = getattr(annotation, "indirect_reference", None)
-        reference = None
-        if source is not None and source.pdf is reader:
-            translated = self._translation(reader)
-            if (source.idnum, source.generation) in translated:
-                # pypdf's clone returns the copy made before, through a structure element
-                # for one, and the new destination goes into its action.
-                existing = IndirectObject(translated[(source.idnum, source.generation)], 0, self)
-                found = existing.get_object()
-                if isinstance(found, DictionaryObject) and len(found) > 0:
-                    found_action = found.get("/A")
-                    if found_action is not None:
-                        found_action.get_object()[NameObject("/D")] = link
-                    return existing
-            reference = self._add_object(copy)
-            self._translation(reader)[(source.idnum, source.generation)] = reference.idnum
-        for key, item in dict.items(annotation):
-            if key == "/A":
-                new_action = DictionaryObject()
-                value: Any = new_action
-                if isinstance(item, IndirectObject):
-                    value = self._add_object(new_action)
-                for name, entry in dict.items(action):
-                    if name != "/D":
-                        dict.__setitem__(new_action, name, self._import(entry, reader))
-                new_action[NameObject("/D")] = link
-            else:
-                value = self._import(item, reader)
-            dict.__setitem__(copy, key, value)
-        return reference if reference is not None else self._add_object(copy)
-
-    def clean_page(self, page: Any) -> Any:
-        """Turn destinations given as names into strings, which name trees require."""
-        page = page.get_object()
-        for item in page.get_resolved("/Annots", ()):
-            annotation = item.get_object()
-            target = annotation.get_resolved("/Dest")
-            action = annotation.get_resolved("/A")
-            if isinstance(target, NameObject):
-                annotation[NameObject("/Dest")] = TextStringObject(target)
-            elif action is not None:
-                target = action.get_resolved("/D")
-                if isinstance(target, NameObject):
-                    action[NameObject("/D")] = TextStringObject(target)
-        return page
 
     def _get_filtered_outline(
         self,
         *,
         node: Any,
-        pages: dict[tuple[int, int], Any],
+        pages: dict[tuple[int, int], PageObject],
         reader: Any,
         visited: set[int] | None = None,
         depth: int = 0,
-        traversal_state: Any = None,
+        traversal_state: TraversalState | None = None,
     ) -> list[Destination]:
-        """The outline items that are part of the given pages.
-
-        pypdf keeps an item for a page left out when an item below it stays, with its title.
-        Here the item goes and what stays below it moves up, so no such title is carried.
-        """
-        visited = set() if visited is None else visited
-        counted = TraversalState() if traversal_state is None else traversal_state
-        output: list[Destination] = []
+        if visited is None:
+            visited = set()
+        if traversal_state is None:
+            traversal_state = TraversalState()
+        new_outline: list[Destination] = []
         if node is None:
-            return output
+            return new_outline
         node = node.get_object()
         if is_null_or_none(node):
             node = DictionaryObject()
         if not isinstance(node, DictionaryObject):
-            logger.warning("Outline node is not a dictionary: %s", node)
-            return output
+            logger_warning("Outline node is not a dictionary: %(node)s", source=_SOURCE, node=node)
+            return new_outline
         configuration = get_configuration()
-        if depth > (deepest := configuration.outline_maximum_depth):
-            raise LimitReachedError(f"Maximum outline depth reached: {depth} > {deepest}.")
-        below: dict[str, Any] = {
-            "pages": pages,
-            "reader": reader,
-            "visited": visited,
-            "depth": depth + 1,
-            "traversal_state": counted,
-        }
-        if node.get_resolved("/Type", "") == "/Outlines" or "/Title" not in node:
-            if id(node) in visited:
-                logger.warning("Detected cycle in outlines.")
+        configuration = get_configuration()
+        if depth > configuration.outline_maximum_depth:
+            raise LimitReachedError(
+                f"Maximum outline depth reached: {depth} > {configuration.outline_maximum_depth}."
+            )
+        if node.get("/Type", "") == "/Outlines" or "/Title" not in node:
+            node_id = id(node)
+            if node_id in visited:
+                logger_warning("Detected cycle in outlines.", source=_SOURCE)
                 return []
-            visited.add(id(node))
-            first = node.get("/First")
-            if first is not None:
-                output += self._get_filtered_outline(node=first.get_object(), **below)
-            return output
-        while True:
-            node = cast(Any, node.get_object())
-            if not isinstance(node, DictionaryObject):
-                logger.warning("Outline node is not a dictionary: %s", node)
-                break
-            if id(node) in visited:
-                logger.warning("Detected cycle in outlines.")
-                break
-            visited.add(id(node))
-            counted.entry_count += 1
-            if (count := counted.entry_count) > (most := configuration.outline_maximum_entries):
-                raise LimitReachedError(f"Maximum outline entry limit reached: {count} > {most}.")
-            destination = reader._build_outline_item(node)
-            target = destination["/Page"]
-            page = self._get_cloned_page(target, pages, reader)
-            children: list[Destination] = []
-            if "/First" in node:
-                children = self._get_filtered_outline(node=node["/First"], **below)
-            destination[NameObject("/Page")] = NullObject() if page is None else page
-            destination._filtered_children = children
-            if page is not None:
-                output.append(destination)
-            elif children and is_null_or_none(target):
-                # A heading with no destination of its own.
-                output.append(destination)
-            else:
-                output += children
-            if "/Next" not in node:
-                break
-            node = node["/Next"]
-        return output
+            visited.add(node_id)
+            node = node.get("/First", None)
+            if node is not None:
+                node = node.get_object()
+                new_outline += self._get_filtered_outline(
+                    node=node,
+                    pages=pages,
+                    reader=reader,
+                    visited=visited,
+                    depth=depth + 1,
+                    traversal_state=traversal_state,
+                )
+        else:
+            cloned_page: IndirectObject | NullObject | None
+            while True:
+                node = node.get_object()
+                if not isinstance(node, DictionaryObject):
+                    logger_warning(
+                        "Outline node is not a dictionary: %(node)s", source=_SOURCE, node=node
+                    )
+                    break
+                node_id = id(node)
+                if node_id in visited:
+                    logger_warning("Detected cycle in outlines.", source=_SOURCE)
+                    break
+                visited.add(node_id)
+                traversal_state.entry_count += 1
+                if traversal_state.entry_count > configuration.outline_maximum_entries:
+                    raise LimitReachedError(
+                        f"Maximum outline entry limit reached: "
+                        f"{traversal_state.entry_count} > {configuration.outline_maximum_entries}."
+                    )
+                destination = reader._build_outline_item(node)
+                cloned_page = self._get_cloned_page(
+                    cast("PageObject", destination["/Page"]), pages, reader
+                )
+                if cloned_page is None:
+                    cloned_page = NullObject()
+                destination[NameObject("/Page")] = cloned_page
+                if "/First" in node:
+                    destination._filtered_children = self._get_filtered_outline(
+                        node=node["/First"],
+                        pages=pages,
+                        reader=reader,
+                        visited=visited,
+                        depth=depth + 1,
+                        traversal_state=traversal_state,
+                    )
+                else:
+                    destination._filtered_children = []
+                if (
+                    not isinstance(cloned_page, NullObject)
+                    or len(destination._filtered_children) > 0
+                ):
+                    new_outline.append(destination)
+                if "/Next" not in node:
+                    break
+                node = node["/Next"]
+        return new_outline
 
-    def _clone_outline(self, destination: Destination) -> TreeObject:
-        item = TreeObject()
-        self._add_object(item)
-        item[NameObject("/Title")] = TextStringObject(destination["/Title"])
-        node = destination.node
-        if not isinstance(destination["/Page"], NullObject):
-            if node is not None and "/A" in node:
-                action = node["/A"]
-                reader = getattr(node.indirect_reference, "pdf", None)
-                # Cloned as it is, as in pypdf: its page is already among the copied pages.
-                item[NameObject("/A")] = self._clone(action, reader)
+    def _clone_outline(self, dest: Destination) -> TreeObject:
+        n_ol = TreeObject()
+        self._add_object(n_ol)
+        n_ol[NameObject("/Title")] = TextStringObject(dest["/Title"])
+        if not isinstance(dest["/Page"], NullObject):
+            if dest.node is not None and "/A" in dest.node:
+                n_ol[NameObject("/A")] = dest.node["/A"].clone(self)
             else:
-                item[NameObject("/Dest")] = destination.dest_array
-        if node is not None:
-            item[NameObject("/F")] = NumberObject(node.get_resolved("/F", 0))
-            color = node.get_resolved("/C")
+                n_ol[NameObject("/Dest")] = dest.dest_array
+        if dest.node is not None:
+            n_ol[NameObject("/F")] = NumberObject(dest.node.get("/F", 0))
+            color = dest.node.get("/C", NullObject()).get_object()
             if not isinstance(color, list):
                 color = [FloatObject(0.0), FloatObject(0.0), FloatObject(0.0)]
-            item[NameObject("/C")] = ArrayObject(color)
-        return item
+            n_ol[NameObject("/C")] = ArrayObject(color)
+        return n_ol
 
     def _insert_filtered_outline(
-        self, outlines: list[Destination], parent: Any, before: Any = None
+        self,
+        outlines: list[Destination],
+        parent: TreeObject | IndirectObject,
+        before: IndirectObject | None = None,
     ) -> None:
-        for destination in outlines:
-            if destination.get_resolved("/Type", "") == "/Outlines" or "/Title" not in destination:
-                item = parent
+        for dest in outlines:
+            if dest.get("/Type", "") == "/Outlines" or "/Title" not in dest:
+                np = parent
             else:
-                item = self._clone_outline(destination)
-                parent.get_object().insert_child(item, before, self)
-            self._insert_filtered_outline(destination._filtered_children, item, None)
+                np = self._clone_outline(dest)
+                cast(TreeObject, parent.get_object()).insert_child(np, before, self)
+            self._insert_filtered_outline(dest._filtered_children, np, None)
 
-    def reset_translation(self, reader: Any = None) -> None:
-        from . import PdfReader
-
-        copies: dict[int, Any] = getattr(self, "_id_translated")
+    def reset_translation(self, reader: PdfReader | IndirectObject | None = None) -> None:
         if reader is None:
-            copies.clear()
+            self._id_translated = {}
         elif isinstance(reader, PdfReader):
-            copies.pop(id(reader), None)
+            try:
+                del self._id_translated[id(reader)]
+            except MemoryError:
+                raise
+            except Exception:
+                pass
         elif isinstance(reader, IndirectObject):
-            copies.pop(id(reader.pdf), None)
+            try:
+                del self._id_translated[id(reader.pdf)]
+            except MemoryError:
+                raise
+            except Exception:
+                pass
         else:
             raise TypeError(f"Invalid parameter {reader}")
 

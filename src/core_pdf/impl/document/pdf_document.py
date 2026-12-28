@@ -78,6 +78,7 @@ class PdfDocument(Generic[PageT]):
         "xref_was_recovered",
         "xref_recovery_reason",
         "recovery_scan_all_revisions",
+        "verify_permissions",
         "raster_font_provider",
         "page_tree_was_recovered",
         "_closed",
@@ -104,6 +105,7 @@ class PdfDocument(Generic[PageT]):
     xref_was_recovered: bool
     xref_recovery_reason: str | None
     recovery_scan_all_revisions: bool
+    verify_permissions: bool
     raster_font_provider: RasterFontProviderLike | RasterFontRepository | None
     page_tree_was_recovered: bool
     _closed: bool
@@ -128,6 +130,7 @@ class PdfDocument(Generic[PageT]):
         recovery_scan_all_revisions: bool = True,
         raster_font_provider: RasterFontProviderLike | None = None,
         limits: Limits | None = None,
+        verify_permissions: bool = True,
     ) -> None:
         self._closed = False
         self.closing = False
@@ -146,6 +149,7 @@ class PdfDocument(Generic[PageT]):
         self.xref_was_recovered = False
         self.xref_recovery_reason = None
         self.recovery_scan_all_revisions = recovery_scan_all_revisions
+        self.verify_permissions = verify_permissions
         self.raster_font_provider = RasterFontRepository(raster_font_provider)
         self.page_tree_was_recovered = False
         self._standards = DocumentStandards()
@@ -177,17 +181,22 @@ class PdfDocument(Generic[PageT]):
         recovery_scan_all_revisions: bool = True,
         raster_font_provider: RasterFontProviderLike | None = None,
         limits: Limits | None = None,
+        verify_permissions: bool = True,
     ) -> Self:
         """Open a PDF. limits: the limits the document is read under (how much a stream may
         decode to, how large an image may be, how much content a page may run), for a
         caller that takes larger files than the defaults allow or wants less of its memory
-        at stake; None reads it under the defaults."""
+        at stake; None reads it under the defaults. verify_permissions: False reads an
+        AES-256 file whose /Perms does not match its /P, which is otherwise refused as
+        altered; it is recorded in diagnostics, and security_handler.permissions_valid is
+        False."""
         return cls(
             source,
             password=password,
             recovery_scan_all_revisions=recovery_scan_all_revisions,
             raster_font_provider=raster_font_provider,
             limits=limits,
+            verify_permissions=verify_permissions,
         )
 
     def resolve(self, ref: object) -> object:

@@ -5,11 +5,12 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, cast
 
 from ._deprecation import deprecate_positional_arguments
-from .constants import OutlineFontFlag
-from .errors import LimitReachedError
+from ._page import PageObject
+from .constants import Core, GoToActionArguments, OutlineFontFlag, PageAttributes
+from .errors import LimitReachedError, PyPdfError
 from .generic import (
     PAGE_FIT,
     ArrayObject,
@@ -28,25 +29,39 @@ from .generic import (
     create_string_object,
     hex_to_rgb,
     is_null_or_none,
+    logger_warning,
 )
+from .types import OutlineItemType, OutlineType
 
 logger = logging.getLogger(__name__)
 
+# pypdf logs these from its _writer module, which this one stands for.
+_SOURCE = "core_pdf_compat.pypdf._writer"
+
 
 def _create_outline_item(
-    action: IndirectObject | None, title: str, color: Any, italic: bool, bold: bool
+    action_ref: IndirectObject | None,
+    title: str,
+    color: tuple[float, float, float] | str | None,
+    italic: bool,
+    bold: bool,
 ) -> TreeObject:
-    item = TreeObject()
-    if action is not None:
-        item[NameObject("/A")] = action
-    item[NameObject("/Title")] = create_string_object(title)
+    outline_item = TreeObject()
+    if action_ref is not None:
+        outline_item[NameObject("/A")] = action_ref
+    outline_item.update({NameObject("/Title"): create_string_object(title)})
     if color:
-        rgb = hex_to_rgb(color) if isinstance(color, str) else color
-        item[NameObject("/C")] = ArrayObject(FloatObject(part) for part in rgb)
+        if isinstance(color, str):
+            color = hex_to_rgb(color)
+        outline_item.update({NameObject("/C"): ArrayObject([FloatObject(c) for c in color])})
     if italic or bold:
-        flags = (OutlineFontFlag.italic if italic else 0) + (OutlineFontFlag.bold if bold else 0)
-        item[NameObject("/F")] = NumberObject(flags)
-    return item
+        format_flag = 0
+        if italic:
+            format_flag += OutlineFontFlag.italic
+        if bold:
+            format_flag += OutlineFontFlag.bold
+        outline_item.update({NameObject("/F"): NumberObject(format_flag)})
+    return outline_item
 
 
 class OutlineWriter:
@@ -60,107 +75,120 @@ class OutlineWriter:
 
     def get_outline_root(self) -> TreeObject:
         outline: TreeObject | None = None
-        if "/Outlines" in self._root_object:
-            entry = self._root_object["/Outlines"]
+        if Core.OUTLINES in self._root_object:
+            entry = self._root_object[Core.OUTLINES]
             if isinstance(entry, TreeObject):
                 outline = entry
             elif isinstance(entry, DictionaryObject):
                 outline = TreeObject(entry)
                 reference = getattr(entry, "indirect_reference", None)
                 if reference is None:
-                    # A direct dictionary cannot be replaced in place (pypdf 7.0.0).
-                    self._root_object[NameObject("/Outlines")] = self._add_object(outline)
+                    self._root_object[NameObject(Core.OUTLINES)] = self._add_object(outline)
                 else:
                     self._replace_object(reference.idnum, outline)
             elif not is_null_or_none(entry):
-                logger.warning("Outlines are not a dictionary: %s", entry)
+                logger_warning(
+                    "Outlines are not a dictionary: %(entry)s", source=_SOURCE, entry=entry
+                )
         if outline is None:
             outline = TreeObject()
-            self._root_object[NameObject("/Outlines")] = self._add_object(outline)
+            outline.update({})
+            outline_ref = self._add_object(outline)
+            self._root_object[NameObject(Core.OUTLINES)] = outline_ref
         return outline
 
     def add_outline_item_destination(
-        self, page_destination: Any, parent: Any = None, before: Any = None, is_open: bool = True
+        self,
+        page_destination: IndirectObject | PageObject | TreeObject,
+        parent: TreeObject | IndirectObject | None = None,
+        before: TreeObject | IndirectObject | None = None,
+        is_open: bool = True,
     ) -> IndirectObject:
-        from ._writer import PageObject
-
-        target = page_destination.get_object()
-        if isinstance(target, PageObject):
+        page_destination = cast(PageObject, page_destination.get_object())
+        if isinstance(page_destination, PageObject):
             return self.add_outline_item_destination(
-                Destination(f"page #{target.page_number}", target.indirect_reference, Fit.fit())
+                Destination(
+                    f"page #{page_destination.page_number}",
+                    cast(IndirectObject, page_destination.indirect_reference),
+                    Fit.fit(),
+                )
             )
-        parent = self.get_outline_root() if parent is None else parent.get_object()
-        target[NameObject("/%is_open%")] = BooleanObject(is_open)
-        reference = self._add_object(target)
+        if parent is None:
+            parent = self.get_outline_root()
+        page_destination[NameObject("/%is_open%")] = BooleanObject(is_open)
+        parent = cast(TreeObject, parent.get_object())
+        page_destination_ref = self._add_object(page_destination)
+        if before is not None:
+            before = before.indirect_reference
         parent.insert_child(
-            reference,
-            None if before is None else before.indirect_reference,
-            self,
-            # Also for is_open=False, so a collapsed item counts negatively (pypdf #3998).
-            target.inc_parent_counter_outline,
+            page_destination_ref, before, self, page_destination.inc_parent_counter_outline
         )
-        if "/Count" not in target:
-            target[NameObject("/Count")] = NumberObject(0)
-        return reference
+        if "/Count" not in page_destination:
+            page_destination[NameObject("/Count")] = NumberObject(0)
+        return page_destination_ref
 
     def add_outline_item_dict(
-        self, outline_item: Any, parent: Any = None, before: Any = None, is_open: bool = True
+        self,
+        outline_item: OutlineItemType,
+        parent: TreeObject | IndirectObject | None = None,
+        before: TreeObject | IndirectObject | None = None,
+        is_open: bool = True,
     ) -> IndirectObject:
-        item = TreeObject()
-        for key, value in outline_item.items():
-            dict.__setitem__(item, NameObject(key), value)
-        return self.add_outline_item_destination(item, parent, before, is_open)
+        outline_item_object = TreeObject()
+        outline_item_object.update(outline_item)
+        return self.add_outline_item_destination(outline_item_object, parent, before, is_open)
 
-    def _page_reference(self, page_number: Any) -> Any:
-        from ._writer import PageObject
-
-        reference: Any = None
-        if isinstance(page_number, IndirectObject):
-            reference = page_number
-        elif isinstance(page_number, PageObject):
-            reference = page_number.indirect_reference
-        elif isinstance(page_number, int):
-            try:
-                reference = self.pages[page_number].indirect_reference
-            except IndexError:
-                reference = NumberObject(page_number)
-        else:
-            raise TypeError(f"page_number: invalid type {type(page_number)}")
-        if reference is None:
-            logger.warning("can not find reference of page %s", page_number)
-            return NullObject()
-        return reference
-
-    @deprecate_positional_arguments("8.0.0", "PdfWriter.add_outline_item")
+    @deprecate_positional_arguments("8.0.0")
     def add_outline_item(
         self,
         *,
         title: str,
-        page_number: Any,
-        parent: Any = None,
-        before: Any = None,
-        color: Any = None,
+        page_number: PageObject | IndirectObject | int | None,
+        parent: TreeObject | IndirectObject | None = None,
+        before: TreeObject | IndirectObject | None = None,
+        color: tuple[float, float, float] | str | None = None,
         bold: bool = False,
         italic: bool = False,
         fit: Fit = PAGE_FIT,
         is_open: bool = True,
     ) -> IndirectObject:
-        action = None
-        if page_number is not None:
-            destination = Destination(
-                NameObject(f"/{title} outline item"), self._page_reference(page_number), fit
-            )
-            action = self._add_object(
+        page_ref: NullObject | IndirectObject | NumberObject | None
+        if page_number is None:
+            action_ref = None
+        else:
+            if isinstance(page_number, IndirectObject):
+                page_ref = page_number
+            elif isinstance(page_number, PageObject):
+                page_ref = page_number.indirect_reference
+            elif isinstance(page_number, int):
+                try:
+                    page_ref = self.pages[page_number].indirect_reference
+                except IndexError:
+                    page_ref = NumberObject(page_number)
+            else:
+                raise TypeError(f"page_number: invalid type {type(page_number)}")
+            if page_ref is None:
+                logger_warning(
+                    "can not find reference of page %(page_number)s",
+                    source=_SOURCE,
+                    page_number=page_number,
+                )
+                page_ref = NullObject()
+            dest = Destination(NameObject("/" + title + " outline item"), page_ref, fit)
+            action_ref = self._add_object(
                 DictionaryObject(
                     {
-                        NameObject("/D"): destination.dest_array,
-                        NameObject("/S"): NameObject("/GoTo"),
+                        NameObject(GoToActionArguments.D): dest.dest_array,
+                        NameObject(GoToActionArguments.S): NameObject("/GoTo"),
                     }
                 )
             )
-        item = self._add_object(_create_outline_item(action, title, color, italic, bold))
-        parent = self.get_outline_root() if parent is None else parent
-        return self.add_outline_item_destination(item, parent, before, is_open)
+        outline_item = self._add_object(
+            _create_outline_item(action_ref, title, color, italic, bold)
+        )
+        if parent is None:
+            parent = self.get_outline_root()
+        return self.add_outline_item_destination(outline_item, parent, before, is_open)
 
     def add_outline(self) -> None:
         raise NotImplementedError(
@@ -168,41 +196,64 @@ class OutlineWriter:
         )
 
     def find_outline_item(
-        self, outline_item: Any, root: Any = None, *, visited: set[int] | None = None
+        self,
+        outline_item: IndirectObject | str,
+        root: OutlineType | None = None,
+        *,
+        visited: set[int] | None = None,
     ) -> list[int] | None:
-        node: Any = self.get_outline_root() if root is None else root
-        visited = set() if visited is None else visited
+        if root is None:
+            outline = self.get_outline_root()
+        else:
+            outline = cast("TreeObject", root)
+        if visited is None:
+            visited = set()
         index = 0
-        while True:
-            if node.indirect_reference == outline_item or node.get("/Title") == outline_item:
+        while outline is not None:
+            if (
+                outline.indirect_reference == outline_item
+                or outline.get("/Title", None) == outline_item
+            ):
                 return [index]
-            if id(node) in visited:
+            outline_id = id(outline)
+            if outline_id in visited:
                 raise LimitReachedError("Detected cyclic outline hierarchy.")
-            visited.add(id(node))
-            if "/First" in node:
-                found = self.find_outline_item(
-                    outline_item=outline_item, root=node["/First"], visited=visited
+            visited.add(outline_id)
+            if "/First" in outline:
+                result = self.find_outline_item(
+                    outline_item=outline_item,
+                    root=cast(OutlineType, outline["/First"]),
+                    visited=visited,
                 )
-                if found:
-                    return ([index] if "/Title" in node else []) + found
-            if "/Next" not in node:
+                if result:
+                    return ([index] if "/Title" in outline else []) + result
+            if "/Next" in outline:
+                index += 1
+                outline = cast(TreeObject, outline["/Next"])
+            else:
                 return None
-            index += 1
-            node = node["/Next"]
+        raise PyPdfError("This line is theoretically unreachable.")
 
-    def add_named_destination_array(self, title: Any, destination: Any) -> None:
-        names = self.get_named_dest_root()
-        for index in range(0, len(names), 2):
-            if title < names[index]:
-                names.insert(index, destination)
-                names.insert(index, TextStringObject(title))
+    def add_named_destination_array(
+        self, title: TextStringObject, destination: IndirectObject | ArrayObject
+    ) -> None:
+        named_dest = self.get_named_dest_root()
+        i = 0
+        while i < len(named_dest):
+            if title < named_dest[i]:
+                named_dest.insert(i, destination)
+                named_dest.insert(i, TextStringObject(title))
                 return
-        names.extend([TextStringObject(title), destination])
+            i += 2
+        named_dest.extend([TextStringObject(title), destination])
+        return
 
     def add_named_destination_object(self, page_destination: Any) -> IndirectObject:
-        reference = self._add_object(page_destination.dest_array)
-        self.add_named_destination_array(page_destination["/Title"], reference)
-        return reference
+        page_destination_ref = self._add_object(page_destination.dest_array)
+        self.add_named_destination_array(
+            cast("TextStringObject", page_destination["/Title"]), page_destination_ref
+        )
+        return page_destination_ref
 
     def _get_page_reference(self, page_number: int) -> Any:
         """A page's reference by its number, reporting a bad index as pypdf does."""
@@ -215,18 +266,23 @@ class OutlineWriter:
     def add_named_destination(
         self, title: str, page_number: int, fit: Fit | None = None
     ) -> IndirectObject:
-        page = self._get_page_reference(page_number)
+        page_ref = self._get_page_reference(page_number)
         if fit is None:
-            # The page's top edge, rather than pypdf 6.15's fixed 826 (pypdf #4099).
-            box = page.get_object().get("/MediaBox")
-            fit = Fit.fit_horizontally(top=RectangleObject(box).top if box is not None else 0)
-        text = title if isinstance(title, TextStringObject) else TextStringObject(str(title))
-        target = Destination(text, page, fit).dest_array
-        reference = self._add_object(
-            DictionaryObject({NameObject("/D"): target, NameObject("/S"): NameObject("/GoTo")})
+            top = cast(DictionaryObject, page_ref.get_object()).get(PageAttributes.MEDIABOX)
+            top = RectangleObject(top).top if top is not None else 0
+            fit = Fit.fit_horizontally(top=top)
+        if not isinstance(title, TextStringObject):
+            title = TextStringObject(str(title))
+        dest = DictionaryObject()
+        dest.update(
+            {
+                NameObject(GoToActionArguments.D): Destination(title, page_ref, fit).dest_array,
+                NameObject(GoToActionArguments.S): NameObject("/GoTo"),
+            }
         )
-        self.add_named_destination_array(text, reference)
-        return reference
+        dest_ref = self._add_object(dest)
+        self.add_named_destination_array(title, dest_ref)
+        return dest_ref
 
 
 __all__ = ["OutlineWriter"]

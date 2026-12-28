@@ -13,7 +13,7 @@ from math import ceil
 from typing import IO, Any
 
 from core_pdf_compat.pypdf._configuration import get_configuration
-from core_pdf_compat.pypdf._generic_read import read_non_whitespace
+from core_pdf_compat.pypdf._generic_read import read_non_whitespace, read_object
 from core_pdf_compat.pypdf.errors import LimitReachedError, PdfReadError, PdfStreamError
 
 logger = logging.getLogger(__name__)
@@ -357,3 +357,43 @@ def read_inline_image_data(stream: IO[bytes], settings: Any, data_length: int) -
                 f"Could not extract inline image, even using fallback. Expected 'EI', got {ei!r}"
             )
     return data
+
+
+def read_settings_dictionary(
+    stream: IO[bytes], pdf: Any, parsing_budget: Any, remaining_count: int | None
+) -> Any:
+    """An inline image's dictionary, read from just after its BI up to its ID."""
+    from core_pdf_compat.pypdf._generic_content import ContentStream  # noqa: PLC0415
+    from core_pdf_compat.pypdf.generic import DictionaryObject  # noqa: PLC0415
+
+    settings = DictionaryObject()
+    while True:
+        tok = read_non_whitespace(stream)
+        if not tok:
+            raise PdfReadError("Unexpected end of stream.")
+        stream.seek(-1, 1)
+        if tok == b"I":
+            # "ID", where the image's data begins.
+            break
+        remaining_count = ContentStream._check_limits(
+            remaining_elements=remaining_count, parsing_budget=parsing_budget, token_decrement=2
+        )
+        key = read_object(stream, pdf, parsing_budget=parsing_budget)
+        read_non_whitespace(stream)
+        stream.seek(-1, 1)
+        value = read_object(stream, pdf, parsing_budget=parsing_budget)
+        settings[key] = value
+    return settings
+
+
+def read_inline_image(
+    *, content_stream: Any, stream: IO[bytes], parsing_budget: Any
+) -> dict[str, Any]:
+    """Read an inline image from just after its BI, as pypdf's read_inline_image does."""
+    remaining_count: int | None = get_configuration().dictionary_maximum_element_count
+    settings = read_settings_dictionary(stream, content_stream.pdf, parsing_budget, remaining_count)
+    # At the ID now: it and the byte after it are read.
+    read = stream.read(3)
+    assert read[:2] == b"ID"  # noqa: S101
+    data = read_inline_image_data(stream, settings, len(content_stream._data))
+    return {"settings": settings, "data": data}

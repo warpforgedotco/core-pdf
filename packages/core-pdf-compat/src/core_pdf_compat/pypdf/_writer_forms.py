@@ -16,7 +16,8 @@ from typing import Any, NamedTuple, cast
 from core_pdf.impl.adobe_fonts.agl.glyph_list import GLYPH_DATA
 from core_pdf.impl.fonts.metrics import FONT_DATA, standard_14_widths
 
-from ._page_merge import Transformation
+from ._page import PageObject, Transformation
+from .constants import CatalogAttributes, InteractiveFormDictEntries, PageAttributes
 from .constants import FieldDictionaryAttributes as FA  # noqa: N814
 from .errors import PdfReadError, PyPdfError
 from .generic import (
@@ -34,9 +35,13 @@ from .generic import (
     StreamObject,
     TextStringObject,
     is_null_or_none,
+    logger_warning,
 )
 
 logger = logging.getLogger(__name__)
+
+# pypdf logs these from its _writer module, which this one stands for.
+_SOURCE = "core_pdf_compat.pypdf._writer"
 
 DEFAULT_FONT_SIZE_IN_MULTILINE = 12
 MINIMUM_FONT_SIZE = 4.0
@@ -541,51 +546,75 @@ class FormWriter:
     _root_object: DictionaryObject
     pages: Any
     _add_object: Any
+    _replace_object: Any
     _get_qualified_field_name: Any
 
     FFBITS_NUL = FA.FfBits(0)
 
     def set_need_appearances_writer(self, state: bool = True) -> None:
-        if "/AcroForm" not in self._root_object:
-            self._root_object[NameObject("/AcroForm")] = self._add_object(DictionaryObject())
-        self._root_object["/AcroForm"][NameObject("/NeedAppearances")] = BooleanObject(state)
+        try:
+            if CatalogAttributes.ACRO_FORM not in self._root_object:
+                self._root_object[NameObject(CatalogAttributes.ACRO_FORM)] = self._add_object(
+                    DictionaryObject()
+                )
+            need_appearances = NameObject(InteractiveFormDictEntries.NeedAppearances)
+            cast(DictionaryObject, self._root_object[CatalogAttributes.ACRO_FORM])[
+                need_appearances
+            ] = BooleanObject(state)
+        except MemoryError:
+            raise
+        except Exception as exc:
+            logger_warning(
+                "set_need_appearances_writer(%(state)s) catch : %(exc)s",
+                source=_SOURCE,
+                state=state,
+                exc=exc,
+            )
 
-    def _merge_content_stream_to_page(self, page: Any, new_content_data: bytes) -> None:
-        """Add content to a page, on top of what it already draws."""
-        name = NameObject("/Contents")
-        existing = page[name].get_object() if name in page else None
-        if isinstance(existing, ArrayObject):
-            stream = StreamObject()
-            stream.set_data(new_content_data)
-            existing.append(self._add_object(stream))
-            page[name] = self._add_object(existing)
-            return
-        stream = StreamObject()
-        if isinstance(existing, StreamObject):
-            stream.set_data(existing.get_data() + b"\n" + new_content_data)
+    def _merge_content_stream_to_page(self, page: PageObject, new_content_data: bytes) -> None:
+        if NameObject("/Contents") in page:
+            existing_content_ref = page[NameObject("/Contents")]
+            existing_content = existing_content_ref.get_object()
+            if isinstance(existing_content, ArrayObject):
+                new_stream_obj = StreamObject()
+                new_stream_obj.set_data(new_content_data)
+                existing_content.append(self._add_object(new_stream_obj))
+                page[NameObject("/Contents")] = self._add_object(existing_content)
+            if isinstance(existing_content, StreamObject):
+                merged_data = existing_content.get_data() + b"\n" + new_content_data
+                new_stream = StreamObject()
+                new_stream.set_data(merged_data)
+                page[NameObject("/Contents")] = self._add_object(new_stream)
         else:
-            stream.set_data(new_content_data)
-        page[name] = self._add_object(stream)
+            new_stream = StreamObject()
+            new_stream.set_data(new_content_data)
+            page[NameObject("/Contents")] = self._add_object(new_stream)
 
     def _add_apstream_object(
-        self, page: Any, appearance: Any, object_name: str, x_offset: float, y_offset: float
+        self,
+        page: PageObject,
+        appearance_stream_obj: StreamObject,
+        object_name: str,
+        x_offset: float,
+        y_offset: float,
     ) -> None:
-        """Draw an appearance stream on the page, as an XObject."""
-        resources = page["/Resources"]
-        reference = self._add_object(appearance)
-        name = NameObject(f"/Fm_{object_name}")._sanitize()
-        if "/XObject" not in resources:
-            resources[NameObject("/XObject")] = DictionaryObject()
-        xobjects = resources["/XObject"]
-        if name in xobjects:
-            logger.warning(
-                "XObject %r already added to page resources. This might be an issue.", name
-            )
+        pg_res = cast(DictionaryObject, page[PageAttributes.RESOURCES])
+        xobject_ref = self._add_object(appearance_stream_obj)
+        xobject_name = NameObject(f"/Fm_{object_name}")._sanitize()
+        if "/XObject" not in pg_res:
+            pg_res[NameObject("/XObject")] = DictionaryObject()
+        pg_xo_res = cast(DictionaryObject, pg_res["/XObject"])
+        if xobject_name not in pg_xo_res:
+            pg_xo_res[xobject_name] = xobject_ref
         else:
-            xobjects[name] = reference
-        move = Transformation().translate(x_offset, y_offset)
-        drawing = f"q\n{move._to_cm()}\n{name} Do\nQ".encode()
-        self._merge_content_stream_to_page(page, drawing)
+            logger_warning(
+                "XObject %(xobject_name)r already added to page resources. This might be an issue.",
+                source=_SOURCE,
+                xobject_name=xobject_name,
+            )
+        xobject_cm = Transformation().translate(x_offset, y_offset)
+        xobject_drawing_commands = f"q\n{xobject_cm._to_cm()}\n{xobject_name} Do\nQ".encode()
+        self._merge_content_stream_to_page(page, xobject_drawing_commands)
 
     def update_page_form_field_values(
         self,
@@ -684,7 +713,7 @@ class FormWriter:
             logger.warning("Signature forms not implemented yet")
         if appearance is not None and flatten:
             left, bottom = annotation["/Rect"][0], annotation["/Rect"][1]
-            target = appearance.get_object() if appearance else appearance
+            target: Any = appearance.get_object() if appearance else appearance
             self._add_apstream_object(page, target, name, left, bottom)
 
     def _store_appearance(self, annotation: DictionaryObject, stream: StreamObject) -> None:
@@ -693,40 +722,45 @@ class FormWriter:
         entries = annotation["/AP"]
         current = entries.get("/N")
         if isinstance(current, IndirectObject):
-            self._objects[current.idnum - 1] = stream
-            stream.indirect_reference = IndirectObject(current.idnum, 0, self)
+            # As pypdf: the replaced object keeps its generation.
+            self._replace_object(current.idnum, stream)
         else:
             entries[NameObject("/N")] = self._add_object(stream)
 
-    def reattach_fields(self, page: Any = None) -> list[DictionaryObject]:
-        """Put widgets that are missing from the form's /Fields back in it."""
+    def reattach_fields(self, page: PageObject | None = None) -> list[DictionaryObject]:
+        lst = []
         if page is None:
-            return [field for item in self.pages for field in self.reattach_fields(item)]
-        catalog = self._root_object
-        # Missing, null, or a reference to an object that does not exist.
-        form = catalog.get("/AcroForm", NullObject()).get_object()
-        if is_null_or_none(form):
-            form = DictionaryObject()
-            catalog[NameObject("/AcroForm")] = form
-        fields = form.get("/Fields", NullObject()).get_object()
-        if is_null_or_none(fields):
-            fields = ArrayObject()
-            form[NameObject("/Fields")] = fields
-        output: list[DictionaryObject] = []
-        annotations = page.get("/Annots", NullObject()).get_object()
-        if is_null_or_none(annotations):
-            return output
-        for index, item in enumerate(list(annotations)):
-            annotation = item.get_object()
-            if annotation.get_resolved("/Subtype", "") != "/Widget" or "/FT" not in annotation:
-                continue
-            if getattr(annotation, "indirect_reference", None) in fields:
-                continue
-            if not isinstance(item, IndirectObject):
-                annotations[index] = self._add_object(annotation)
-            fields.append(annotation.indirect_reference)
-            output.append(annotation)
-        return output
+            for p in self.pages:
+                lst += self.reattach_fields(p)
+            return lst
+        acro_form = self._root_object.get(CatalogAttributes.ACRO_FORM, NullObject()).get_object()
+        if is_null_or_none(acro_form):
+            acro_form = DictionaryObject()
+            self._root_object[NameObject(CatalogAttributes.ACRO_FORM)] = acro_form
+        af = cast(DictionaryObject, acro_form)
+        field_array = af.get(InteractiveFormDictEntries.Fields, NullObject()).get_object()
+        if is_null_or_none(field_array):
+            field_array = ArrayObject()
+            af[NameObject(InteractiveFormDictEntries.Fields)] = field_array
+        fields = cast(ArrayObject, field_array)
+        annotation_array = page.get("/Annots", NullObject()).get_object()
+        if is_null_or_none(annotation_array):
+            return lst
+        annotations = cast(ArrayObject, annotation_array)
+        for idx, annotation in enumerate(annotations):
+            is_indirect = isinstance(annotation, IndirectObject)
+            annotation = cast(DictionaryObject, annotation.get_object())
+            if annotation.get("/Subtype", "") == "/Widget" and "/FT" in annotation:
+                if (
+                    "indirect_reference" in annotation.__dict__
+                    and annotation.indirect_reference in fields
+                ):
+                    continue
+                if not is_indirect:
+                    annotations[idx] = self._add_object(annotation)
+                fields.append(annotation.indirect_reference)
+                lst.append(annotation)
+        return lst
 
 
 __all__ = ["FormWriter"]

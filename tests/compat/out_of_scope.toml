@@ -35,22 +35,14 @@ reason = "imports these unimplemented modules; a test is skipped only if it reac
 # caches such as resolved_objects. A test using one is out of scope even if the rest of
 # it is public. Public attributes like trailer, root_object and get_object stay in scope.
 names = [
-    # PdfReader internals
+    # PdfReader's private scans of a damaged file and its private object reader, which the
+    # facade's own scanner stands in for
     "_find_pdf_objects", "_find_pdf_trailers", "_find_previous_startxref_pos", "_get_indirect_object",
-    "_get_page_number_by_indirect", "resolved_objects", "xref_objStm", "_encryption", "_startxref",
-    # A test patching NumberObject._LENGTH_LIMIT through the private pypdf.generic._base path
-    "_LENGTH_LIMIT",
     # PageObject's private debug hook for text extraction, and the private font collection
     # of its layout mode, which the facade reads from core-pdf instead
     "_debug_for_extract", "_layout_mode_fonts",
-    # PdfDocCommon internals
-    "_get_named_destinations", "_list_attachments",
-    # PageObject internals
-    "_content_stream_images", "_get_fonts", "_get_image",
     # PageObject's private inline image value lookup, tested directly by pypdf 6.21
     "_translate_value_inline_image",
-    # filter internals: the image reconstruction helpers behind pypdf's image extraction
-    "_xobj_to_image", "_handle_flate", "_decode_png_prediction", "_image_from_bytes", "_get_image_mode",
     # A test that patches pypdf.generic._files.EmbeddedFile, a private module path
     "_files",
     # generic and font internals
@@ -58,29 +50,19 @@ names = [
     # Private modules. A subprocess script or pytest.warns block hides a stub from the
     # skip hook, and extract_inline_default does arithmetic on a stubbed constant.
     "_appearance_stream", "_font", "_utils", "deprecate_with_replacement", "extract_inline_default",
-    # pypdf 6.21.4 reader and parsing internals: the leading-comment bound of the private
-    # pypdf.generic._data_structures module, and ContentStream's private inline image
-    # reader and limit helper (the public parse, ContentStream.operations, stays in scope)
-    "_MAX_LEADING_COMMENTS", "_read_inline_image", "ContentStream._check_limits",
+    # pypdf 6.21.4 parsing internals: the leading-comment bound of the private
+    # pypdf.generic._data_structures module
+    "_MAX_LEADING_COMMENTS",
     # PdfReader's private standard cross-reference table reader, called directly
     "_read_standard_xref_table",
-    # pypdf's private encryption module and crypt provider internals: Encryption.read, the
-    # cryptography provider's RC4 fallback latch, and the private fallback provider module
-    "Encryption.read", "_is_rc4_supported", "_fallback",
-    # PageObject's private resource renaming for merge_page, called directly by pypdf 7.0.0's
-    # tests (merge_page itself, which renames through it, stays in scope)
-    "_content_stream_rename",
+    # pypdf's crypt provider internals: the cryptography provider's RC4 fallback latch, and
+    # the private fallback provider module
+    "_is_rc4_supported", "_fallback",
     # pypdf 7.4.2's tests of private helpers: the regular expression its content stream
-    # parser tries first, patched away to compare both paths; DictionaryObject's reader of
-    # a stream's data; and _join, a function test_utils.py makes with the private decorator
-    # behind add_outline_item's positional arguments (the warning add_outline_item gives
-    # stays in scope)
-    "_CONTENT_STREAM_SIMPLE_TOKEN", "_read_stream_data", "_join",
-    # pypdf 7.4.2's memos of where a writer's pages and named destinations are, compared
-    # with the walks they replace: private classes of pypdf._writer, PdfDocCommon's
-    # private tree walk, and the two helpers of test_writer.py that patch one for the other
-    "_RootPagePrefix", "_NamedDestinationIndex", "PdfDocCommon._get_page_in_node",
-    "_assert_page_positions_as_in_tree_walk", "_insert_into_incremental_writer",
+    # parser tries first, patched away to compare both paths; and _join, a function
+    # test_utils.py makes with the private decorator behind add_outline_item's positional
+    # arguments (the warning add_outline_item gives stays in scope)
+    "_CONTENT_STREAM_SIMPLE_TOKEN", "_join",
 ]
 stubs = [
     "pypdf.generic._appearance_stream",
@@ -90,8 +72,6 @@ stubs = [
     "pypdf.generic._files",
     "pypdf.generic._fit",
     "pypdf.generic._font",
-    "pypdf.generic._image_inline",
-    "pypdf.generic._image_xobject",
     "pypdf.generic._link",
     "pypdf.generic._outline",
     "pypdf.generic._rectangle",
@@ -100,14 +80,19 @@ stubs = [
     "pypdf._font",
     "pypdf._cmap",
     "pypdf._codecs",
-    "pypdf._page_labels",
     "pypdf._protocols",
     "pypdf._reader",
     "pypdf._utils",
     "pypdf._text_extraction",
 ]
 files = ["tests/scripts/test_make_release.py"]
-partial = ["pypdf._page", "pypdf._writer", "pypdf.filters"]
+partial = [
+    "pypdf._page", "pypdf._page_labels", "pypdf._writer", "pypdf.filters",
+    "pypdf.generic._image_inline", "pypdf.generic._image_xobject",
+]
+# Modules the facade has under another path than pypdf: pypdf's `generic` is a package and
+# the facade's is one module.
+moved = { "pypdf.generic._image_inline" = "pypdf._image_inline", "pypdf.generic._image_xobject" = "pypdf._image_xobject" }
 # These also touch a private name, but they are the only tests of public features the
 # facade lacks: viewer_preferences, attachment_list and named_destinations.
 keep = [

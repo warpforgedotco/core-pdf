@@ -39,10 +39,15 @@ import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from types import CodeType, FunctionType
 from typing import Any, cast
 
 from core_pdf_compat.pypdf._configuration import get_configuration
-from core_pdf_compat.pypdf.constants import CheckboxRadioButtonAttributes, Core
+from core_pdf_compat.pypdf.constants import (
+    CheckboxRadioButtonAttributes,
+    Core,
+    UserAccessPermissions,
+)
 from core_pdf_compat.pypdf.constants import FieldDictionaryAttributes as FA  # noqa: N814
 from core_pdf_compat.pypdf.generic import (
     ArrayObject,
@@ -54,7 +59,6 @@ from core_pdf_compat.pypdf.generic import (
     Field,
     Fit,
     FloatObject,
-    IndirectObject,
     NameObject,
     NullObject,
     NumberObject,
@@ -63,7 +67,13 @@ from core_pdf_compat.pypdf.generic import (
     create_string_object,
     is_null_or_none,
 )
-lazy from core_pdf_compat.pypdf.errors import DeprecationError, LimitReachedError, PdfReadError
+lazy from core_pdf_compat.pypdf._page_labels import index2labels
+lazy from core_pdf_compat.pypdf.errors import (
+    DeprecationError,
+    LimitReachedError,
+    PdfReadError,
+    PyPdfError,
+)
 
 from ._generic_trees import _parse_pdf_date, flatten_name_tree, iter_name_tree
 
@@ -113,36 +123,32 @@ class LazyDict(Mapping[Any, Any]):
         return f"LazyDict(keys={list(self.keys())})"
 
 
-HEADERS = tuple(f"%PDF-{version}" for version in ("1.3", "1.4", "1.5", "1.6", "1.7", "2.0"))
-
-
-def highest_header(first: str, second: str) -> str:
-    """The later of two PDF headers. A malformed one does not count."""
-    known = [HEADERS.index(header) for header in (first, second) if header in HEADERS]
-    return HEADERS[max(known)] if known else first
-
-
 def _info_text(key: str) -> property:
     return property(lambda self: self._get_text(key))
 
 
 def _info_raw(key: str) -> property:
-    return property(lambda self: self.get_resolved(key))
+    return property(lambda self: self.get(key))
 
 
 class DocumentInformation(DictionaryObject):
-    """The document information dictionary, with a text and a ``_raw`` property per key."""
+    """The document information dictionary, with a text and a ``_raw`` property per key.
+
+    As in pypdf, the properties read an entry as the dictionary stores it. One the file
+    writes as a reference to a string stays a reference: its ``_raw`` property gives the
+    reference and its text property None. Only the title resolves one.
+    """
 
     def _get_text(self, key: str) -> str | None:
-        value = self.get_resolved(key)
+        value = self.get(key, None)
         if isinstance(value, TextStringObject):
             return value
         return str(value) if isinstance(value, ByteStringObject) else None
 
     @property
     def title(self) -> Any:
-        title = self.get_resolved("/Title")
-        return (self._get_text("/Title") or title) if title else None
+        title = self.get("/Title")
+        return (self._get_text("/Title") or title.get_object()) if title else None
 
     title_raw = _info_raw("/Title")
     author = _info_text("/Author")
@@ -239,6 +245,43 @@ class _VirtualList(Sequence[Any]):
         return f"[{', '.join(f'PageObject({i})' for i in range(self.length_function()))}]"
 
 
+def _renamed_code(code: CodeType, old: str, new: str) -> CodeType:
+    consts = tuple(
+        _renamed_code(item, old, new) if isinstance(item, CodeType) else item
+        for item in code.co_consts
+    )
+    name = code.co_qualname
+    if name == old or name.startswith(old + "."):
+        name = new + name[len(old) :]
+    return code.replace(co_consts=consts, co_qualname=name)
+
+
+def _functions_of(member: Any) -> Iterator[FunctionType]:
+    if isinstance(member, property):
+        for accessor in (member.fget, member.fset, member.fdel):
+            yield from _functions_of(accessor)
+        return
+    if isinstance(member, (staticmethod, classmethod)):
+        member = member.__func__
+    while isinstance(member, FunctionType):
+        yield member
+        member = getattr(member, "__wrapped__", None)
+
+
+def define_in(owner: type, *mixins: type) -> None:
+    """Name the functions of a class's mixins as pypdf names them, which defines them all
+    in the one class: a wrong call, a deprecation warning and a traceback give that name."""
+    for mixin in mixins:
+        old, new = mixin.__qualname__, owner.__qualname__
+        for member in vars(mixin).values():
+            for function in _functions_of(member):
+                if not function.__qualname__.startswith(old + "."):
+                    continue
+                function.__code__ = _renamed_code(function.__code__, old, new)
+                function.__qualname__ = new + function.__qualname__[len(old) :]
+                function.__module__ = owner.__module__
+
+
 def _kid_position(kids: ArrayObject, page: Any, index: int, pages: Any) -> int:
     """Where `kids` holds the reference to the page at `index` of the document."""
     if len(kids) == len(pages) and kids[index] == page:
@@ -253,7 +296,25 @@ def _kid_position(kids: ArrayObject, page: Any, index: int, pages: Any) -> int:
 
 
 class PdfDocCommon:
-    strict: bool
+    strict: bool = False  # default
+
+    flattened_pages: Any = None
+
+    _encryption: Any = None
+
+    _readonly: bool = False
+
+    @property
+    def _info(self) -> DictionaryObject | None:
+        raise NotImplementedError
+
+    @property
+    def metadata(self) -> DocumentInformation | None:
+        retval = DocumentInformation()
+        if self._info is None:
+            return None
+        retval.update(self._info)
+        return retval
 
     @property
     def pages(self) -> Any:
@@ -262,6 +323,24 @@ class PdfDocCommon:
     @property
     def root_object(self) -> Any:
         raise NotImplementedError
+
+    @property
+    def page_labels(self) -> list[str]:
+        return index2labels(self, len(self.pages))
+
+    @property
+    def user_access_permissions(self) -> UserAccessPermissions | None:
+        if self._encryption is None:
+            return None
+        return UserAccessPermissions(self._encryption.permissions)
+
+    @property
+    def are_permissions_valid(self) -> bool | None:
+        if self._encryption is None:
+            return None
+        if not self._encryption.is_decrypted():
+            return None
+        return self._encryption._are_permissions_valid
 
     def get_named_dest_root(self) -> ArrayObject:
         output = ArrayObject()
@@ -287,12 +366,44 @@ class PdfDocCommon:
             dests[NameObject("/Names")] = output
         return output
 
-    def _replace_object(self, indirect: IndirectObject, obj: Any) -> Any:
+    def _replace_object(self, indirect_reference: Any, obj: Any, /) -> Any:
         raise NotImplementedError
 
     @property
     def xmp_metadata(self) -> Any:
         return self.root_object.xmp_metadata
+
+    def _get_page_in_node(self, page_number: int) -> tuple[DictionaryObject, int]:
+        top = cast(DictionaryObject, self.root_object["/Pages"])
+        visited: set[int] = set()
+
+        def recursive_call(_node: DictionaryObject, mi: int) -> tuple[Any, int]:
+            _node_id = id(_node)
+            if _node_id in visited:
+                raise LimitReachedError("Detected cycle in /Pages hierarchy when retrieving page.")
+            visited.add(_node_id)
+            ma = cast(int, _node.get("/Count", 1))
+            if _node.get("/Type") == "/Page":
+                if page_number == mi:
+                    return (_node, -1)
+                return (None, mi + 1)
+            if page_number - mi >= ma:
+                if _node == top:
+                    return (top, -1)
+                return (None, mi + ma)
+            for _idx, kid in enumerate(cast(ArrayObject, _node["/Kids"])):
+                kid = cast(DictionaryObject, kid.get_object())
+                n, i = recursive_call(kid, mi)
+                if n is not None:
+                    if i < 0:
+                        return (_node, _idx)
+                    return (n, i)
+                mi = i
+            raise PyPdfError("Unexpectedly cannot find the node.")
+
+        node, idx = recursive_call(top, 0)
+        assert isinstance(node, DictionaryObject), "mypy"
+        return (node, idx)
 
     def _get_page_number_by_indirect(self, indirect_reference: Any) -> int | None:
         raise NotImplementedError
@@ -928,4 +1039,4 @@ def _field_labels() -> dict[str, str]:
     return {**FA.attributes_dict(), **CheckboxRadioButtonAttributes.attributes_dict()}
 
 
-__all__ = ("DocumentInformation", "LazyDict", "PdfDocCommon", "_VirtualList", "highest_header")
+__all__ = ("DocumentInformation", "LazyDict", "PdfDocCommon", "_VirtualList")

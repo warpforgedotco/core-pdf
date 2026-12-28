@@ -16,7 +16,7 @@ dependencies = [
     "numpy>=2.5.1",
     "imagecodecs>=2026.6.26",
     "defusedxml>=0.7.1",
-    "core-pdf-cythonized>=0.1.10,<0.2.0",
+    "core-pdf-cythonized>=0.1.11,<0.2.0",
     "asn1crypto>=1.5.1",
     "cryptography>=50.0.0",
 ]
@@ -89,6 +89,8 @@ split-on-trailing-comma = false
 # Ported from pdfplumber and kept close to upstream for comparison.
 "packages/core-pdf-compat/src/core_pdf_compat/xray/pdf_utils.py" = ["ARG001"]
 "packages/core-pdf-compat/src/core_pdf_compat/pypdf/constants.py" = ["E501"]
+# pypdf's module, statement by statement: its lines, its unused handler arguments and its TypeVar.
+"packages/core-pdf-compat/src/core_pdf_compat/pypdf/xmp.py" = ["ARG002", "E501", "UP047"]
 "packages/core-pdf-compat/src/core_pdf_compat/pdfminer/utils.py" = ["ARG001", "UP046", "UP047"]
 "packages/core-pdf-compat/src/core_pdf_compat/pdfplumber/structure.py" = ["F401", "PERF401", "SIM102", "UP035"]
 "packages/core-pdf-compat/src/core_pdf_compat/pdfplumber/utils/text.py" = ["ARG002", "B007", "UP035"]

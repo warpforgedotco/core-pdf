@@ -1,6 +1,11 @@
-# Follows pypdf 7.4.2's XMP handling, Copyright (c) 2006-2008, Mathieu Fenniak,
-# under its BSD-style license.
-"""pypdf's XMP metadata: an XML packet read and edited as a DOM."""
+# Ported from pypdf.xmp of pypdf 7.4.2, Copyright (c) 2006-2008, Mathieu Fenniak, under its
+# BSD-style license: the module is pypdf's, statement by statement, so that every value it
+# reads, writes or refuses is pypdf's. Only its imports are the facade's.
+"""
+Anything related to Extensible Metadata Platform (XMP) metadata.
+
+https://en.wikipedia.org/wiki/Extensible_Metadata_Platform
+"""
 
 from __future__ import annotations
 
@@ -8,29 +13,61 @@ import datetime
 import re
 from collections.abc import Callable, Iterator
 from string import hexdigits
-from typing import Any, NoReturn
+from typing import IO, Any, NoReturn, TypeVar, cast
 from xml.dom.expatbuilder import ExpatBuilderNS
 from xml.dom.minidom import Document, ProcessingInstruction
 from xml.dom.minidom import Element as XmlElement
-from xml.parsers.expat import ExpatError
+from xml.dom.xmlbuilder import Options
+from xml.parsers.expat import ExpatError, XMLParserType
 lazy import decimal
 
 from ._configuration import get_configuration
 from .errors import DeprecationError, LimitReachedError, PdfReadError, XmpDocumentError
-from .generic import ContentStream, PdfObject
+from .generic import ContentStream, PdfObject, StreamObject
 
-XMP_MAX_INPUT_LENGTH = 5_000_000  # Deprecated in pypdf: use Configuration.
-XMP_MAX_ELEMENT_COUNT = 100_000  # Deprecated in pypdf: use Configuration.
+StreamType = IO[Any]
+
+
+def deprecation_with_replacement(old_name: str, new_name: str, removed_in: str) -> NoReturn:
+    """pypdf._utils.deprecation_with_replacement: the feature was removed, and has a replacement."""
+    raise DeprecationError(
+        f"{old_name} is deprecated and was removed in pypdf {removed_in}. Use {new_name} instead."
+    )
+
+
+XMP_MAX_INPUT_LENGTH = 5_000_000  # DEPRECATED: Use pypdf.Configuration.
+XMP_MAX_ELEMENT_COUNT = 100_000  # DEPRECATED: Use pypdf.Configuration.
 
 RDF_NAMESPACE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 DC_NAMESPACE = "http://purl.org/dc/elements/1.1/"
 XMP_NAMESPACE = "http://ns.adobe.com/xap/1.0/"
 PDF_NAMESPACE = "http://ns.adobe.com/pdf/1.3/"
 XMPMM_NAMESPACE = "http://ns.adobe.com/xap/1.0/mm/"
-# Keys in this namespace escape invalid XML name characters as U+2182 and four hex digits.
+
+# What is the PDFX namespace, you might ask?
+# It's documented here: https://github.com/adobe/xmp-docs/raw/master/XMPSpecifications/XMPSpecificationPart3.pdf
+# This namespace is used to place "custom metadata"
+# properties, which are arbitrary metadata properties with no semantic or
+# documented meaning.
+#
+# Elements in the namespace are key/value-style storage,
+# where the element name is the key and the content is the value. The keys
+# are transformed into valid XML identifiers by substituting an invalid
+# identifier character with \u2182 followed by the unicode hex ID of the
+# original character. A key like "my car" is therefore "my\u21820020car".
+#
+# \u2182 is the unicode character \u{ROMAN NUMERAL TEN THOUSAND}
+#
+# The pdfx namespace should be avoided.
+# A custom data schema and sensical XML elements could be used instead, as is
+# suggested by Adobe's own documentation on XMP under "Extensibility of
+# Schemas".
 PDFX_NAMESPACE = "http://ns.adobe.com/pdfx/1.3/"
+
+# PDF/A
 PDFAID_NAMESPACE = "http://www.aiim.org/pdfa/ns/id/"
 
+# Internal mapping of namespace URI → prefix
 _NAMESPACE_PREFIX_MAP = {
     DC_NAMESPACE: "dc",
     XMP_NAMESPACE: "xmp",
@@ -55,11 +92,15 @@ iso8601 = re.compile(
                 )?
             )?
         )?
-    """,
+        """,
     re.VERBOSE,
 )
 
-_MINIMAL_XMP = f"""<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
+
+K = TypeVar("K")
+
+# Minimal XMP template
+_MINIMAL_XMP = f"""<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="pypdf">
     <rdf:RDF xmlns:rdf="{RDF_NAMESPACE}">
         <rdf:Description rdf:about=""
@@ -75,7 +116,7 @@ _MINIMAL_XMP = f"""<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <?xpacket end="r"?>"""
 
 
-def _identity(value: Any) -> Any:
+def _identity(value: K) -> K:
     return value
 
 
@@ -83,381 +124,718 @@ def _converter_date(value: str) -> datetime.datetime:
     matches = iso8601.fullmatch(value.strip())
     if matches is None:
         raise ValueError(f"Invalid date format: {value}")
+    year = int(matches.group("year"))
+    month = int(matches.group("month") or "1")
+    day = int(matches.group("day") or "1")
+    hour = int(matches.group("hour") or "0")
+    minute = int(matches.group("minute") or "0")
     second = decimal.Decimal(matches.group("second") or "0")
-    whole_seconds = second.to_integral(decimal.ROUND_FLOOR)
+    seconds_dec = second.to_integral(decimal.ROUND_FLOOR)
+    milliseconds_dec = (second - seconds_dec) * 1_000_000
+
+    seconds = int(seconds_dec)
+    milliseconds = int(milliseconds_dec)
+
+    tzd = matches.group("tzd") or "Z"
     try:
-        date = datetime.datetime(  # noqa: DTZ001
-            int(matches.group("year")),
-            int(matches.group("month") or "1"),
-            int(matches.group("day") or "1"),
-            int(matches.group("hour") or "0"),
-            int(matches.group("minute") or "0"),
-            int(whole_seconds),
-            int((second - whole_seconds) * 1_000_000),
-        )
-    except ValueError as error:
-        raise ValueError(f"Invalid date {value!r}: {error}") from error
-    offset = matches.group("tzd") or "Z"
-    if offset != "Z":
-        hours, minutes = (int(part) for part in offset[1:].split(":"))
-        delta = datetime.timedelta(hours=hours, minutes=minutes)
-        date = date - delta if offset.startswith("+") else date + delta
-    return date
+        dt = datetime.datetime(year, month, day, hour, minute, seconds, milliseconds)
+    except ValueError as exc:
+        raise ValueError(f"Invalid date {value!r}: {exc}") from exc
+    if tzd != "Z":
+        tzd_hours, tzd_minutes = (int(x) for x in tzd[1:].split(":"))
+        offset = datetime.timedelta(hours=tzd_hours, minutes=tzd_minutes)
+        dt = dt - offset if tzd.startswith("+") else dt + offset
+    return dt
 
 
 def _format_datetime_utc(value: datetime.datetime) -> str:
-    """A UTC time with a trailing Z. A naive value is taken to be UTC already."""
+    """Format a datetime as UTC with trailing 'Z'.
+
+    - If the input is timezone-aware, convert to UTC first.
+    - If naive, assume UTC.
+    """
     if value.tzinfo is not None and value.utcoffset() is not None:
-        value = value.astimezone(datetime.UTC)
-    return value.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        value = value.astimezone(datetime.timezone.utc)
+
+    value = value.replace(tzinfo=None)
+    return value.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _format_date(value: Any) -> str:
-    return _format_datetime_utc(value) if isinstance(value, datetime.datetime) else str(value)
+def _generic_get(
+    element: XmlElement,
+    self: XmpInformation,
+    list_type: str,
+    converter: Callable[[Any], Any] = _identity,
+) -> list[str] | None:
+    containers = element.getElementsByTagNameNS(RDF_NAMESPACE, list_type)
+    retval: list[Any] = []
+    if len(containers):
+        for container in containers:
+            for item in container.getElementsByTagNameNS(RDF_NAMESPACE, "li"):
+                value = self._get_text(item)
+                value = converter(value)
+                retval.append(value)
+        return retval
+    return None
 
 
 class _XmpBuilder(ExpatBuilderNS):
-    """Parses XML, refusing entity declarations and capping the element count.
+    """
+    Custom XML parser denying all entity declarations.
 
-    libexpat's own limits stop exponential entity expansion, not quadratic expansion.
+    This is a stripped down and typed version inspired by what *defusedxml* does.
+
+    Why do we need this? The default limits of *libexpat* used by Python only block exponential entity expansion,
+    but not cases like quadratic entity expansion which can still cause quite some memory usage.
     """
 
-    def __init__(self, options: Any = None) -> None:
+    def __init__(self, options: Options | None = None) -> None:
         super().__init__(options=options)
         self._element_count = 0
         self._depth = 0
         self._configuration = get_configuration()
 
-    def _deny_entity(self, entity_name: str, *_: object) -> None:
+    def custom_entity_declaration_handler(
+        self,
+        entity_name: str,
+        # expat passes an int here rather than a bool, but typeshed declares
+        # the handler with a bool, so the annotation follows typeshed.
+        is_parameter_entity: bool,
+        value: str | None,
+        base: str | None,
+        system_id: str,
+        public_id: str | None,
+        notation_name: str | None,
+    ) -> None:
         raise ExpatError(f"Forbidden entities: {entity_name!r}")
 
     def start_element_handler(self, name: str, attributes: list[str]) -> None:
         self._depth += 1
-        if self._depth > (depth := self._configuration.xmp_maximum_nesting_depth):
-            raise LimitReachedError(f"XMP metadata exceeds nesting depth limit of {depth}.")
+        if self._depth > self._configuration.xmp_maximum_nesting_depth:
+            raise LimitReachedError(
+                f"XMP metadata exceeds nesting depth limit of {self._configuration.xmp_maximum_nesting_depth}."
+            )
         self._element_count += 1
-        if self._element_count > (limit := self._configuration.xmp_maximum_element_count):
-            raise LimitReachedError(f"XMP metadata exceeds limit of {limit} elements.")
+        if self._element_count > self._configuration.xmp_maximum_element_count:
+            raise LimitReachedError(
+                f"XMP metadata exceeds limit of {self._configuration.xmp_maximum_element_count} elements."
+            )
         super().start_element_handler(name=name, attributes=attributes)
 
     def end_element_handler(self, name: str) -> None:
         super().end_element_handler(name=name)
         self._depth -= 1
 
-    def install(self, parser: Any) -> None:
+    def install(self, parser: XMLParserType) -> None:
         super().install(parser)
-        parser.EntityDeclHandler = self._deny_entity
+
+        parser.EntityDeclHandler = self.custom_entity_declaration_handler
         parser.StartElementHandler = self.start_element_handler
 
 
-def _container_items(element: XmlElement, kind: str) -> list[XmlElement] | None:
-    containers = element.getElementsByTagNameNS(RDF_NAMESPACE, kind)
-    if not len(containers):
-        return None
-    return [
-        item
-        for container in containers
-        for item in container.getElementsByTagNameNS(RDF_NAMESPACE, "li")
-    ]
-
-
-def _unescape_key(key: str) -> str:
-    start = 0
-    while (index := key.find("ↂ", start)) != -1:
-        digits = key[index + 1 : index + 5]
-        if len(digits) == 4 and all(digit in hexdigits for digit in digits):
-            key = key[:index] + chr(int(digits, base=16)) + key[index + 5 :]
-        start = index + 1
-    return key
-
-
 class XmpInformation(PdfObject):
-    def __init__(self, stream: ContentStream) -> None:
+    """
+    An object that represents Extensible Metadata Platform (XMP) metadata.
+    Usually accessed by :py:attr:`xmp_metadata()<pypdf.PdfReader.xmp_metadata>`.
+
+    Raises:
+      PdfReadError: if XML is invalid
+
+    """
+
+    def __init__(self, stream: StreamObject) -> None:
         self.stream = stream
         try:
             data = self.stream._get_data_without_caching()
-            limit = get_configuration().xmp_maximum_input_length
-            if (length := len(data)) > limit:
-                raise LimitReachedError(f"XMP stream size {length} exceeds limit of {limit}.")
-            document: Document = _XmpBuilder().parseString(data)
-            roots = document.getElementsByTagNameNS(RDF_NAMESPACE, "RDF")
+            configuration = get_configuration()
+            if (length := len(data)) > configuration.xmp_maximum_input_length:
+                raise LimitReachedError(
+                    f"XMP stream size {length} exceeds limit of {configuration.xmp_maximum_input_length}."
+                )
+            doc_root: Document = _XmpBuilder().parseString(data)
+            rdf_roots = doc_root.getElementsByTagNameNS(RDF_NAMESPACE, "RDF")
         except LimitReachedError:
             raise
-        except (AttributeError, ExpatError, RecursionError) as error:
-            raise PdfReadError(f"XML in XmpInformation was invalid: {error}") from error
-        if not roots:
+        except (AttributeError, ExpatError, RecursionError) as exception:
+            raise PdfReadError(f"XML in XmpInformation was invalid: {exception}") from exception
+        if not rdf_roots:
             raise PdfReadError("XML in XmpInformation was invalid: Missing rdf:RDF root element")
-        self.rdf_root: XmlElement = roots[0]
+        self.rdf_root: XmlElement = rdf_roots[0]
         self.cache: dict[Any, Any] = {}
 
     @classmethod
     def create(cls) -> XmpInformation:
+        """
+        Create a new XmpInformation object with minimal structure.
+
+        Returns:
+            A new XmpInformation instance with empty metadata fields.
+        """
         stream = ContentStream(None, None)
         stream.set_data(_MINIMAL_XMP.encode("utf-8"))
         return cls(stream)
 
-    def write_to_stream(self, stream: Any) -> NoReturn:
-        del stream
-        raise DeprecationError(
-            "XmpInformation.write_to_stream is deprecated and was removed in pypdf 6.0.0. "
-            "Use PdfWriter.xmp_metadata instead."
+    def write_to_stream(self, stream: StreamType) -> NoReturn:
+        deprecation_with_replacement(
+            "XmpInformation.write_to_stream", "PdfWriter.xmp_metadata", "6.0.0"
         )
 
-    def _descriptions(self, about_uri: str) -> Iterator[XmlElement]:
-        for description in self.rdf_root.getElementsByTagNameNS(RDF_NAMESPACE, "Description"):
-            if description.getAttributeNS(RDF_NAMESPACE, "about") == about_uri:
-                yield description
-
     def get_element(self, about_uri: str, namespace: str, name: str) -> Iterator[Any]:
-        for description in self._descriptions(about_uri):
-            attribute = description.getAttributeNodeNS(namespace, name)
-            if attribute is not None:
-                yield attribute
-            yield from description.getElementsByTagNameNS(namespace, name)
+        for desc in self.rdf_root.getElementsByTagNameNS(RDF_NAMESPACE, "Description"):
+            if desc.getAttributeNS(RDF_NAMESPACE, "about") == about_uri:
+                attr = desc.getAttributeNodeNS(namespace, name)
+                if attr is not None:
+                    yield attr
+                yield from desc.getElementsByTagNameNS(namespace, name)
 
     def get_nodes_in_namespace(self, about_uri: str, namespace: str) -> Iterator[Any]:
-        for description in self._descriptions(about_uri):
-            for index in range(description.attributes.length):
-                attribute = description.attributes.item(index)
-                if attribute and attribute.namespaceURI == namespace:
-                    yield attribute
-            for child in description.childNodes:
-                if child.namespaceURI == namespace:
-                    yield child
+        for desc in self.rdf_root.getElementsByTagNameNS(RDF_NAMESPACE, "Description"):
+            if desc.getAttributeNS(RDF_NAMESPACE, "about") == about_uri:
+                for i in range(desc.attributes.length):
+                    attr = desc.attributes.item(i)
+                    if attr and attr.namespaceURI == namespace:
+                        yield attr
+                for child in desc.childNodes:
+                    if child.namespaceURI == namespace:
+                        yield child
 
     def _get_text(self, element: XmlElement) -> str:
-        nodes = element.childNodes
-        return "".join(node.data for node in nodes if node.nodeType == node.TEXT_NODE)
-
-    def _node_text(self, node: Any) -> str:
-        return node.nodeValue if node.nodeType == node.ATTRIBUTE_NODE else self._get_text(node)
-
-    def _cached(self, namespace: str, name: str, compute: Callable[[], Any]) -> Any:
-        # pypdf 7.2.0: a value is cached by its key, so None and an empty list are too.
-        names = self.cache.setdefault(namespace, {})
-        if name not in names:
-            names[name] = compute()
-        return names[name]
+        text = ""
+        for child in element.childNodes:
+            if child.nodeType == child.TEXT_NODE:
+                text += child.data
+        return text
 
     def _get_single_value(
         self, namespace: str, name: str, converter: Callable[[str], Any] = _identity
-    ) -> Any:
-        def compute() -> Any:
-            for node in self.get_element("", namespace, name):
-                return converter(self._node_text(node))
-            return None
+    ) -> Any | None:
+        # Use `setdefault` to make sure the namespace dictionary exists, and check if `name` is one of the keys
+        ns_cache = self.cache.setdefault(namespace, {})
+        if name in ns_cache:
+            return ns_cache[name]
 
-        return self._cached(namespace, name, compute)
+        value = None
+        for element in self.get_element("", namespace, name):
+            if element.nodeType == element.ATTRIBUTE_NODE:
+                value = element.nodeValue
+            else:
+                value = self._get_text(element)
+            break
 
-    def _getter_bag(self, namespace: str, name: str) -> list[str]:
-        def compute() -> list[str]:
-            values: list[str] = []
-            for node in self.get_element("", namespace, name):
-                # An attribute has no children, and holds one plain value.
-                items = None if node.nodeType == node.ATTRIBUTE_NODE else self._items(node, "Bag")
-                values.extend([self._node_text(node)] if items is None else items)
-            return values
+        if value is not None:
+            value = converter(value)
 
-        return self._cached(namespace, name, compute)
+        # Save to cache and return
+        ns_cache[name] = value
+        return value
 
-    def _items(self, node: XmlElement, kind: str) -> list[str] | None:
-        items = _container_items(node, kind)
-        return None if items is None else [self._get_text(item) for item in items]
+    def _getter_bag(self, namespace: str, name: str) -> list[str] | None:
+        # Check if the key exists, not if the value is truthy
+        ns_cache = self.cache.setdefault(namespace, {})
+        if name in ns_cache:
+            return cast(list[str], ns_cache[name])
+
+        retval: list[str] = []
+        for element in self.get_element("", namespace, name):
+            if (bags := _generic_get(element, self, list_type="Bag")) is not None:
+                retval.extend(bags)
+            else:
+                value = self._get_text(element)
+                retval.append(value)
+
+        ns_cache[name] = retval
+        return retval
 
     def _get_seq_values(
         self, namespace: str, name: str, converter: Callable[[Any], Any] = _identity
-    ) -> list[Any]:
-        def compute() -> list[Any]:
-            values: list[Any] = []
-            for node in self.get_element("", namespace, name):
-                if node.nodeType == node.ATTRIBUTE_NODE:
-                    values.append(converter(self._node_text(node)))
-                elif (seq := self._items(node, "Seq")) is not None:
-                    values.extend(map(converter, seq))
-                elif (bag := self._items(node, "Bag")) is not None:
-                    # Some producers write a bag for dc:creator, which should be a sequence.
-                    values.extend(bag)
+    ) -> list[Any] | None:
+        # Check if the key exists
+        ns_cache = self.cache.setdefault(namespace, {})
+        if name in ns_cache:
+            return cast(list[Any], ns_cache[name])
+
+        retval: list[Any] = []
+        for element in self.get_element("", namespace, name):
+            if (
+                seqs := _generic_get(element, self, list_type="Seq", converter=converter)
+            ) is not None:
+                retval.extend(seqs)
+            elif (bags := _generic_get(element, self, list_type="Bag")) is not None:
+                # See issue at https://github.com/py-pdf/pypdf/issues/3324
+                # Some applications violate the XMP metadata standard regarding `dc:creator` which should
+                # be an "ordered array" and thus a sequence, but use an unordered array (bag) instead.
+                # This seems to stem from the fact that the original Dublin Core specification does indeed
+                # use bags or direct values, while PDFs are expected to follow the XMP standard and ignore
+                # the plain Dublin Core variant. For this reason, add a fallback here to deal with such
+                # issues accordingly.
+                retval.extend(bags)
+            else:
+                value = converter(self._get_text(element))
+                retval.append(value)
+
+        ns_cache[name] = retval
+        return retval
+
+    def _get_langalt_values(self, namespace: str, name: str) -> dict[Any, Any] | None:
+        # Check if the key exists
+        ns_cache = self.cache.setdefault(namespace, {})
+        if name in ns_cache:
+            return cast(dict[Any, Any], ns_cache[name])
+
+        retval: dict[Any, Any] = {}
+        for element in self.get_element("", namespace, name):
+            alts = element.getElementsByTagNameNS(RDF_NAMESPACE, "Alt")
+            if len(alts):
+                for alt in alts:
+                    for item in alt.getElementsByTagNameNS(RDF_NAMESPACE, "li"):
+                        value = self._get_text(item)
+                        retval[item.getAttribute("xml:lang")] = value
+            else:
+                retval["x-default"] = self._get_text(element)
+
+        ns_cache[name] = retval
+        return retval
+
+    @property
+    def dc_contributor(self) -> list[str] | None:
+        """Contributors to the resource (other than the authors)."""
+        return self._getter_bag(DC_NAMESPACE, "contributor")
+
+    @dc_contributor.setter
+    def dc_contributor(self, values: list[str] | None) -> None:
+        self._set_bag_values(DC_NAMESPACE, "contributor", values)
+
+    @property
+    def dc_coverage(self) -> str | None:
+        """Text describing the extent or scope of the resource."""
+        return self._get_single_value(DC_NAMESPACE, "coverage")
+
+    @dc_coverage.setter
+    def dc_coverage(self, value: str | None) -> None:
+        self._set_single_value(DC_NAMESPACE, "coverage", value)
+
+    @property
+    def dc_creator(self) -> list[str] | None:
+        """A sorted array of names of the authors of the resource, listed in order of precedence."""
+        return self._get_seq_values(DC_NAMESPACE, "creator")
+
+    @dc_creator.setter
+    def dc_creator(self, values: list[str] | None) -> None:
+        self._set_seq_values(DC_NAMESPACE, "creator", values)
+
+    @property
+    def dc_date(self) -> list[datetime.datetime] | None:
+        """A sorted array of dates of significance to the resource. The dates and times are in UTC."""
+        return self._get_seq_values(DC_NAMESPACE, "date", _converter_date)
+
+    @dc_date.setter
+    def dc_date(self, values: list[str | datetime.datetime] | None) -> None:
+        if values is None:
+            self._set_seq_values(DC_NAMESPACE, "date", None)
+        else:
+            date_strings = []
+            for value in values:
+                if isinstance(value, datetime.datetime):
+                    date_strings.append(_format_datetime_utc(value))
                 else:
-                    values.append(converter(self._get_text(node)))
-            return values
+                    date_strings.append(str(value))
+            self._set_seq_values(DC_NAMESPACE, "date", date_strings)
 
-        return self._cached(namespace, name, compute)
+    @property
+    def dc_description(self) -> dict[str, str] | None:
+        """A language-keyed dictionary of textual descriptions of the content of the resource."""
+        return self._get_langalt_values(DC_NAMESPACE, "description")
 
-    def _get_langalt_values(self, namespace: str, name: str) -> dict[Any, Any]:
-        def compute() -> dict[Any, Any]:
-            values: dict[Any, Any] = {}
-            for node in self.get_element("", namespace, name):
-                is_attribute = node.nodeType == node.ATTRIBUTE_NODE
-                items = None if is_attribute else _container_items(node, "Alt")
-                if items is None:
-                    values["x-default"] = self._node_text(node)
-                else:
-                    for item in items:
-                        values[item.getAttribute("xml:lang")] = self._get_text(item)
-            return values
+    @dc_description.setter
+    def dc_description(self, values: dict[str, str] | None) -> None:
+        self._set_langalt_values(DC_NAMESPACE, "description", values)
 
-        return self._cached(namespace, name, compute)
+    @property
+    def dc_format(self) -> str | None:
+        """The mime-type of the resource."""
+        return self._get_single_value(DC_NAMESPACE, "format")
+
+    @dc_format.setter
+    def dc_format(self, value: str | None) -> None:
+        self._set_single_value(DC_NAMESPACE, "format", value)
+
+    @property
+    def dc_identifier(self) -> str | None:
+        """Unique identifier of the resource."""
+        return self._get_single_value(DC_NAMESPACE, "identifier")
+
+    @dc_identifier.setter
+    def dc_identifier(self, value: str | None) -> None:
+        self._set_single_value(DC_NAMESPACE, "identifier", value)
+
+    @property
+    def dc_language(self) -> list[str] | None:
+        """An unordered array specifying the languages used in the resource."""
+        return self._getter_bag(DC_NAMESPACE, "language")
+
+    @dc_language.setter
+    def dc_language(self, values: list[str] | None) -> None:
+        self._set_bag_values(DC_NAMESPACE, "language", values)
+
+    @property
+    def dc_publisher(self) -> list[str] | None:
+        """An unordered array of publisher names."""
+        return self._getter_bag(DC_NAMESPACE, "publisher")
+
+    @dc_publisher.setter
+    def dc_publisher(self, values: list[str] | None) -> None:
+        self._set_bag_values(DC_NAMESPACE, "publisher", values)
+
+    @property
+    def dc_relation(self) -> list[str] | None:
+        """An unordered array of text descriptions of relationships to other documents."""
+        return self._getter_bag(DC_NAMESPACE, "relation")
+
+    @dc_relation.setter
+    def dc_relation(self, values: list[str] | None) -> None:
+        self._set_bag_values(DC_NAMESPACE, "relation", values)
+
+    @property
+    def dc_rights(self) -> dict[str, str] | None:
+        """A language-keyed dictionary of textual descriptions of the rights the user has to this resource."""
+        return self._get_langalt_values(DC_NAMESPACE, "rights")
+
+    @dc_rights.setter
+    def dc_rights(self, values: dict[str, str] | None) -> None:
+        self._set_langalt_values(DC_NAMESPACE, "rights", values)
+
+    @property
+    def dc_source(self) -> str | None:
+        """Unique identifier of the work from which this resource was derived."""
+        return self._get_single_value(DC_NAMESPACE, "source")
+
+    @dc_source.setter
+    def dc_source(self, value: str | None) -> None:
+        self._set_single_value(DC_NAMESPACE, "source", value)
+
+    @property
+    def dc_subject(self) -> list[str] | None:
+        """An unordered array of descriptive phrases or keywords that specify the topic of the content."""
+        return self._getter_bag(DC_NAMESPACE, "subject")
+
+    @dc_subject.setter
+    def dc_subject(self, values: list[str] | None) -> None:
+        self._set_bag_values(DC_NAMESPACE, "subject", values)
+
+    @property
+    def dc_title(self) -> dict[str, str] | None:
+        """A language-keyed dictionary of the title of the resource."""
+        return self._get_langalt_values(DC_NAMESPACE, "title")
+
+    @dc_title.setter
+    def dc_title(self, values: dict[str, str] | None) -> None:
+        self._set_langalt_values(DC_NAMESPACE, "title", values)
+
+    @property
+    def dc_type(self) -> list[str] | None:
+        """An unordered array of textual descriptions of the document type."""
+        return self._getter_bag(DC_NAMESPACE, "type")
+
+    @dc_type.setter
+    def dc_type(self, values: list[str] | None) -> None:
+        self._set_bag_values(DC_NAMESPACE, "type", values)
+
+    @property
+    def pdf_keywords(self) -> str | None:
+        """An unformatted text string representing document keywords."""
+        return self._get_single_value(PDF_NAMESPACE, "Keywords")
+
+    @pdf_keywords.setter
+    def pdf_keywords(self, value: str | None) -> None:
+        self._set_single_value(PDF_NAMESPACE, "Keywords", value)
+
+    @property
+    def pdf_pdfversion(self) -> str | None:
+        """The PDF file version, for example 1.0 or 1.3."""
+        return self._get_single_value(PDF_NAMESPACE, "PDFVersion")
+
+    @pdf_pdfversion.setter
+    def pdf_pdfversion(self, value: str | None) -> None:
+        self._set_single_value(PDF_NAMESPACE, "PDFVersion", value)
+
+    @property
+    def pdf_producer(self) -> str | None:
+        """The name of the tool that saved the document as a PDF."""
+        return self._get_single_value(PDF_NAMESPACE, "Producer")
+
+    @pdf_producer.setter
+    def pdf_producer(self, value: str | None) -> None:
+        self._set_single_value(PDF_NAMESPACE, "Producer", value)
+
+    @property
+    def xmp_create_date(self) -> datetime.datetime | None:
+        """The date and time the resource was originally created. Returned as a UTC datetime object."""
+        return self._get_single_value(XMP_NAMESPACE, "CreateDate", _converter_date)
+
+    @xmp_create_date.setter
+    def xmp_create_date(self, value: datetime.datetime | None) -> None:
+        if value:
+            date_str = _format_datetime_utc(value)
+            self._set_single_value(XMP_NAMESPACE, "CreateDate", date_str)
+        else:
+            self._set_single_value(XMP_NAMESPACE, "CreateDate", None)
+
+    @property
+    def xmp_modify_date(self) -> datetime.datetime | None:
+        """The date and time the resource was last modified. Returned as a UTC datetime object."""
+        return self._get_single_value(XMP_NAMESPACE, "ModifyDate", _converter_date)
+
+    @xmp_modify_date.setter
+    def xmp_modify_date(self, value: datetime.datetime | None) -> None:
+        if value:
+            date_str = _format_datetime_utc(value)
+            self._set_single_value(XMP_NAMESPACE, "ModifyDate", date_str)
+        else:
+            self._set_single_value(XMP_NAMESPACE, "ModifyDate", None)
+
+    @property
+    def xmp_metadata_date(self) -> datetime.datetime | None:
+        """The date and time that any metadata for this resource was last changed. Returned as a UTC datetime object."""
+        return self._get_single_value(XMP_NAMESPACE, "MetadataDate", _converter_date)
+
+    @xmp_metadata_date.setter
+    def xmp_metadata_date(self, value: datetime.datetime | None) -> None:
+        if value:
+            date_str = _format_datetime_utc(value)
+            self._set_single_value(XMP_NAMESPACE, "MetadataDate", date_str)
+        else:
+            self._set_single_value(XMP_NAMESPACE, "MetadataDate", None)
+
+    @property
+    def xmp_creator_tool(self) -> str | None:
+        """The name of the first known tool used to create the resource."""
+        return self._get_single_value(XMP_NAMESPACE, "CreatorTool")
+
+    @xmp_creator_tool.setter
+    def xmp_creator_tool(self, value: str | None) -> None:
+        self._set_single_value(XMP_NAMESPACE, "CreatorTool", value)
+
+    @property
+    def xmpmm_document_id(self) -> str | None:
+        """The common identifier for all versions and renditions of this resource."""
+        return self._get_single_value(XMPMM_NAMESPACE, "DocumentID")
+
+    @xmpmm_document_id.setter
+    def xmpmm_document_id(self, value: str | None) -> None:
+        self._set_single_value(XMPMM_NAMESPACE, "DocumentID", value)
+
+    @property
+    def xmpmm_instance_id(self) -> str | None:
+        """An identifier for a specific incarnation of a document, updated each time a file is saved."""
+        return self._get_single_value(XMPMM_NAMESPACE, "InstanceID")
+
+    @xmpmm_instance_id.setter
+    def xmpmm_instance_id(self, value: str | None) -> None:
+        self._set_single_value(XMPMM_NAMESPACE, "InstanceID", value)
+
+    @property
+    def pdfaid_part(self) -> str | None:
+        """The part of the PDF/A standard that the document conforms to (e.g., 1, 2, 3)."""
+        return self._get_single_value(PDFAID_NAMESPACE, "part")
+
+    @pdfaid_part.setter
+    def pdfaid_part(self, value: str | None) -> None:
+        self._set_single_value(PDFAID_NAMESPACE, "part", value)
+
+    @property
+    def pdfaid_conformance(self) -> str | None:
+        """The conformance level within the PDF/A standard (e.g., 'A', 'B', 'U')."""
+        return self._get_single_value(PDFAID_NAMESPACE, "conformance")
+
+    @pdfaid_conformance.setter
+    def pdfaid_conformance(self, value: str | None) -> None:
+        self._set_single_value(PDFAID_NAMESPACE, "conformance", value)
 
     @property
     def custom_properties(self) -> dict[Any, Any]:
+        """
+        Retrieve custom metadata properties defined in the undocumented pdfx
+        metadata schema.
+
+        Returns:
+            A dictionary of key/value items for custom metadata properties.
+
+        """
         if not hasattr(self, "_custom_properties"):
-            self._custom_properties = {
-                _unescape_key(node.localName): self._node_text(node)
-                for node in self.get_nodes_in_namespace("", PDFX_NAMESPACE)
-            }
+            self._custom_properties = {}
+            for node in self.get_nodes_in_namespace("", PDFX_NAMESPACE):
+                key = node.localName
+                start = 0
+                while True:
+                    # see documentation about PDFX_NAMESPACE earlier in file
+                    idx = key.find("\u2182", start)
+                    if idx == -1:
+                        break
+                    hex_id = key[idx + 1 : idx + 5]
+                    if len(hex_id) != 4 or not all(c in hexdigits for c in hex_id):
+                        # Not a well-formed escape; leave the marker untouched
+                        # and continue past it instead of crashing.
+                        start = idx + 1
+                        continue
+                    key = key[:idx] + chr(int(hex_id, base=16)) + key[idx + 5 :]
+                    start = idx + 1
+                if node.nodeType == node.ATTRIBUTE_NODE:
+                    value = node.nodeValue
+                else:
+                    value = self._get_text(node)
+                self._custom_properties[key] = value
         return self._custom_properties
 
-    def _document(self) -> Document:
-        document = self.rdf_root.ownerDocument
-        if document is None:
-            raise XmpDocumentError("XMP Document is None")
-        return document
-
     def _get_or_create_description(self, about_uri: str = "") -> XmlElement:
-        for description in self._descriptions(about_uri):
-            return description
-        description = self._document().createElementNS(RDF_NAMESPACE, "rdf:Description")
-        description.setAttributeNS(RDF_NAMESPACE, "rdf:about", about_uri)
-        self.rdf_root.appendChild(description)
-        return description
+        """Get or create an rdf:Description element with the given about URI."""
+        for desc in self.rdf_root.getElementsByTagNameNS(RDF_NAMESPACE, "Description"):
+            if desc.getAttributeNS(RDF_NAMESPACE, "about") == about_uri:
+                return desc
+
+        doc = self.rdf_root.ownerDocument
+        if doc is None:
+            raise XmpDocumentError("XMP Document is None")
+        desc = doc.createElementNS(RDF_NAMESPACE, "rdf:Description")
+        desc.setAttributeNS(RDF_NAMESPACE, "rdf:about", about_uri)
+        self.rdf_root.appendChild(desc)
+        return desc
 
     def _clear_cache_entry(self, namespace: str, name: str) -> None:
-        namespace_cache = self.cache.get(namespace)
-        if namespace_cache and name in namespace_cache:
-            del namespace_cache[name]
+        """Remove a cached value for a given namespace/name if present."""
+        ns_cache = self.cache.get(namespace)
+        if ns_cache and name in ns_cache:
+            del ns_cache[name]
+
+    def _set_single_value(self, namespace: str, name: str, value: str | None) -> None:
+        """Set or remove a single metadata value."""
+        self._clear_cache_entry(namespace, name)
+        desc = self._get_or_create_description()
+
+        existing_elements = list(desc.getElementsByTagNameNS(namespace, name))
+        for elem in existing_elements:
+            desc.removeChild(elem)
+
+        if existing_attr := desc.getAttributeNodeNS(namespace, name):
+            desc.removeAttributeNode(existing_attr)
+
+        if value is not None:
+            doc = self.rdf_root.ownerDocument
+            if doc is None:
+                raise XmpDocumentError("XMP Document is None")
+            prefix = self._get_namespace_prefix(namespace)
+            elem = doc.createElementNS(namespace, f"{prefix}:{name}")
+            text_node = doc.createTextNode(str(value))
+            elem.appendChild(text_node)
+            desc.appendChild(elem)
+
+        self._update_stream()
+
+    def _set_bag_values(self, namespace: str, name: str, values: list[str] | None) -> None:
+        """Set or remove bag values (unordered array)."""
+        self._clear_cache_entry(namespace, name)
+        desc = self._get_or_create_description()
+
+        existing_elements = list(desc.getElementsByTagNameNS(namespace, name))
+        for elem in existing_elements:
+            desc.removeChild(elem)
+
+        if values:
+            doc = self.rdf_root.ownerDocument
+            if doc is None:
+                raise XmpDocumentError("XMP Document is None")
+            prefix = self._get_namespace_prefix(namespace)
+            elem = doc.createElementNS(namespace, f"{prefix}:{name}")
+            bag = doc.createElementNS(RDF_NAMESPACE, "rdf:Bag")
+
+            for value in values:
+                li = doc.createElementNS(RDF_NAMESPACE, "rdf:li")
+                text_node = doc.createTextNode(str(value))
+                li.appendChild(text_node)
+                bag.appendChild(li)
+
+            elem.appendChild(bag)
+            desc.appendChild(elem)
+
+        self._update_stream()
+
+    def _set_seq_values(self, namespace: str, name: str, values: list[str] | None) -> None:
+        """Set or remove sequence values (ordered array)."""
+        self._clear_cache_entry(namespace, name)
+        desc = self._get_or_create_description()
+
+        existing_elements = list(desc.getElementsByTagNameNS(namespace, name))
+        for elem in existing_elements:
+            desc.removeChild(elem)
+
+        if values:
+            doc = self.rdf_root.ownerDocument
+            if doc is None:
+                raise XmpDocumentError("XMP Document is None")
+            prefix = self._get_namespace_prefix(namespace)
+            elem = doc.createElementNS(namespace, f"{prefix}:{name}")
+            seq = doc.createElementNS(RDF_NAMESPACE, "rdf:Seq")
+
+            for value in values:
+                li = doc.createElementNS(RDF_NAMESPACE, "rdf:li")
+                text_node = doc.createTextNode(str(value))
+                li.appendChild(text_node)
+                seq.appendChild(li)
+
+            elem.appendChild(seq)
+            desc.appendChild(elem)
+
+        self._update_stream()
+
+    def _set_langalt_values(self, namespace: str, name: str, values: dict[str, str] | None) -> None:
+        """Set or remove language alternative values."""
+        self._clear_cache_entry(namespace, name)
+        desc = self._get_or_create_description()
+
+        existing_elements = list(desc.getElementsByTagNameNS(namespace, name))
+        for elem in existing_elements:
+            desc.removeChild(elem)
+
+        if values:
+            doc = self.rdf_root.ownerDocument
+            if doc is None:
+                raise XmpDocumentError("XMP Document is None")
+            prefix = self._get_namespace_prefix(namespace)
+            elem = doc.createElementNS(namespace, f"{prefix}:{name}")
+            alt = doc.createElementNS(RDF_NAMESPACE, "rdf:Alt")
+
+            for lang, value in values.items():
+                li = doc.createElementNS(RDF_NAMESPACE, "rdf:li")
+                li.setAttribute("xml:lang", lang)
+                text_node = doc.createTextNode(str(value))
+                li.appendChild(text_node)
+                alt.appendChild(li)
+
+            elem.appendChild(alt)
+            desc.appendChild(elem)
+
+        self._update_stream()
 
     def _get_namespace_prefix(self, namespace: str) -> str:
+        """Get the appropriate namespace prefix for a given namespace URI."""
         return _NAMESPACE_PREFIX_MAP.get(namespace, "unknown")
 
     def _update_stream(self) -> None:
-        # pypdf 7.0.0 writes the top-level nodes one by one, without an XML declaration
-        # (PDF 2.0, Annex H.2), and marks an xpacket as read-only as no padding is written.
+        """Update the stream with the current XML content."""
+        doc = self.rdf_root.ownerDocument
+        if doc is None:
+            raise XmpDocumentError("XMP Document is None")
+
+        # Serialize the top-level nodes one by one instead of the whole document:
+        # this omits the XML declaration (PDF 2.0, Annex H.2) while preserving
+        # the <?xpacket?> wrapper and other processing instructions.
         parts = []
-        for node in self._document().childNodes:
+        for node in doc.childNodes:
             if (
                 isinstance(node, ProcessingInstruction)
                 and node.target == "xpacket"
                 and re.fullmatch(r"""end\s*=\s*(['"])[rw]\1\s*""", node.data)
             ):
+                # No padding is written, so the packet cannot be updated in place.
                 node.data = 'end="r"'
             parts.append(node.toxml(encoding="utf-8"))
         self.stream.set_data(b"".join(parts))
-
-    def _clear_property(self, namespace: str, name: str) -> XmlElement:
-        self._clear_cache_entry(namespace, name)
-        description = self._get_or_create_description()
-        for element in list(description.getElementsByTagNameNS(namespace, name)):
-            if (parent := element.parentNode) is not None:
-                parent.removeChild(element)
-        if attribute := description.getAttributeNodeNS(namespace, name):
-            description.removeAttributeNode(attribute)
-        return description
-
-    def _new_property(self, namespace: str, name: str) -> tuple[Document, XmlElement]:
-        document = self._document()
-        prefix = self._get_namespace_prefix(namespace)
-        return document, document.createElementNS(namespace, f"{prefix}:{name}")
-
-    def _set_single_value(self, namespace: str, name: str, value: str | None) -> None:
-        description = self._clear_property(namespace, name)
-        if value is not None:
-            document, element = self._new_property(namespace, name)
-            element.appendChild(document.createTextNode(str(value)))
-            description.appendChild(element)
-        self._update_stream()
-
-    def _set_items(
-        self, namespace: str, name: str, kind: str, items: list[tuple[str | None, Any]]
-    ) -> None:
-        description = self._clear_property(namespace, name)
-        if items:
-            document, element = self._new_property(namespace, name)
-            container = document.createElementNS(RDF_NAMESPACE, f"rdf:{kind}")
-            for lang, value in items:
-                item = document.createElementNS(RDF_NAMESPACE, "rdf:li")
-                if lang is not None:
-                    item.setAttribute("xml:lang", lang)
-                item.appendChild(document.createTextNode(str(value)))
-                container.appendChild(item)
-            element.appendChild(container)
-            description.appendChild(element)
-        self._update_stream()
-
-    def _set_bag_values(self, namespace: str, name: str, values: list[str] | None) -> None:
-        self._set_items(namespace, name, "Bag", [(None, value) for value in values or ()])
-
-    def _set_seq_values(self, namespace: str, name: str, values: list[str] | None) -> None:
-        self._set_items(namespace, name, "Seq", [(None, value) for value in values or ()])
-
-    def _set_langalt_values(self, namespace: str, name: str, values: dict[str, str] | None) -> None:
-        self._set_items(namespace, name, "Alt", list((values or {}).items()))
-
-
-def _single(namespace: str, name: str) -> property:
-    return property(
-        lambda self: self._get_single_value(namespace, name),
-        lambda self, value: self._set_single_value(namespace, name, value),
-    )
-
-
-def _date(namespace: str, name: str) -> property:
-    return property(
-        lambda self: self._get_single_value(namespace, name, _converter_date),
-        lambda self, value: self._set_single_value(
-            namespace, name, _format_datetime_utc(value) if value else None
-        ),
-    )
-
-
-def _bag(namespace: str, name: str) -> property:
-    return property(
-        lambda self: self._getter_bag(namespace, name),
-        lambda self, values: self._set_bag_values(namespace, name, values),
-    )
-
-
-def _langalt(namespace: str, name: str) -> property:
-    return property(
-        lambda self: self._get_langalt_values(namespace, name),
-        lambda self, values: self._set_langalt_values(namespace, name, values),
-    )
-
-
-_PROPERTIES = {
-    "dc_contributor": _bag(DC_NAMESPACE, "contributor"),
-    "dc_coverage": _single(DC_NAMESPACE, "coverage"),
-    "dc_creator": property(
-        lambda self: self._get_seq_values(DC_NAMESPACE, "creator"),
-        lambda self, values: self._set_seq_values(DC_NAMESPACE, "creator", values),
-    ),
-    "dc_date": property(
-        lambda self: self._get_seq_values(DC_NAMESPACE, "date", _converter_date),
-        lambda self, values: self._set_seq_values(
-            DC_NAMESPACE, "date", None if values is None else [_format_date(v) for v in values]
-        ),
-    ),
-    "dc_description": _langalt(DC_NAMESPACE, "description"),
-    "dc_format": _single(DC_NAMESPACE, "format"),
-    "dc_identifier": _single(DC_NAMESPACE, "identifier"),
-    "dc_language": _bag(DC_NAMESPACE, "language"),
-    "dc_publisher": _bag(DC_NAMESPACE, "publisher"),
-    "dc_relation": _bag(DC_NAMESPACE, "relation"),
-    "dc_rights": _langalt(DC_NAMESPACE, "rights"),
-    "dc_source": _single(DC_NAMESPACE, "source"),
-    "dc_subject": _bag(DC_NAMESPACE, "subject"),
-    "dc_title": _langalt(DC_NAMESPACE, "title"),
-    "dc_type": _bag(DC_NAMESPACE, "type"),
-    "pdf_keywords": _single(PDF_NAMESPACE, "Keywords"),
-    "pdf_pdfversion": _single(PDF_NAMESPACE, "PDFVersion"),
-    "pdf_producer": _single(PDF_NAMESPACE, "Producer"),
-    "xmp_create_date": _date(XMP_NAMESPACE, "CreateDate"),
-    "xmp_modify_date": _date(XMP_NAMESPACE, "ModifyDate"),
-    "xmp_metadata_date": _date(XMP_NAMESPACE, "MetadataDate"),
-    "xmp_creator_tool": _single(XMP_NAMESPACE, "CreatorTool"),
-    "xmpmm_document_id": _single(XMPMM_NAMESPACE, "DocumentID"),
-    "xmpmm_instance_id": _single(XMPMM_NAMESPACE, "InstanceID"),
-    "pdfaid_part": _single(PDFAID_NAMESPACE, "part"),
-    "pdfaid_conformance": _single(PDFAID_NAMESPACE, "conformance"),
-}
-for _name, _property in _PROPERTIES.items():
-    setattr(XmpInformation, _name, _property)

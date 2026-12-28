@@ -30,12 +30,13 @@
 """pypdf's structural ``generic`` types, built on the object types in ``generic``.
 
 ``generic`` imports this module on its last line, so everything here sees a complete
-``generic``. None of these types write bytes: anything with its own written form gives it
-to ``generic.to_core`` through ``core_form``, and core_pdf.impl.spec's serializer does the rest.
+``generic``. A type with its own written form writes it as pypdf does, in ``write_to_stream``,
+and gives it to ``generic.to_core`` through ``core_form``, for core-pdf to read.
 """
 
 from __future__ import annotations
 
+import binascii
 import bisect
 import codecs
 import logging
@@ -55,6 +56,7 @@ from core_pdf_compat.pypdf.constants import (
 )
 from core_pdf_compat.pypdf.constants import TypArguments as TA  # noqa: N817
 from core_pdf_compat.pypdf.generic import (
+    WHITESPACES,
     ArrayObject,
     BooleanObject,
     ByteStringObject,
@@ -70,6 +72,7 @@ from core_pdf_compat.pypdf.generic import (
     TextStringObject,
     create_string_object,
     is_null_or_none,
+    logger_warning,
 )
 lazy from core_pdf_compat.pypdf.errors import (
     STREAM_TRUNCATED_PREMATURELY,
@@ -93,17 +96,31 @@ PDFDOC_DECODE_MAP = "".join(
     for code, character in enumerate(PDFDOC_ENCODING_TABLE)
 )
 PDFDOC_ENCODE_MAP = codecs.charmap_build(PDFDOC_DECODE_MAP)
-HEX_DIGITS = b"0123456789abcdefABCDEF"
-WHITESPACE = b" \n\r\t\x00\x0c"
-STRING_ESCAPES = {
+WHITESPACES_AS_BYTES = b"".join(WHITESPACES)
+_HEX_DIGITS_AND_WHITESPACES = b"0123456789abcdefABCDEF" + WHITESPACES_AS_BYTES
+_HEX_STRING_CHUNK_SIZE = 256
+__ESCAPE_DICT__ = {
     b"n": ord(b"\n"),
     b"r": ord(b"\r"),
     b"t": ord(b"\t"),
     b"b": ord(b"\b"),
     b"f": ord(b"\f"),
-    **{symbol: ord(symbol) for symbol in (bytes((c,)) for c in b"()/\\ %<>[]#_&$")},
+    b"(": ord(b"("),
+    b")": ord(b")"),
+    b"/": ord(b"/"),
+    b"\\": ord(b"\\"),
+    b" ": ord(b" "),
+    b"%": ord(b"%"),
+    b"<": ord(b"<"),
+    b">": ord(b">"),
+    b"[": ord(b"["),
+    b"]": ord(b"]"),
+    b"#": ord(b"#"),
+    b"_": ord(b"_"),
+    b"&": ord(b"&"),
+    b"$": ord(b"$"),
 }
-BACKSLASH = 0x5C
+__BACKSLASH_CODE__ = 92
 
 
 def encode_pdfdocencoding(unicode_string: str) -> bytes:
@@ -137,95 +154,94 @@ def hex_to_rgb(value: str) -> tuple[float, float, float]:
     )
 
 
-def _next_token(stream: Any) -> bytes:
-    token = stream.read(1)
-    while token and token in WHITESPACE:
-        token = stream.read(1)
-    return token
-
-
 def read_hex_string_from_stream(
     stream: Any, forced_encoding: str | list[str] | dict[int, str] | None = None
 ) -> TextStringObject | ByteStringObject:
-    """Read a hex string, assuming the stream is on its opening delimiter."""
     stream.read(1)
-    output = bytearray()
-    pending = b""
+    chunk = stream.read(_HEX_STRING_CHUNK_SIZE)
+    if chunk.startswith(b">"):
+        stream.seek(1 - len(chunk), 1)
+        return create_string_object(b"", forced_encoding)
+    parts = []
     while True:
-        token = _next_token(stream)
-        if not token:
+        if not chunk:
             raise PdfStreamError(STREAM_TRUNCATED_PREMATURELY)
-        if token == b">":
+        end = len(chunk) - len(chunk.lstrip(_HEX_DIGITS_AND_WHITESPACES))
+        parts.append(chunk[:end])
+        if end < len(chunk):
             break
-        if token not in HEX_DIGITS:
-            raise PdfStreamError(f"Invalid hexadecimal character {token!r} in hex string")
-        pending += token
-        if len(pending) == 2:
-            output.append(int(pending, 16))
-            pending = b""
-    if pending:
-        output.append(int(pending + b"0", 16))
-    return create_string_object(bytes(output), forced_encoding)
-
-
-def _read_octal_escape(stream: Any, first: bytes) -> int:
-    start = stream.tell() - 1
-    digits = first
-    for _ in range(2):
-        following = stream.read(1)
-        if not b"0" <= following <= b"7":
-            if following:
-                stream.seek(-1, 1)
-            break
-        digits += following
-    code = int(digits, 8)
-    if code > 255:
-        stream.seek(start)
-        return BACKSLASH
-    return code
-
-
-def _read_escape(stream: Any, output: bytearray) -> None:
-    """Handle the bytes after a backslash in a literal string."""
-    token = stream.read(1)
-    if not token:
-        raise PdfStreamError(STREAM_TRUNCATED_PREMATURELY)
-    if token in STRING_ESCAPES:
-        output.append(STRING_ESCAPES[token])
-    elif b"0" <= token <= b"7":
-        output.append(_read_octal_escape(stream, token))
-    elif token in b"\n\r":
-        # An escaped line break adds nothing. A two-byte break is one line break.
-        following = stream.read(1)
-        if following and following not in b"\n\r":
-            stream.seek(-1, 1)
-    else:
-        logger.warning("Unexpected escaped string: %s", token.decode("utf-8", "ignore"))
-        output += b"\\" + token
+        chunk = stream.read(_HEX_STRING_CHUNK_SIZE)
+    stream.seek(end + 1 - len(chunk), 1)
+    tok = chunk[end : end + 1]
+    if tok != b">":
+        raise PdfStreamError(f"Invalid hexadecimal character {tok!r} in hex string")
+    hex_data = b"".join(parts).translate(None, WHITESPACES_AS_BYTES)
+    if len(hex_data) % 2 == 1:
+        hex_data += b"0"
+    return create_string_object(binascii.unhexlify(hex_data), forced_encoding)
 
 
 def read_string_from_stream(
     stream: Any, forced_encoding: str | list[str] | dict[int, str] | None = None
 ) -> TextStringObject | ByteStringObject:
-    """Read a literal string, assuming the stream is on its opening delimiter."""
-    stream.read(1)
-    depth = 1
-    output = bytearray()
+    tok = stream.read(1)
+    parens = 1
+    txt = []
     while True:
-        token = stream.read(1)
-        if not token:
+        tok = stream.read(1)
+        if not tok:
             raise PdfStreamError(STREAM_TRUNCATED_PREMATURELY)
-        if token == b"\\":
-            _read_escape(stream, output)
-            continue
-        if token == b"(":
-            depth += 1
-        elif token == b")":
-            depth -= 1
-            if depth == 0:
+        if tok == b"(":
+            parens += 1
+        elif tok == b")":
+            parens -= 1
+            if parens == 0:
                 break
-        output.append(token[0])
-    return create_string_object(bytes(output), forced_encoding)
+        elif tok == b"\\":
+            tok = stream.read(1)
+            try:
+                txt.append(__ESCAPE_DICT__[tok])
+                continue
+            except KeyError:
+                if b"0" <= tok <= b"7":
+                    # "The number ddd may consist of one, two, or three
+                    # octal digits; high-order overflow shall be ignored.
+                    # Three octal digits shall be used, with leading zeros
+                    # as needed, if the next character of the string is also
+                    # a digit." (PDF reference 7.3.4.2, p 16)
+                    sav = stream.tell() - 1
+                    for _ in range(2):
+                        ntok = stream.read(1)
+                        if b"0" <= ntok <= b"7":
+                            tok += ntok
+                        else:
+                            stream.seek(-1, 1)  # ntok has to be analyzed
+                            break
+                    i = int(tok, base=8)
+                    if i > 255:
+                        txt.append(__BACKSLASH_CODE__)
+                        stream.seek(sav)
+                    else:
+                        txt.append(i)
+                    continue
+                if tok in b"\n\r":
+                    # This case is hit when a backslash followed by a line
+                    # break occurs. If it's a multi-char EOL, consume the
+                    # second character:
+                    tok = stream.read(1)
+                    if tok not in b"\n\r":
+                        stream.seek(-1, 1)
+                    # Then don't add anything to the actual string, since this
+                    # line break was escaped:
+                    continue
+                logger_warning(
+                    "Unexpected escaped string: %(token)s",
+                    source=__name__,
+                    token=tok.decode("utf-8", "ignore"),
+                )
+                txt.append(__BACKSLASH_CODE__)
+        txt.append(ord(tok))
+    return create_string_object(bytes(txt), forced_encoding)
 
 
 class Fit:
@@ -291,19 +307,11 @@ def _raw(node: Any, key: str, default: Any = None) -> Any:
     return dict.get(node, key, default)
 
 
-def _reset_tree_links(child: Any) -> None:
-    for key in ("/Parent", "/Next", "/Prev"):
-        child.pop(key, None)
-
-
 class TreeObject(DictionaryObject):
-    """A node of a doubly linked tree, as outlines are (ISO 32000-2 12.3.3)."""
-
     def __init__(self, dct: DictionaryObject | None = None) -> None:
         DictionaryObject.__init__(self)
         if dct:
-            for key in dict.keys(dct):
-                dict.__setitem__(self, key, dict.__getitem__(dct, key))
+            self.update(dct)
 
     def has_children(self) -> bool:
         return "/First" in self
@@ -311,155 +319,203 @@ class TreeObject(DictionaryObject):
     def __iter__(self) -> Any:
         return self.children()
 
-    def children(self) -> Iterator[Any]:
+    def children(self) -> Iterable[Any]:
         if not self.has_children():
             return
-        last = self["/Last"]
-        child = self["/First"].get_object()
+        child_ref = self[NameObject("/First")]
+        last = self[NameObject("/Last")]
+        child = child_ref.get_object()
         visited: set[int] = set()
         while True:
-            if id(child) in visited:
-                logger.warning("Detected cycle in outline structure for %s", child)
+            child_id = id(child)
+            if child_id in visited:
+                logger_warning(
+                    "Detected cycle in outline structure for %(child)s",
+                    source=__name__,
+                    child=child,
+                )
                 return
-            visited.add(id(child))
+            visited.add(child_id)
             yield child
-            following = _raw(child, "/Next")
-            if child == last or is_null_or_none(following):
+            if child == last:
                 return
-            child = following.get_object()
+            child_ref = child.get(NameObject("/Next"))
+            if is_null_or_none(child_ref):
+                return
+            child = child_ref.get_object()
 
     def add_child(self, child: Any, pdf: Any) -> None:
         self.insert_child(child, None, pdf)
 
-    def inc_parent_counter_default(self, parent: Any, n: int) -> None:
-        visited: set[int] = set()
-        while not is_null_or_none(parent):
-            node = parent.get_object()
-            if "/Count" not in node or id(node) in visited:
-                return
-            visited.add(id(node))
-            node[NameObject("/Count")] = NumberObject(max(0, node["/Count"] + n))
-            parent = _raw(node, "/Parent")
+    def inc_parent_counter_default(
+        self, parent: IndirectObject | TreeObject | None, n: int
+    ) -> None:
+        if is_null_or_none(parent):
+            return
+        assert parent is not None, "mypy"
+        parent = cast("TreeObject", parent.get_object())
+        if "/Count" in parent:
+            parent[NameObject("/Count")] = NumberObject(
+                max(0, cast(int, parent[NameObject("/Count")]) + n)
+            )
+            self.inc_parent_counter_default(parent.get("/Parent", None), n)
 
-    def inc_parent_counter_outline(self, parent: Any, n: int) -> None:
-        visited: set[int] = set()
-        while not is_null_or_none(parent):
-            node = parent.get_object()
-            if id(node) in visited:
-                return
-            visited.add(id(node))
-            is_open = node.get_resolved("/%is_open%", True) == True  # noqa: E712
-            count = abs(node.get_resolved("/Count", 0)) + n
-            node[NameObject("/Count")] = NumberObject(count if is_open else -count)
-            if not is_open:
-                return
-            parent = _raw(node, "/Parent")
+    def inc_parent_counter_outline(
+        self, parent: IndirectObject | TreeObject | None, n: int
+    ) -> None:
+        if is_null_or_none(parent):
+            return
+        assert parent is not None, "mypy"
+        parent = cast("TreeObject", parent.get_object())
+        opn = parent.get("/%is_open%", True) == True  # noqa: E712 - as pypdf compares it
+        c = cast(int, parent.get("/Count", 0))
+        if c < 0:
+            c = abs(c)
+        parent[NameObject("/Count")] = NumberObject((c + n) * (1 if opn else -1))
+        if not opn:
+            return
+        self.inc_parent_counter_outline(parent.get("/Parent", None), n)
 
     def insert_child(
         self,
         child: Any,
-        before: Any,
-        pdf: Any,
+        before: IndirectObject | None,
+        pdf: Any,  # noqa: ARG002
         inc_parent_counter: Callable[..., Any] | None = None,
-    ) -> Any:
-        del pdf
-        increment = inc_parent_counter or self.inc_parent_counter_default
+    ) -> IndirectObject:
+        if inc_parent_counter is None:
+            inc_parent_counter = self.inc_parent_counter_default
         child_obj = child.get_object()
-        reference = child.indirect_reference
+        assert child.indirect_reference is not None, "mypy"
+        child_reference: IndirectObject = child.indirect_reference
         if "/First" not in self:
-            self[NameObject("/First")] = reference
+            self[NameObject("/First")] = child_reference
             self[NameObject("/Count")] = NumberObject(0)
-            self[NameObject("/Last")] = reference
+            self[NameObject("/Last")] = child_reference
             child_obj[NameObject("/Parent")] = self.indirect_reference
-            child_obj.pop("/Next", None)
-            child_obj.pop("/Prev", None)
-            increment(self, child_obj.get_resolved("/Count", 1))
-            return reference
+            inc_parent_counter(self, child_obj.get("/Count", 1))
+            if "/Next" in child_obj:
+                del child_obj["/Next"]
+            if "/Prev" in child_obj:
+                del child_obj["/Prev"]
+            return child_reference
         child_obj[NameObject("/Parent")] = self.indirect_reference
-        if before is None or not self._link_child_before(child_obj, reference, before):
-            # No `before`, or one that is no child of this node: the child goes last.
-            last = self["/Last"]
+        if before is not None:
+            previous: DictionaryObject | None = None
+            node = cast("DictionaryObject", self["/First"])
             visited: set[int] = set()
-            while "/Next" in last:
-                if id(last) in visited:
+            while True:
+                if id(node) in visited:
                     raise LimitReachedError("Detected cycle in tree structure.")
-                visited.add(id(last))
-                last = last["/Next"]
-            last[NameObject("/Next")] = reference
-            child_obj[NameObject("/Prev")] = last.indirect_reference
-            child_obj.pop("/Next", None)
-            self[NameObject("/Last")] = reference
-        increment(self, child_obj.get_resolved("/Count", 1))
-        return reference
-
-    def _link_child_before(self, child_obj: Any, reference: Any, before: Any) -> bool:
-        """Link a child in front of the child `before` refers to. The children are linked
-        from /First to /Last by /Next (ISO 32000-2 12.3.3); False if `before` is none of them.
-        """
-        previous: Any = None
-        node = self["/First"]
-        visited: set[int] = set()
-        while True:
-            if id(node) in visited:
+                visited.add(id(node))
+                if node.indirect_reference == before:
+                    self._link_child_before(
+                        child_obj=child_obj,
+                        child_reference=child_reference,
+                        previous=previous,
+                        node=node,
+                    )
+                    inc_parent_counter(self, child_obj.get("/Count", 1))
+                    return child_reference
+                if "/Next" not in node:
+                    break
+                previous = node
+                node = cast("DictionaryObject", node["/Next"])
+        last = cast("DictionaryObject", self["/Last"])
+        visited = set()
+        while "/Next" in last:
+            if id(last) in visited:
                 raise LimitReachedError("Detected cycle in tree structure.")
-            visited.add(id(node))
-            if node.indirect_reference == before:
-                break
-            if "/Next" not in node:
-                return False
-            previous = node
-            node = node["/Next"]
+            visited.add(id(last))
+            last = cast("DictionaryObject", last["/Next"])
+        last[NameObject("/Next")] = child_reference
+        child_obj[NameObject("/Prev")] = last.indirect_reference
+        child_obj.pop("/Next", None)
+        self[NameObject("/Last")] = child_reference
+        inc_parent_counter(self, child_obj.get("/Count", 1))
+        return child_reference
+
+    def _link_child_before(
+        self,
+        *,
+        child_obj: DictionaryObject,
+        child_reference: IndirectObject,
+        previous: DictionaryObject | None,
+        node: DictionaryObject,
+    ) -> None:
         if previous is None:
-            self[NameObject("/First")] = reference
+            self[NameObject("/First")] = child_reference
             child_obj.pop("/Prev", None)
         else:
-            previous[NameObject("/Next")] = reference
+            previous[NameObject("/Next")] = child_reference
             child_obj[NameObject("/Prev")] = previous.indirect_reference
         child_obj[NameObject("/Next")] = node.indirect_reference
-        node[NameObject("/Prev")] = reference
-        return True
+        node[NameObject("/Prev")] = child_reference
 
-    def _unlink_child(self, previous: Any, previous_ref: Any, current: Any) -> None:
-        following = _none_if_null(_raw(current, "/Next"))
-        count = NumberObject(self["/Count"] - 1)
-        if previous is None and following is None:
-            count = NumberObject(0)
-            del self[NameObject("/First")]
-            self.pop("/Last", None)
-        elif previous is None:
-            del following.get_object()[NameObject("/Prev")]
-            self[NameObject("/First")] = following
-        elif following is not None:
-            following.get_object()[NameObject("/Prev")] = previous_ref
-            previous[NameObject("/Next")] = following
+    def _remove_node_from_tree(
+        self, *, previous: Any, previous_reference: Any, current: Any, last: Any
+    ) -> None:
+        next_reference = current.get("/Next", None)
+        if previous is None:
+            if next_reference:
+                next_object = next_reference.get_object()
+                del next_object["/Prev"]
+                self[NameObject("/First")] = next_reference
+                self[NameObject("/Count")] = NumberObject(self[NameObject("/Count")] - 1)
+            else:
+                self[NameObject("/Count")] = NumberObject(0)
+                del self["/First"]
+                if NameObject("/Last") in self:
+                    del self[NameObject("/Last")]
         else:
-            del previous[NameObject("/Next")]
-            self[NameObject("/Last")] = previous_ref
-        self[NameObject("/Count")] = count
+            if next_reference:
+                next_object = next_reference.get_object()
+                next_object[NameObject("/Prev")] = previous_reference
+                previous[NameObject("/Next")] = next_reference
+            else:
+                assert current == last
+                del previous["/Next"]
+                self[NameObject("/Last")] = previous_reference
+            self[NameObject("/Count")] = NumberObject(self["/Count"] - 1)
 
     def remove_child(self, child: Any) -> None:
-        child_obj = child.get_object()
-        if "/Parent" not in child_obj:
+        child_object = child.get_object()
+        if "/Parent" not in child_object:
             raise ValueError("Removed child does not appear to be a tree item")
-        if child_obj["/Parent"] != self:
+        if child_object["/Parent"] != self:
             raise ValueError("Removed child is not a member of this tree")
-
-        previous = previous_ref = None
-        current_ref = _raw(self, "/First")
+        found = False
+        previous_reference = None
+        previous = None
+        current_reference: Any = self["/First"]
+        current: dict[str, Any] | None = current_reference.get_object()
+        last_reference = self["/Last"]
+        last = last_reference.get_object()
         visited: set[int] = set()
-        while current_ref is not None:
-            current = current_ref.get_object()
-            if current == child_obj:
-                # Bound to TreeObject, as the parent may be a plain dictionary from a file.
-                TreeObject._unlink_child(self, previous, previous_ref, current)
-                _reset_tree_links(child_obj)
-                return
-            if id(current) in visited:
+        while current is not None:
+            if current == child_object:
+                TreeObject._remove_node_from_tree(
+                    self,
+                    previous=previous,
+                    previous_reference=previous_reference,
+                    current=current,
+                    last=last,
+                )
+                found = True
+                break
+            current_id = id(current)
+            if current_id in visited:
                 raise LimitReachedError("Detected cyclic /Next hierarchy.")
-            visited.add(id(current))
-            previous, previous_ref = current, current_ref
-            current_ref = _none_if_null(_raw(current, "/Next"))
-        raise ValueError("Removal couldn't find item in tree")
+            visited.add(current_id)
+            previous_reference = current_reference
+            previous = current
+            if "/Next" not in current:
+                break
+            current_reference = current["/Next"]
+            current = current_reference.get_object()
+        if not found:
+            raise ValueError("Removal couldn't find item in tree")
+        _reset_node_tree_relationship(child_object)
 
     def remove_from_tree(self) -> None:
         if "/Parent" not in self:
@@ -467,11 +523,23 @@ class TreeObject(DictionaryObject):
         cast("TreeObject", self["/Parent"]).remove_child(self)
 
     def empty_tree(self) -> None:
-        # A list first: pypdf resets links as it walks them, so it stops after one child.
-        for child in list(self):
-            _reset_tree_links(child.get_object())
-        for key in ("/Count", "/First", "/Last"):
-            self.pop(key, None)
+        for child in self:
+            child_obj = child.get_object()
+            _reset_node_tree_relationship(child_obj)
+        if NameObject("/Count") in self:
+            del self[NameObject("/Count")]
+        if NameObject("/First") in self:
+            del self[NameObject("/First")]
+        if NameObject("/Last") in self:
+            del self[NameObject("/Last")]
+
+
+def _reset_node_tree_relationship(child_obj: Any) -> None:
+    del child_obj[NameObject("/Parent")]
+    if NameObject("/Next") in child_obj:
+        del child_obj[NameObject("/Next")]
+    if NameObject("/Prev") in child_obj:
+        del child_obj[NameObject("/Prev")]
 
 
 class Field(TreeObject):
@@ -597,6 +665,23 @@ class Destination(TreeObject):
             {NameObject("/D"): self.dest_array, NameObject("/S"): NameObject("/GoTo")}
         )
 
+    def write_to_stream(self, stream: Any) -> None:
+        stream.write(b"<<\n")
+        key = NameObject("/D")
+        key.write_to_stream(stream)
+        stream.write(b" ")
+        value = self.dest_array
+        value.write_to_stream(stream)
+
+        key = NameObject("/S")
+        key.write_to_stream(stream)
+        stream.write(b" ")
+        value_s = NameObject("/GoTo")
+        value_s.write_to_stream(stream)
+
+        stream.write(b"\n")
+        stream.write(b">>")
+
     @property
     def title(self) -> str | None:
         return self.get_resolved("/Title")
@@ -662,6 +747,26 @@ class OutlineItem(Destination):
                 form[NameObject(key)] = self.raw_get(key)
         form[NameObject("/Dest")] = self.dest_array
         return form
+
+    def write_to_stream(self, stream: Any) -> None:
+        stream.write(b"<<\n")
+        for key in [
+            NameObject(x)
+            for x in ["/Title", "/Parent", "/First", "/Last", "/Next", "/Prev"]
+            if x in self
+        ]:
+            key.write_to_stream(stream)
+            stream.write(b" ")
+            value = self.raw_get(key)
+            value.write_to_stream(stream)
+            stream.write(b"\n")
+        key = NameObject("/Dest")
+        key.write_to_stream(stream)
+        stream.write(b" ")
+        value = self.dest_array
+        value.write_to_stream(stream)
+        stream.write(b"\n")
+        stream.write(b">>")
 
 
 def _flag(key: str, default: BooleanObject | None) -> property:

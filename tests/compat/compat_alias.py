@@ -3,6 +3,8 @@
 Set CORE_PDF_COMPAT_ALIASES to comma-separated ``upstream=facade`` pairs, then load
 this module as a pytest plugin. Upstream checkouts stay unmodified. A name with no
 facade raises ModuleNotFoundError, so a gap fails instead of reaching a real library.
+CORE_PDF_COMPAT_MOVED has pairs of the same form for single modules a facade keeps under
+another path than the library does.
 """
 
 import importlib
@@ -104,6 +106,7 @@ class StubFinder(MetaPathFinder, Loader):
 
 
 PARTIAL = {name for name in os.environ.get("CORE_PDF_COMPAT_PARTIAL", "").split(",") if name}
+MOVED = parse_aliases(os.environ.get("CORE_PDF_COMPAT_MOVED", ""))
 STUBS = [name for name in os.environ.get("CORE_PDF_COMPAT_STUBS", "").split(",") if name]
 
 
@@ -113,6 +116,8 @@ class FacadeAliasFinder(MetaPathFinder, Loader):
         self.facade_specs: dict[str, ModuleSpec | None] = {}
 
     def resolve(self, name: str) -> str | None:
+        if name in MOVED:
+            return MOVED[name]
         for upstream, facade in self.aliases.items():
             if name == upstream:
                 return facade
@@ -142,8 +147,8 @@ class FacadeAliasFinder(MetaPathFinder, Loader):
             # Names the facade does not have yet become stand-ins, so importing them is fine
             # and a test is skipped only if it reaches one.
             vars(module)["__getattr__"] = StubModule(spec.name).__getattr__
-        # A stubbed submodule can only be imported from a package.
-        is_stub_parent = any(stub.startswith(f"{spec.name}.") for stub in STUBS)
+        # A stubbed or moved submodule can only be imported from a package.
+        is_stub_parent = any(child.startswith(f"{spec.name}.") for child in (*STUBS, *MOVED))
         if (spec.name in PARTIAL or is_stub_parent) and not hasattr(module, "__path__"):
             module.__path__ = []
         return module

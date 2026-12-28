@@ -5,6 +5,7 @@ import logging
 import math
 import re
 import string
+import threading
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
@@ -14,7 +15,7 @@ from typing import Any, Literal, cast
 
 from core_pdf.impl.adobe_fonts.agl.glyph_list import GLYPH_DATA
 from core_pdf.impl.adobe_fonts.cff.font import CFF_STANDARD_STRINGS, CFFFont
-from core_pdf.impl.base.types import PdfName, PdfReference, PdfString
+from core_pdf.impl.base.types import PdfName, PdfString
 from core_pdf.impl.base.values import recover_pdf_name
 from core_pdf.impl.capture.recovery import ContentFallback, content_scanner
 from core_pdf.impl.fonts.cmap import ToUnicodeCMap
@@ -47,13 +48,30 @@ from core_pdf_compat.pypdf._font_scan import (
     scan_simple_widths,
 )
 from core_pdf_compat.pypdf._glyph_names import extra_glyphs
-from core_pdf_compat.pypdf.generic import FloatObject, IndirectObject, NumberObject, to_generic
+from core_pdf_compat.pypdf.generic import (
+    FloatObject,
+    IndirectObject,
+    NumberObject,
+    to_core,
+    to_generic,
+)
 lazy from core_pdf_compat.pypdf._charsets import SYMBOL_ENCODING, ZAPF_DINGBATS_ENCODING
 lazy from core_pdf_compat.pypdf._core_metrics import core_font_widths
-lazy from core_pdf_compat.pypdf._generic_content import inline_image_spans, visited_operation
+lazy from core_pdf_compat.pypdf._generic_content import (
+    INLINE_IMAGE,
+    ContentStream,
+    inline_image_spans,
+    visited_operation,
+)
 lazy from core_pdf_compat.pypdf._layout import layout_text
+lazy from core_pdf_compat.pypdf._read_trace import (
+    NONE_LEFT_OUT,
+    Reads,
+    read_contents,
+    read_resources,
+)
 lazy from core_pdf_compat.pypdf.errors import LimitReachedError, PdfReadError
-lazy from core_pdf_cythonized._pypdf_text import PypdfGlyphs, PypdfTextWalker
+lazy from core_pdf_cythonized._pypdf_text import PypdfGlyphs, PypdfTextWalker, irregular_strings
 
 
 def pypdf_data(stream: PdfStream) -> bytes:
@@ -134,21 +152,29 @@ def decode_compact_program(font: dict[object, object]) -> None:
 INLINE_IMAGE_START = re.compile(rb"(?<!\S)BI(?=\s)")
 
 
-def content_operations(data: bytes) -> Iterator[ContentOperation]:
-    """core-pdf's operations, read as pypdf's content stream parser reads them.
+type ImageSpan = tuple[int, int, Any]
 
-    An inline image ends where pypdf's parser ends it (only a stream with a BI is searched,
-    and an image pypdf cannot read raises its error), and a malformed number is pypdf's.
+
+def image_spans(data: bytes) -> list[ImageSpan]:
+    """Each inline image's start, end and image, where pypdf's content stream parser ends it.
+
+    Only a stream with a BI is searched, and an image pypdf cannot read raises its error.
+    The search warns as pypdf's parser does, so a stream is searched once.
     """
-    return pypdf_numbers(core_operations(data))
-
-
-def core_operations(data: bytes) -> Iterator[ContentOperation]:
     if b"BI" not in data or INLINE_IMAGE_START.search(data) is None:
-        yield from lexed_operations(data)
-        return
+        return []
+    return inline_image_spans(data)
+
+
+def content_operations(data: bytes, spans: list[ImageSpan]) -> Iterator[ContentOperation]:
+    """core-pdf's operations, read as pypdf's content stream parser reads them: an inline
+    image is one of image_spans(data), and a malformed number is pypdf's."""
+    return pypdf_numbers(core_operations(data, spans))
+
+
+def core_operations(data: bytes, spans: list[ImageSpan]) -> Iterator[ContentOperation]:
     position = 0
-    for start, end, image in inline_image_spans(data):
+    for start, end, image in spans:
         yield from lexed_operations(data[position:start])
         yield "BI", (image,)
         position = end
@@ -280,17 +306,125 @@ class OperationReader:
             return operator, operands, lexer.pos
 
 
-def content_parts(data: bytes) -> list[bytes]:
+def content_parts(data: bytes, spans: list[ImageSpan]) -> list[bytes]:
     """The parts of the data between inline images, as core_operations reads them."""
-    if b"BI" not in data or INLINE_IMAGE_START.search(data) is None:
-        return [data]
     parts = []
     position = 0
-    for start, end, _ in inline_image_spans(data):
+    for start, end, _ in spans:
         parts.append(data[position:start])
         position = end
     parts.append(data[position:])
     return parts
+
+
+# pypdf's _has_text_operator: the first bytes of Tj, TJ, Do, ' and ".
+TEXT_OPERATOR_START = re.compile(rb"[TD'\"]")
+TEXT_OPERATORS = (b"Tj", b"TJ", b"Do", b"'", b'"')
+
+
+def has_text_operator(data: bytes) -> bool:
+    """pypdf's _has_text_operator: whether the bytes have an operator that can add text."""
+    return any(
+        data[match.start() : match.start() + 2] in TEXT_OPERATORS or match[0] in TEXT_OPERATORS
+        for match in TEXT_OPERATOR_START.finditer(data)
+    )
+
+
+# The loggers a search for inline images warns through.
+SCAN_LOGGERS = tuple(
+    f"core_pdf_compat.pypdf.{module}"
+    for module in ("_generic_content", "_generic_read", "_image_inline")
+)
+
+
+class HeldRecords(logging.Filter):
+    """Keeps the records this thread logs, in place of passing them on."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.thread = threading.get_ident()
+        self.records: list[logging.LogRecord] = []
+        self.keep = True
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.thread != self.thread:
+            return True
+        self.records.append(record)
+        return False
+
+
+@contextmanager
+def scan_warnings_held() -> Generator[HeldRecords]:
+    """Hold what a search for inline images warns of, and pass it on after the block
+    unless the block cleared `keep`: the warnings of a search pypdf does not make."""
+    held = HeldRecords()
+    loggers = [logging.getLogger(name) for name in SCAN_LOGGERS]
+    for logger in loggers:
+        logger.addFilter(held)
+    try:
+        yield held
+    finally:
+        for logger in loggers:
+            logger.removeFilter(held)
+        if held.keep:
+            for record in held.records:
+                logging.getLogger(record.name).handle(record)
+
+
+def pypdf_content(
+    data: bytes, reader: Any
+) -> tuple[list[ImageSpan], list[tuple[Any, bytes]] | None]:
+    """The content's image_spans, and pypdf's own operations of it where its parser and
+    core's lexer read the content differently, else None.
+
+    Core's lexer reads by ISO 32000-2 7.2, 7.3 and 7.8.2. pypdf's parser keeps a carriage
+    return in a literal string, the backslash before a character it has no escape for and
+    before an octal code above 255, drops two line ends after a backslash, takes true, false
+    and null between operators for operators, and raises for a hexadecimal string with
+    another character in it, for a word in an array, for a reference, and for a string, an
+    array or a dictionary the data ends in: see irregular_strings. Content with one of those
+    is read by pypdf's parser, which raises or warns as pypdf does, and its operations are
+    what the extraction goes through. reader is the document pypdf parses the content for.
+
+    The inline images are found first, as what is between them is what core's lexer reads.
+    Finding them warns as pypdf's parser does, so for content that parser then reads, those
+    warnings are dropped for its own.
+    """
+    if b"BI" not in data and not irregular_strings(data):
+        return [], None
+    spans: list[ImageSpan] = []
+    with scan_warnings_held() as held:
+        try:
+            spans = image_spans(data)
+            irregular = any(irregular_strings(part) for part in content_parts(data, spans))
+        except Exception:
+            if not irregular_strings(data):
+                raise
+            # pypdf's parser may fail before the image, on what it reads otherwise.
+            irregular = True
+        held.keep = not irregular
+    if not irregular:
+        return spans, None
+    content = ContentStream(None, reader, "bytes")
+    content.set_data(data)
+    return spans, content.operations
+
+
+def parsed_operations(operations: list[tuple[Any, bytes]]) -> Iterator[ContentOperation]:
+    """pypdf's operations of a content stream as core's, for the extractors."""
+    for operands, operator in operations:
+        if operator == INLINE_IMAGE:
+            yield "BI", ()
+        else:
+            yield operator.decode("latin-1"), tuple([to_core(operand) for operand in operands])
+
+
+def extraction_operations(data: bytes, reader: Any) -> Iterator[ContentOperation]:
+    """The content's operations as pypdf's parser reads them."""
+    spans, operations = pypdf_content(data, reader)
+    if operations is None:
+        return content_operations(data, spans)
+    return parsed_operations(operations)
 
 
 def remaining_operations(parts: list[bytes], position: int) -> Iterator[ContentOperation]:
@@ -448,6 +582,8 @@ class LegacyFont:
             if len(data) <= 16 and len(cache) < 4096:
                 cache[data] = (parts, width)
             return parts, width
+        if len(data) & 1:
+            data = self.whole_codes(data)
         cache = self.parts_cache
         can_cache = len(data) <= 16 and self.decoder.unicode.cff_unicode_repair_index is None
         if can_cache:
@@ -493,6 +629,15 @@ class LegacyFont:
             cache[data] = (parts, width)
         return parts, width
 
+    def whole_codes(self, data: bytes) -> bytes:
+        """The codes pypdf's Font.decode reads from an odd count of bytes of a font with
+        two-byte codes: it decodes them again with every broken code replaced by U+FFFD,
+        which is then a code like any other, looked up in /ToUnicode and in /W."""
+        codec = self.encoding_codec
+        if codec is None or codecs.lookup(codec).name != "utf-16-be":
+            return data
+        return data.decode("utf-16-be", "replace").encode("utf-16-be", "surrogatepass")
+
     def spacing_counts(self, data: bytes) -> tuple[int, int]:
         """The codes pypdf's get_spacing counts in the bytes: all of them for the character
         spacing, and the single-byte code 32 for the word spacing."""
@@ -502,12 +647,36 @@ class LegacyFont:
             return len(data), data.count(b" ")
         if codecs.lookup(codec).name == "utf-16-be":
             # Two bytes per code, so no single-byte code 32.
-            return (len(data) + 1) // 2, 0
+            if len(data) & 1:
+                data = self.whole_codes(data)
+            return len(data) // 2, 0
         try:
             decoded = data.decode(codec, "surrogatepass")
         except UnicodeDecodeError:
             decoded = data.decode(codec, "replace")
         return len(decoded), decoded.count(" ")
+
+    def name_width(self, text: str) -> float:
+        """The glyph widths pypdf's get_advance adds for a name shown as text: a str has no
+        codes, so each of its characters is taken for one and looked up in the widths."""
+        codec = self.encoding_codec
+        two_bytes = codec is not None and codecs.lookup(codec).name == "utf-16-be"
+        space = self.space_code_bytes.decode("utf-16-be" if two_bytes else "latin-1", "replace")
+        width = 0.0
+        for character in text:
+            width += (
+                self.space_width
+                if character == space
+                else self.widths.get(ord(character), self.default_width)
+            )
+        return width
+
+    def name_spacing_counts(self, text: str) -> tuple[int, int]:
+        """What pypdf's get_spacing counts in a name shown as text."""
+        codec = self.encoding_codec
+        if codec is not None and codecs.lookup(codec).name == "utf-16-be":
+            return len(text.encode("utf-16-be", "surrogatepass")) // 2, 0
+        return len(text), text.count(" ")
 
     def space_spacing_counts(self) -> tuple[int, int]:
         """spacing_counts for the code pypdf takes for the font's space."""
@@ -688,11 +857,25 @@ class LogRecorder(logging.Handler):
 
 
 class LegacyTextCaches:
-    __slots__ = ("fonts", "forms")
+    __slots__ = ("fonts", "fonts_read", "forms", "read_size")
 
     def __init__(self) -> None:
         self.fonts: dict[int, tuple[object, LegacyFont | None, tuple[logging.LogRecord, ...]]] = {}
         self.forms: dict[int, tuple[PdfStream, str]] = {}
+        # The fonts whose parts the reader was asked for, as pypdf asks for them while it
+        # reads a font, by identity; and how many objects the reader had read by then.
+        self.fonts_read: dict[int, object] = {}
+        self.read_size = 0
+
+    def fonts_to_read(self, reader: Any) -> dict[int, object]:
+        """`fonts_read`, emptied if the reader's cache lost objects since: what was read
+        for a font may then be gone, so each font is read again, as pypdf reads it."""
+        size = len(reader.resolved_objects)
+        if size < self.read_size:
+            self.fonts_read.clear()
+            self.forms.clear()
+        self.read_size = size
+        return self.fonts_read
 
 
 def is_number(value: object) -> bool:
@@ -791,11 +974,34 @@ class UnknownFont:
     def spacing_counts(self, data: bytes) -> tuple[int, int]:
         return len(data), data.count(b" ")
 
+    def name_width(self, text: str) -> float:
+        spaces = text.count(" ")
+        return 500.0 * (len(text) - spaces) + 250.0 * spaces
+
+    def name_spacing_counts(self, text: str) -> tuple[int, int]:
+        return len(text), text.count(" ")
+
     def glyphs(self) -> PypdfGlyphs:
         return PypdfGlyphs(None, character_direction)
 
 
 UNKNOWN_FONT = UnknownFont()
+
+
+def _windows_characters() -> tuple[str, ...]:
+    """pypdf's fill_from_encoding("cp1252"): a byte Windows-1252 leaves undefined is the
+    character of its own code."""
+    characters = []
+    for code in range(256):
+        try:
+            characters.append(bytes((code,)).decode("cp1252"))
+        except UnicodeDecodeError:
+            characters.append(chr(code))
+    return tuple(characters)
+
+
+# The encoding of pypdf's "NotInitialized" font, which shows text before any Tf.
+NOT_INITIALIZED_CHARACTERS = _windows_characters()
 
 
 class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
@@ -807,8 +1013,11 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         caches: LegacyTextCaches | None = None,
         invocations: FormInvocations | None = None,
         options: TextOptions | None = None,
+        reads: Reads | None = None,
     ) -> None:
         self.page = page
+        # What was read of the resources as pypdf reads them.
+        self.reads = reads
         self.options = TextOptions() if options is None else options
         self.memo_cm = list(IDENTITY_MATRIX)
         self.memo_tm = list(IDENTITY_MATRIX)
@@ -835,7 +1044,11 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         fonts: dict[str, LegacyFont] = {}
         font_cache = self.caches.fonts
         as_dict = resolver.as_dict
+        left_out = NONE_LEFT_OUT if self.reads is None else self.reads.left_out
         for resource_name, raw_font in raw_fonts.items():
+            if left_out and str(resource_name) in left_out:
+                # pypdf could not read the font, or a part of it, and goes without it.
+                continue
             font = as_dict(raw_font)
             if font is None:
                 # pypdf skips what is not a font dictionary.
@@ -1031,15 +1244,6 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
             if found:
                 shown = to_generic(descriptor, reader) if reader is not None else descriptor
                 raise PdfReadError(f"More than one /FontFile found in {shown}")
-            value = descriptor[key]
-            if reader is not None and isinstance(value, PdfReference):
-                try:
-                    reader.get_object(
-                        IndirectObject(value.object_number, value.generation_number, reader)
-                    )
-                except PdfReadError:
-                    # pypdf warns and reads the font without its program.
-                    continue
             found = True
 
     def interpretable(self, font: dict[object, object], subtype: str | None) -> bool:
@@ -1489,7 +1693,8 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
             return
         spacing = 0.0
         if self.font is None:
-            parts, width = tuple(data.decode("latin-1")), len(data) * 500.0
+            parts = tuple(NOT_INITIALIZED_CHARACTERS[code] for code in data)
+            width = len(data) * 500.0
             if self.char_spacing != 0.0 or self.word_spacing != 0.0:
                 spacing = self.char_spacing * len(data) + self.word_spacing * data.count(b" ")
         else:
@@ -1525,19 +1730,8 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         if not self.visible():
             self.actual_height = self.font_size
             return
-        text = "/" + (recover_pdf_name(name) or "")
-        width = 0.0
-        if self.font is None:
-            width = len(text) * 500.0
-        else:
-            font = self.font
-            space = font.space_code_bytes.decode("latin-1")
-            for character in text:
-                width += (
-                    font.space_width
-                    if character == space
-                    else font.widths.get(ord(character), font.default_width)
-                )
+        text = str(to_generic(name))
+        width = len(text) * 500.0 if self.font is None else self.font.name_width(text)
         self.text += text
         # No code was shown, so the name gets no character or word spacing.
         self.accumulated_width += width * self.font_size * self.char_scale
@@ -1626,13 +1820,25 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         if data is None:
             content_streams = streams if streams is not None else self.page.content_streams
             data = b"\n".join(pypdf_data(stream) for stream in content_streams)
-        if not self.options.has_visitor:
-            return self.extract_unvisited(data)
-        parsed = list(content_operations(data))
+        if not self.options.has_visitor and not has_text_operator(data):
+            # pypdf leaves content with no operator that shows text unread, whatever
+            # is wrong in it, unless a visitor is to see its operators.
+            return "".join(self.output_parts)
+        spans, given = pypdf_content(data, self.options.reader)
+        if given is None:
+            if not self.options.has_visitor:
+                return self.extract_unvisited(content_parts(data, spans))
+            parsed = list(content_operations(data, spans))
+        else:
+            parsed = list(parsed_operations(given))
         before, after = self.options.visitor_operand_before, self.options.visitor_operand_after
-        for operator, operands in parsed:
+        for index, (operator, operands) in enumerate(parsed):
             if before is not None or after is not None:
-                visited_operator, visited_operands = visited_operation(operator, operands)
+                if given is None:
+                    visited_operator, visited_operands = visited_operation(operator, operands)
+                else:
+                    # pypdf's own operation.
+                    visited_operands, visited_operator = given[index]
             if before is not None:
                 before(visited_operator, visited_operands, self.cm, self.tm)
             self.apply(operator, operands)
@@ -1642,12 +1848,11 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
             self.flush()
         return "".join(self.output_parts)
 
-    def extract_unvisited(self, data: bytes) -> str:
-        """extract() with the compiled loop, which calls no visitor."""
+    def extract_unvisited(self, parts: list[bytes]) -> str:
+        """extract() with the compiled loop, which calls no visitor, on content_parts."""
         walker = PypdfTextWalker(
             self, self.options.orientations, self.find_font, character_direction
         )
-        parts = content_parts(data)
         for index, part in enumerate(parts):
             check_number_lengths(part)
             position = walker.walk(part, OperationReader(part), self.apply)
@@ -1679,14 +1884,48 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
         self.text = ""
         self.remember_position()
 
+    @staticmethod
+    def report_missing_form(name: object, missing: str) -> None:
+        logger.warning(
+            "Impossible to decode XFormObject /%s: %r", recover_pdf_name(name) or "", missing
+        )
+
+    def read_form_parts(self, form: Any) -> Reads | None:
+        """Read what pypdf reads of a form before its content: its resources, its fonts,
+        and what decoding its data takes."""
+        resources = read_resources(form)
+        if not resources:
+            return None
+        reads = Reads(resources, self.caches.fonts_read)
+        read_contents(form)
+        return reads
+
     def paint_form_xobject(self, operands: tuple[object, ...]) -> None:
         if not operands:
             return
+        form = None
+        if self.reads is not None:
+            # The XObject is looked up in pypdf's objects, as pypdf does, which reads it.
+            # pypdf reports whatever stops it on the way to a form's text, and goes on.
+            name = to_generic(operands[0], self.options.reader)
+            try:
+                form = self.reads.resources["/XObject"][name]
+                if form["/Subtype"] == "/Image":
+                    return
+            except Exception as error:  # noqa: BLE001
+                logger.warning("Impossible to decode XFormObject %s: %s", name, error)
+                return
         resources = self.document.resolver.as_dict(self.resources)
         if resources is None:
             return
         xobjects = self.document.resolver.dict_at(resources, "XObject")
+        # pypdf looks the form up with resources["/XObject"][name] and reports the KeyError.
         if xobjects is None:
+            if "XObject" not in resources:
+                self.report_missing_form(operands[0], "/XObject")
+            return
+        if operands[0] not in xobjects:
+            self.report_missing_form(operands[0], "/" + (recover_pdf_name(operands[0]) or ""))
             return
         xobject = self.document.resolver.resolve(xobjects.get(operands[0]))
         if not isinstance(xobject, PdfStream):
@@ -1711,6 +1950,13 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
                 )
             return
         self.invocations.count += 1
+        reads = None
+        if form is not None:
+            try:
+                reads = self.read_form_parts(form)
+            except Exception as error:  # noqa: BLE001
+                logger.warning("Impossible to decode XFormObject %s: %s", name, error)
+                return
         top_level = not self.known_forms
         form_resources = xobject.dictionary.get("Resources")
         resolved_resources = self.document.resolver.resolve(form_resources)
@@ -1739,6 +1985,7 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
                     self.caches,
                     self.invocations,
                     self.options,
+                    reads,
                 )
                 child_text = child.extract((stream,))
             finally:
@@ -1765,7 +2012,6 @@ def irregular_dictionaries_reported(reader: Any) -> Generator[None]:
     yield
     if not noted or len(noted) == len(before):
         return
-    from core_pdf_compat.pypdf.generic import IndirectObject  # noqa: PLC0415
 
     for number, generation in sorted(noted - before):
         if (generation, number) not in reader.resolved_objects:
@@ -1809,15 +2055,21 @@ def extract_legacy_text(
     caches: LegacyTextCaches | None = None,
     options: TextOptions | None = None,
     data: bytes | None = None,
+    reads: Reads | None = None,
 ) -> str:
-    return LegacyTextExtractor(page, caches=caches, options=options).extract(data=data)
+    extractor = LegacyTextExtractor(page, caches=caches, options=options, reads=reads)
+    return extractor.extract(data=data)
 
 
 def extract_form_text(
-    page: Any, form: PdfStream, caches: LegacyTextCaches, options: TextOptions
+    page: Any,
+    form: PdfStream,
+    caches: LegacyTextCaches,
+    options: TextOptions,
+    reads: Reads | None = None,
 ) -> str:
     resources = form.dictionary.get("Resources")
-    extractor = LegacyTextExtractor(page, resources, caches=caches, options=options)
+    extractor = LegacyTextExtractor(page, resources, caches=caches, options=options, reads=reads)
     return extractor.extract((page.document.resolver.resolve_stream(form),))
 
 
@@ -1826,10 +2078,11 @@ def extract_layout_text(
     caches: LegacyTextCaches,
     data: bytes | None = None,
     reader: Any = None,
+    reads: Reads | None = None,
     **arguments: Any,
 ) -> str:
     options = TextOptions(reader=reader, layout=True)
-    fonts = LegacyTextExtractor(page, caches=caches, options=options).fonts
+    fonts = LegacyTextExtractor(page, caches=caches, options=options, reads=reads).fonts
     if data is None:
         data = b"\n".join(pypdf_data(stream) for stream in page.content_streams)
-    return layout_text(content_operations(data), fonts, **arguments)
+    return layout_text(extraction_operations(data, reader), fonts, **arguments)

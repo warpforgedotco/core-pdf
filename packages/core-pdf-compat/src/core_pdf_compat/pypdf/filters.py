@@ -17,38 +17,40 @@ from dataclasses import dataclass
 from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 lazy import subprocess
 lazy from base64 import a85decode
 lazy from tempfile import TemporaryDirectory
 
 from core_pdf.impl.graphics.stream_decoding import png_predict_codec
-from core_pdf.impl.spec.s_07_filters.codecs import (
-    IncompleteLzwError,
-    LzwOutputLimitError,
-    apply_ascii_hex,
-    apply_lzw,
-    encode_flate,
-)
-from core_pdf.impl.spec.s_07_filters.decode_spec import FilterParams
+from core_pdf.impl.spec.s_07_filters.codecs import apply_ascii_hex, encode_flate
 from core_pdf.impl.spec.s_07_filters.errors import PredictorError, UnsupportedPngFilterError
 from core_pdf.impl.spec.s_07_filters.predictors import png_predict, tiff_predict
 from core_pdf_compat.pypdf._configuration import get_configuration
+from core_pdf_compat.pypdf._deprecation import deprecation
+from core_pdf_compat.pypdf.constants import (
+    FilterTypeAbbreviations,
+    FilterTypes,
+    ImageAttributes,
+    StreamAttributes,
+)
 from core_pdf_compat.pypdf.generic import (
+    ArrayObject,
     BooleanObject,
     DictionaryObject,
     IndirectObject,
     PdfObject,
     StreamObject,
     is_null_or_none,
+    logger_warning,
 )
 lazy from core_pdf_compat.pypdf.errors import (
     DependencyError,
-    DeprecationError,
     LimitReachedError,
     PdfReadError,
     PdfStreamError,
 )
+lazy from core_pdf_cythonized._pypdf_lzw import LZW_FAILED, LZW_LIMIT, pypdf_lzw_decode
 
 logger = logging.getLogger(__name__)
 
@@ -312,23 +314,18 @@ class LZWDecode:
     def decode(data: bytes, decode_parms: Any = None, **kwargs: Any) -> bytes:  # noqa: ARG004
         parameters = _resolved(decode_parms)
         parameters = parameters if isinstance(parameters, dict) else {}
-        early_change = _resolved(parameters.get("/EarlyChange", 1))
         limit = get_configuration().lzw_maximum_output_length
-        try:
-            decoded = apply_lzw(
-                data, FilterParams(early_change=early_change), max_output_length=limit
-            )
-        except IncompleteLzwError as error:
-            decoded = error.decoded  # pypdf treats running out of data as the end marker.
-        except LzwOutputLimitError as error:
-            raise LimitReachedError(
-                f"Limit reached while decompressing: {error.length} > {limit}"
-            ) from error
-        except ValueError as error:
-            code = str(error).rpartition(" ")[2]
+        # pypdf's own decoder, which reads no /EarlyChange and has its own reading of data
+        # that is not well-formed.
+        outcome, decoded, first, second, full = pypdf_lzw_decode(bytes(data), limit)
+        for _ in range(full):
+            logger.warning("Ignoring too large LZW table index.")
+        if outcome == LZW_FAILED:
             raise PdfStreamError(
-                f"LZW code {code} out of range with empty base at table index 258."
-            ) from error
+                f"LZW code {first} out of range with empty base at table index {second}."
+            )
+        if outcome == LZW_LIMIT:
+            raise LimitReachedError(f"Limit reached while decompressing: {first} > {limit}")
         return _undo_predictor(decoded, parameters)
 
 
@@ -591,87 +588,115 @@ class JBIG2Decode:
         return tuple(int(part) for part in version.split(".")[:2]) >= (0, 19)
 
 
-FULL_FILTER_NAMES = {
-    "/AHx": "/ASCIIHexDecode",
-    "/A85": "/ASCII85Decode",
-    "/LZW": "/LZWDecode",
-    "/Fl": "/FlateDecode",
-    "/RL": "/RunLengthDecode",
-    "/CCF": "/CCITTFaxDecode",
-    "/DCT": "/DCTDecode",
-}
+def _deprecate_inline_image_filters(filter_name: str, old_name: str, new_name: str) -> None:
+    if filter_name != old_name:
+        return
+    deprecation(
+        f"The filter name {old_name} is deprecated and has been removed in pypdf 7.0.0. "
+        f"Use {new_name} instead."
+    )
 
 
 def decode_stream_data(stream: StreamObject) -> bytes:
-    """Decode ``stream`` through its /Filter chain."""
     configuration = get_configuration()
-    filters = _resolved(stream.get("/Filter", ()))
-    if not isinstance(filters, (list, tuple)):
+    filters = stream.get(StreamAttributes.FILTER, ())
+    if isinstance(filters, IndirectObject):
+        filters = cast(ArrayObject, filters.get_object())
+    if not isinstance(filters, ArrayObject):
         filters = (filters,)
     if (filter_count := len(filters)) > configuration.stream_filters_maximum_length:
         raise LimitReachedError(
             f"Maximum filter count {configuration.stream_filters_maximum_length} exceeded: "
             f"{filter_count}"
         )
-    parameters = stream.get("/DecodeParms", (DictionaryObject(),) * len(filters))
-    if not isinstance(parameters, (list, tuple)):
-        parameters = (parameters,)
+    decode_parms = stream.get(StreamAttributes.DECODE_PARMS, (DictionaryObject(),) * len(filters))
+    if not isinstance(decode_parms, (list, tuple)):
+        decode_parms = (decode_parms,)
     data: bytes = stream._data
     if not data:
         return data
-    work = 0
-    work_limit = configuration.stream_decoding_work_maximum_length
+    accumulated_decoding_work = 0
+    decoding_work_maximum_length = configuration.stream_decoding_work_maximum_length
 
-    def check_work(amount: int) -> None:
-        nonlocal work
-        work += amount
-        if work > work_limit:
+    def _check_decoding_work(amount: int) -> None:
+        nonlocal accumulated_decoding_work
+        accumulated_decoding_work += amount
+        if accumulated_decoding_work > decoding_work_maximum_length:
             raise LimitReachedError(
                 "Stream decoding exceeded the maximum accumulated "
-                f"decoding work of {work_limit} bytes."
+                f"decoding work of {decoding_work_maximum_length} bytes."
             )
 
-    for filter_item, parameter_item in zip(filters, parameters, strict=False):
-        check_work(len(data))
-        name = _resolved(filter_item)
-        params = (
-            parameter_item.get_object() if isinstance(parameter_item, PdfObject) else parameter_item
-        )
+    for filter_name, params in zip(filters, decode_parms, strict=False):
+        _check_decoding_work(amount=len(data))
+        params = params.get_object()
         if is_null_or_none(params):
             params = DictionaryObject()
         elif not isinstance(params, (dict, list)):
-            logger.warning("Ignoring invalid DecodeParms: %s", params)
+            logger_warning("Ignoring invalid DecodeParms: %(value)s", source=__name__, value=params)
             params = DictionaryObject()
-        full_name = FULL_FILTER_NAMES.get(name, name)
-        if name in FULL_FILTER_NAMES:
-            raise DeprecationError(
-                f"The filter name {name} is deprecated and has been removed in pypdf 7.0.0. "
-                f"Use {full_name} instead."
+        if filter_name in (FilterTypes.ASCII_HEX_DECODE, FilterTypeAbbreviations.AHx):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name,
+                old_name=FilterTypeAbbreviations.AHx,
+                new_name=FilterTypes.ASCII_HEX_DECODE,
             )
-        if full_name == "/ASCIIHexDecode":
             data = ASCIIHexDecode.decode(data)
-        elif full_name == "/ASCII85Decode":
+        elif filter_name in (FilterTypes.ASCII_85_DECODE, FilterTypeAbbreviations.A85):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name,
+                old_name=FilterTypeAbbreviations.A85,
+                new_name=FilterTypes.ASCII_85_DECODE,
+            )
             data = ASCII85Decode.decode(data)
-        elif full_name == "/LZWDecode":
+        elif filter_name in (FilterTypes.LZW_DECODE, FilterTypeAbbreviations.LZW):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name,
+                old_name=FilterTypeAbbreviations.LZW,
+                new_name=FilterTypes.LZW_DECODE,
+            )
             data = LZWDecode.decode(data, params)
-        elif full_name == "/FlateDecode":
+        elif filter_name in (FilterTypes.FLATE_DECODE, FilterTypeAbbreviations.FL):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name,
+                old_name=FilterTypeAbbreviations.FL,
+                new_name=FilterTypes.FLATE_DECODE,
+            )
             data = FlateDecode.decode(data, params)
-        elif full_name == "/RunLengthDecode":
+        elif filter_name in (FilterTypes.RUN_LENGTH_DECODE, FilterTypeAbbreviations.RL):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name,
+                old_name=FilterTypeAbbreviations.RL,
+                new_name=FilterTypes.RUN_LENGTH_DECODE,
+            )
             data = RunLengthDecode.decode(data)
-        elif full_name == "/CCITTFaxDecode":
-            data = CCITTFaxDecode.decode(data, params, stream.get("/Height", 0))
-        elif full_name in {"/DCTDecode", "/JPXDecode"}:
-            pass  # pypdf leaves these encoded.
-        elif full_name == "/BrotliDecode":
+        elif filter_name in (FilterTypes.CCITT_FAX_DECODE, FilterTypeAbbreviations.CCF):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name,
+                old_name=FilterTypeAbbreviations.CCF,
+                new_name=FilterTypes.CCITT_FAX_DECODE,
+            )
+            height = stream.get(ImageAttributes.HEIGHT, 0)
+            data = CCITTFaxDecode.decode(data, params, height)
+        elif filter_name in (FilterTypes.DCT_DECODE, FilterTypeAbbreviations.DCT):
+            _deprecate_inline_image_filters(
+                filter_name=filter_name,
+                old_name=FilterTypeAbbreviations.DCT,
+                new_name=FilterTypes.DCT_DECODE,
+            )
+            data = DCTDecode.decode(data)
+        elif filter_name == FilterTypes.JPX_DECODE:
+            data = JPXDecode.decode(data)
+        elif filter_name == FilterTypes.BROTLI_DECODE:
             data = BrotliDecode.decode(data)
-        elif full_name == "/JBIG2Decode":
+        elif filter_name == FilterTypes.JBIG2_DECODE:
             data = JBIG2Decode.decode(data, params)
-        elif full_name == "/Crypt":
+        elif filter_name == "/Crypt":
             if "/Name" in params or "/Type" in params:
                 raise NotImplementedError("/Crypt filter with /Name or /Type not supported yet")
         else:
-            raise NotImplementedError(f"Unsupported filter {name}")
-        check_work(len(data))
+            raise NotImplementedError(f"Unsupported filter {filter_name}")
+        _check_decoding_work(amount=len(data))
     return data
 
 
