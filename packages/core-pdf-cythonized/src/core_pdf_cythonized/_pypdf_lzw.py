@@ -53,7 +53,8 @@ def pypdf_lzw_decode(data: bytes, limit: cython.longlong) -> tuple:
     count: cython.int
     position: cython.Py_ssize_t
     size: cython.Py_ssize_t = 0
-    capacity: cython.Py_ssize_t = 4096 if n < 1024 else 4 * n
+    # Grown as codes are decoded: a file can say END first, whatever its length.
+    capacity: cython.Py_ssize_t = 4096
     grown: cython.p_uchar
     output: cython.p_uchar = cython.cast(cython.p_uchar, PyMem_Malloc(capacity))
     full: cython.longlong = 0

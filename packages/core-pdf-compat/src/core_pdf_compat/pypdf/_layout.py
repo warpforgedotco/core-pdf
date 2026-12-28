@@ -66,6 +66,19 @@ class _FontView:
             return tuple(value.decode("latin-1")), width
         return self.font.decode_parts(value)
 
+    def name_width(self, text: str) -> float:
+        """The width of a name shown as text, each character taken for a code."""
+        if self.font is None:
+            spaces = text.count(" ")
+            return 500.0 * (len(text) - spaces) + 250.0 * spaces
+        return self.font.name_width(text)
+
+    def name_counted(self, text: str) -> tuple[int, int]:
+        """The codes pypdf counts in a name shown as text, for Tc and for Tw."""
+        if self.font is None:
+            return len(text), text.count(" ")
+        return self.font.name_spacing_counts(text)
+
 
 class _TextState:
     def __init__(self) -> None:
@@ -104,20 +117,18 @@ class _TextState:
         self.font = font
         self.font_size = _as_float(operands[1] if len(operands) > 1 else None, self.font_size)
 
-    def run(self, value: bytes | None = None) -> _Run:
+    def run(self, value: bytes | None = None, name: str | None = None) -> _Run:
         if self.font is None:
             raise PdfReadError("font not set: is PDF missing a Tf operator?")
-        return _Run(self, self.font, value, self.effective_transform())
+        return _Run(self, self.font, value, self.effective_transform(), name)
 
     def shown(self, operand: PdfString | PdfName) -> _Run:
         """The run of a Tj operand. A name is a str to pypdf, which shows it as the text it
-        is and moves by its characters as codes."""
+        is and moves by its characters, each taken for a code."""
         if type(operand) is PdfString:
             return self.run(bytes(operand.data))
         text = str(to_generic(operand))
-        run = self.run(text.encode("latin-1", "replace"))
-        run.text = text
-        return run
+        return self.run(text.encode("latin-1", "replace"), text)
 
     def reset_text(self) -> None:
         self.shifts.clear()
@@ -198,7 +209,12 @@ class _Run:
     """A string shown with one text state."""
 
     def __init__(
-        self, state: _TextState, font: _FontView, value: bytes | None, transform: Matrix
+        self,
+        state: _TextState,
+        font: _FontView,
+        value: bytes | None,
+        transform: Matrix,
+        name: str | None = None,
     ) -> None:
         self.font = font
         self.value = value
@@ -207,8 +223,12 @@ class _Run:
         self.word_spacing = state.word_spacing
         self.scaling = state.scaling
         self.rise = state.rise
-        self.parts, self.width = font.shown(value) if value else ((), 0.0)
-        self.characters, self.spaces = font.counted(value) if value else (0, 0)
+        if name is not None:
+            self.parts, self.width = tuple(name), font.name_width(name)
+            self.characters, self.spaces = font.name_counted(name)
+        else:
+            self.parts, self.width = font.shown(value) if value else ((), 0.0)
+            self.characters, self.spaces = font.counted(value) if value else (0, 0)
         self.text = "".join(self.parts)
         self.transform = transform
         self.rotated = False

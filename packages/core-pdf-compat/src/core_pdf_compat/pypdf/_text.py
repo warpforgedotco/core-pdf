@@ -582,6 +582,8 @@ class LegacyFont:
             if len(data) <= 16 and len(cache) < 4096:
                 cache[data] = (parts, width)
             return parts, width
+        if len(data) & 1:
+            data = self.whole_codes(data)
         cache = self.parts_cache
         can_cache = len(data) <= 16 and self.decoder.unicode.cff_unicode_repair_index is None
         if can_cache:
@@ -627,6 +629,15 @@ class LegacyFont:
             cache[data] = (parts, width)
         return parts, width
 
+    def whole_codes(self, data: bytes) -> bytes:
+        """The codes pypdf's Font.decode reads from an odd count of bytes of a font with
+        two-byte codes: it decodes them again with every broken code replaced by U+FFFD,
+        which is then a code like any other, looked up in /ToUnicode and in /W."""
+        codec = self.encoding_codec
+        if codec is None or codecs.lookup(codec).name != "utf-16-be":
+            return data
+        return data.decode("utf-16-be", "replace").encode("utf-16-be", "surrogatepass")
+
     def spacing_counts(self, data: bytes) -> tuple[int, int]:
         """The codes pypdf's get_spacing counts in the bytes: all of them for the character
         spacing, and the single-byte code 32 for the word spacing."""
@@ -636,12 +647,36 @@ class LegacyFont:
             return len(data), data.count(b" ")
         if codecs.lookup(codec).name == "utf-16-be":
             # Two bytes per code, so no single-byte code 32.
-            return (len(data) + 1) // 2, 0
+            if len(data) & 1:
+                data = self.whole_codes(data)
+            return len(data) // 2, 0
         try:
             decoded = data.decode(codec, "surrogatepass")
         except UnicodeDecodeError:
             decoded = data.decode(codec, "replace")
         return len(decoded), decoded.count(" ")
+
+    def name_width(self, text: str) -> float:
+        """The glyph widths pypdf's get_advance adds for a name shown as text: a str has no
+        codes, so each of its characters is taken for one and looked up in the widths."""
+        codec = self.encoding_codec
+        two_bytes = codec is not None and codecs.lookup(codec).name == "utf-16-be"
+        space = self.space_code_bytes.decode("utf-16-be" if two_bytes else "latin-1", "replace")
+        width = 0.0
+        for character in text:
+            width += (
+                self.space_width
+                if character == space
+                else self.widths.get(ord(character), self.default_width)
+            )
+        return width
+
+    def name_spacing_counts(self, text: str) -> tuple[int, int]:
+        """What pypdf's get_spacing counts in a name shown as text."""
+        codec = self.encoding_codec
+        if codec is not None and codecs.lookup(codec).name == "utf-16-be":
+            return len(text.encode("utf-16-be", "surrogatepass")) // 2, 0
+        return len(text), text.count(" ")
 
     def space_spacing_counts(self) -> tuple[int, int]:
         """spacing_counts for the code pypdf takes for the font's space."""
@@ -938,6 +973,13 @@ class UnknownFont:
 
     def spacing_counts(self, data: bytes) -> tuple[int, int]:
         return len(data), data.count(b" ")
+
+    def name_width(self, text: str) -> float:
+        spaces = text.count(" ")
+        return 500.0 * (len(text) - spaces) + 250.0 * spaces
+
+    def name_spacing_counts(self, text: str) -> tuple[int, int]:
+        return len(text), text.count(" ")
 
     def glyphs(self) -> PypdfGlyphs:
         return PypdfGlyphs(None, character_direction)
@@ -1689,18 +1731,7 @@ class LegacyTextExtractor(TextMachine[LegacyFont | UnknownFont]):
             self.actual_height = self.font_size
             return
         text = str(to_generic(name))
-        width = 0.0
-        if self.font is None:
-            width = len(text) * 500.0
-        else:
-            font = self.font
-            space = font.space_code_bytes.decode("latin-1")
-            for character in text:
-                width += (
-                    font.space_width
-                    if character == space
-                    else font.widths.get(ord(character), font.default_width)
-                )
+        width = len(text) * 500.0 if self.font is None else self.font.name_width(text)
         self.text += text
         # No code was shown, so the name gets no character or word spacing.
         self.accumulated_width += width * self.font_size * self.char_scale
