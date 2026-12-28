@@ -72,8 +72,6 @@ stubs = [
     "pypdf.generic._files",
     "pypdf.generic._fit",
     "pypdf.generic._font",
-    "pypdf.generic._image_inline",
-    "pypdf.generic._image_xobject",
     "pypdf.generic._link",
     "pypdf.generic._outline",
     "pypdf.generic._rectangle",
@@ -82,14 +80,19 @@ stubs = [
     "pypdf._font",
     "pypdf._cmap",
     "pypdf._codecs",
-    "pypdf._page_labels",
     "pypdf._protocols",
     "pypdf._reader",
     "pypdf._utils",
     "pypdf._text_extraction",
 ]
 files = ["tests/scripts/test_make_release.py"]
-partial = ["pypdf._page", "pypdf._writer", "pypdf.filters"]
+partial = [
+    "pypdf._page", "pypdf._page_labels", "pypdf._writer", "pypdf.filters",
+    "pypdf.generic._image_inline", "pypdf.generic._image_xobject",
+]
+# Modules the facade has under another path than pypdf: pypdf's `generic` is a package and
+# the facade's is one module.
+moved = { "pypdf.generic._image_inline" = "pypdf._image_inline", "pypdf.generic._image_xobject" = "pypdf._image_xobject" }
 # These also touch a private name, but they are the only tests of public features the
 # facade lacks: viewer_preferences, attachment_list and named_destinations.
 keep = [

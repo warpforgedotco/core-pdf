@@ -212,6 +212,9 @@ def main() -> int:
         environment["CORE_PDF_COMPAT_ALIASES"] = suite.aliases
         environment["CORE_PDF_COMPAT_STUBS"] = ",".join(scope.get("stubs", ()))
         environment["CORE_PDF_COMPAT_PARTIAL"] = ",".join(scope.get("partial", ()))
+        environment["CORE_PDF_COMPAT_MOVED"] = ",".join(
+            f"{upstream}={facade}" for upstream, facade in scope.get("moved", {}).items()
+        )
     command = pytest_command(
         suite,
         reference=arguments.reference,

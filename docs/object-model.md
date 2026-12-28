@@ -223,7 +223,9 @@ All six are done. Numbers are from main, and CI reruns each of these checks on e
 3. **Incremental update. Done.** Untouched bytes stay identical, checked by prefix
    comparison. The same script with `--incremental`: 143 identical and no page mismatches.
 4. **pypdf `generic` types. Done.** No public `pypdf.generic` name is a stand-in, and it is
-   no longer partial in `tests/compat/out_of_scope.toml`. Its private submodules stay stubs.
+   no longer partial in `tests/compat/out_of_scope.toml`. Its private submodules stay stubs,
+   other than `_image_inline` and `_image_xobject`, which the suite maps to the facade's
+   modules of those names (`moved`).
 5. **`PdfWriter`. Done.** Pages, metadata, annotations, forms and merging. No in-scope test
    skips for a missing writer feature. Its saves, incremental ones included, are pypdf's own
    methods.
