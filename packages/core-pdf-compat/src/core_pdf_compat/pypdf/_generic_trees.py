@@ -30,8 +30,8 @@
 """pypdf's structural ``generic`` types, built on the object types in ``generic``.
 
 ``generic`` imports this module on its last line, so everything here sees a complete
-``generic``. None of these types write bytes: anything with its own written form gives it
-to ``generic.to_core`` through ``core_form``, and core_pdf.impl.spec's serializer does the rest.
+``generic``. A type with its own written form writes it as pypdf does, in ``write_to_stream``,
+and gives it to ``generic.to_core`` through ``core_form``, for core-pdf to read.
 """
 
 from __future__ import annotations

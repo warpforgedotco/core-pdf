@@ -6,14 +6,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from typing import Any, NoReturn
+from typing import Any
 
-from core_pdf.impl.document.object_writer import serialize_object
-
-from ._deprecation import deprecate_with_replacement
+from ._deprecation import deprecate_with_replacement, deprecation_with_replacement
 from .annotations import border_array
 from .constants import ImageType, ObjectDeletionFlag, PageLabelStyle
-from .errors import DeprecationError
 from .generic import (
     ArrayObject,
     ContentStream,
@@ -31,12 +28,10 @@ from .generic import (
     TextStringObject,
     TreeObject,
     is_null_or_none,
-    to_core,
 )
 
 logger = logging.getLogger(__name__)
 
-_UNSET = object()
 ATTACHMENT_ANNOTATIONS = ("/FileAttachment", "/Sound", "/Movie", "/Screen")
 DRAWING_OPERATORS = tuple(b"w J j M d i W W* b b* B B* S s f f* F n m l c v y h re sh".split())
 TEXT_OPERATORS = (b"Tj", b"TJ", b"'", b'"')
@@ -122,7 +117,9 @@ class EditWriter:
     _root_object: DictionaryObject
     _info: Any
     _file_identifiers: Any
+    _encrypt_entry: Any
     _idnum_hash: dict[bytes, Any]
+    root_object: Any
     pages: Any
     _add_object: Any
     _get_page_reference: Any
@@ -437,6 +434,8 @@ class EditWriter:
                 filters["font_ids"] = _font_ids(page.get("/Resources"), font_names)
             self.remove_objects_from_page(page, ObjectDeletionFlag.TEXT, text_filters=filters)
 
+    _UNSET = object()
+
     def compress_identical_objects(
         self,
         remove_identicals: Any = _UNSET,
@@ -445,78 +444,75 @@ class EditWriter:
         remove_duplicates: bool = True,
         remove_unreferenced: bool = True,
     ) -> None:
-        from ._page import PageObject
+        if remove_identicals != self._UNSET:
+            deprecation_with_replacement("remove_identicals", "remove_duplicates", "7.0.0")
+        if remove_orphans != self._UNSET:
+            deprecation_with_replacement("remove_orphans", "remove_unreferenced", "7.0.0")
 
-        if remove_identicals is not _UNSET:
-            _deprecated("remove_identicals", "remove_duplicates")
-        if remove_orphans is not _UNSET:
-            _deprecated("remove_orphans", "remove_unreferenced")
-        first_seen: dict[bytes, IndirectObject] = {}
-        moved: dict[int, IndirectObject] = {}
-        for index, item in enumerate(self._objects):
-            # A page stays apart: a file may not list one page twice.
-            if is_null_or_none(item) or isinstance(item, PageObject):
-                continue
-            form = serialize_object(to_core(item))
-            kept = first_seen.get(form)
-            if remove_duplicates and kept is not None:
-                moved[index + 1] = kept
-                self._objects[index] = None
-            else:
-                first_seen[form] = item.indirect_reference
-        self._idnum_hash = {}
-
-        def replace(value: Any) -> None:
-            if isinstance(value, DictionaryObject):
-                entries = list(dict.items(value))
-            elif isinstance(value, ArrayObject):
-                entries = list(enumerate(list.__iter__(value)))
+        def replace_in_obj(obj: PdfObject, crossref: dict[IndirectObject, IndirectObject]) -> None:
+            if isinstance(obj, DictionaryObject):
+                key_val = obj.items()
+            elif isinstance(obj, ArrayObject):
+                key_val = enumerate(obj)  # type: ignore[assignment]
             else:
                 return
-            for key, item in entries:
-                if isinstance(item, IndirectObject):
-                    if item.idnum in moved:
-                        target = moved[item.idnum]
-                        if isinstance(value, DictionaryObject):
-                            dict.__setitem__(value, key, target)
-                        else:
-                            list.__setitem__(value, key, target)
+            assert isinstance(obj, (DictionaryObject, ArrayObject))
+            for k, v in key_val:
+                if isinstance(v, IndirectObject):
+                    if v in crossref:
+                        obj[k] = crossref[v]
                 else:
-                    replace(item)
+                    # The filtering on DictionaryObject and ArrayObject only
+                    # will be performed within replace_in_obj.
+                    replace_in_obj(v, crossref)
 
-        for item in self._objects:
-            replace(item)
+        self._idnum_hash = {}
+        for idx, obj in enumerate(self._objects):
+            if is_null_or_none(obj):
+                continue
+            assert obj is not None, "mypy"
+            assert isinstance(obj.indirect_reference, IndirectObject)
+            h = obj.hash_value()
+            if remove_duplicates and h in self._idnum_hash:
+                self._idnum_hash[h][1].append(obj.indirect_reference)
+                self._objects[idx] = None
+            else:
+                self._idnum_hash[h] = (obj.indirect_reference, [])
+        cnv = {v[0]: v[1] for v in self._idnum_hash.values() if len(v[1]) > 0}
+        cnv_rev: dict[IndirectObject, IndirectObject] = {}
+        for k, v in cnv.items():
+            cnv_rev.update(zip(v, (k,) * len(v), strict=True))
+        for obj in self._objects:
+            if isinstance(obj, (DictionaryObject, ArrayObject)):
+                replace_in_obj(obj, cnv_rev)
         if remove_unreferenced:
             reachable = self._find_reachable_objects()
-            for index in range(len(self._objects)):
-                if index + 1 not in reachable:
-                    self._objects[index] = None
+            for idnum in range(1, len(self._objects) + 1):
+                if idnum not in reachable:
+                    self._objects[idnum - 1] = None
 
     def _find_reachable_objects(self) -> set[int]:
-        """The numbers of the objects the trailer leads to (ISO 32000-2 7.5.5)."""
         reachable: set[int] = set()
-        count = len(self._objects)
-        pending: list[Any] = []
-        for item in (self._root_object, self._info, self._file_identifiers):
-            reference = getattr(item, "indirect_reference", None)
-            pending.append(item if reference is None else reference)
-        while pending:
-            item = pending.pop()
-            if isinstance(item, IndirectObject):
-                if item.pdf is self and item.idnum not in reachable and 0 < item.idnum <= count:
-                    reachable.add(item.idnum)
-                    pending.append(self._objects[item.idnum - 1])
-            elif isinstance(item, DictionaryObject):
-                pending.extend(dict.values(item))
-            elif isinstance(item, ArrayObject):
-                pending.extend(list.__iter__(item))
+        object_count = len(self._objects)
+        objects_to_visit: list[Any] = []
+        for obj in (self.root_object, self._info, self._file_identifiers, self._encrypt_entry):
+            reference = getattr(obj, "indirect_reference", None)
+            objects_to_visit.append(obj if reference is None else reference)
+        while objects_to_visit:
+            obj = objects_to_visit.pop()
+            if isinstance(obj, IndirectObject):
+                if (
+                    obj.pdf is self
+                    and obj.idnum not in reachable
+                    and (0 < obj.idnum <= object_count)
+                ):
+                    reachable.add(obj.idnum)
+                    objects_to_visit.append(self._objects[obj.idnum - 1])
+            elif isinstance(obj, DictionaryObject):
+                objects_to_visit.extend(obj.values())
+            elif isinstance(obj, ArrayObject):
+                objects_to_visit.extend(obj)
         return reachable
-
-
-def _deprecated(old: str, new: str) -> NoReturn:
-    raise DeprecationError(
-        f"{old} is deprecated and was removed in pypdf 7.0.0. Use {new} instead."
-    )
 
 
 __all__ = ["EditWriter", "pdf_objectify"]

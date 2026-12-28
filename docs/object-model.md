@@ -22,7 +22,9 @@ in CI.
 2. **Explicit:** an edit is visible in the object it touches. There is no hidden state
    shared between a reader and a writer.
 3. **Layered:** spec holds the syntax, core holds the document, compat holds the pypdf
-   and pikepdf shapes. Compat never writes bytes itself.
+   and pikepdf shapes. Compat writes bytes only where a library's own behaviour is the
+   contract: the pypdf facade's objects and `PdfWriter` write with pypdf's methods (see
+   PdfWriter).
 4. **Secure by default:** in core, saving never silently keeps data the caller believes was
    removed, so a save states whether it was incremental or a full rewrite. The pypdf facade
    writes what pypdf writes, which can keep removed objects, and says so in `last_save`.
@@ -78,16 +80,24 @@ starts at the header and keeps its version.
 
 ### PdfWriter
 
-The pypdf facade works over its own table of generic objects, and its job is to write exactly
-what pypdf writes, faster. A full rewrite writes every object the writer holds, reached or not,
-as pypdf does, so a page removed through the writer stays in the file. `PdfWriter(incremental=True)`
-hands changed objects to `EditableDocument.save_incremental`, so it adds no second way of
-writing bytes. Use `EditableDocument.save` to remove data.
+The pypdf facade works over its own table of generic objects, and its job is to behave as
+pypdf does, call for call. So its saves are pypdf's own: `write`, `write_stream`, each
+object's `write_to_stream` and `hash_bin`, the cross-reference table, the trailer, the
+increment and the encryption are pypdf 7.4.2's methods, statement for statement, not a
+second implementation over core's serializer. That is what makes the rest follow: a
+subclass's `write_to_stream` is called, a stream is written to piece by piece and holds what
+came before an error, offsets count from where the stream stood, and a value pypdf cannot
+write fails as it does there. The cost is pypdf's speed for a save. A full rewrite writes
+every object the writer holds, reached or not, as pypdf does, so a page removed through the
+writer stays in the file. `PdfWriter(incremental=True)` appends pypdf's update, the changed
+objects and an xref stream. Use `EditableDocument.save` to remove data.
 
 `write` returns what pypdf returns, so the writer states how a save was made in
 `writer.last_save`, a `SaveReport` with the kind (`"full"` or `"incremental"`), the objects
 written, the earlier versions left readable (`superseded`) and the objects the document no
 longer reaches that are still in the file (`removed`). A save with any of those logs a warning.
+`last_save`, the warning and `write_bytes`, which returns the same bytes as a `SavedPdf`, are
+the facade's own; pypdf has none of them.
 
 `scripts/check_save_statements.py` checks these statements on the upstream PDFs. It adds a
 page with a marker in its content, an image, an annotation and an embedded font, removes the
@@ -97,8 +107,7 @@ objects in `last_save` and logs a warning. An incremental update keeps the marke
 source's bytes, says it is
 incremental and names the six objects in `SavedPdf.removed`; `PdfWriter` also names them in
 `last_save` and logs a warning. An encrypted `PdfWriter` save hides the
-marker and names its algorithm in `SavedPdf.encryption`. The check also fails if a writer
-module holds PDF structure as bytes.
+marker and names its algorithm in `SavedPdf.encryption`.
 
 `scripts/check_pypdf_bytes.py` writes each upstream PDF through the real pypdf 7.4.2 and the
 facade the same way and compares the bytes: an incremental update with a new title, a
@@ -153,10 +162,9 @@ by accident: nobody loses protection without asking for it, and each save says w
   owner password, the user password serves as both, so it also grants owner access. An empty
   user password encrypts nothing in practice, because any reader can open the file.
 - **An incremental save cannot re-key.** The original bytes stay, so a decrypted or re-keyed
-  update would be a false promise. The one exception is `keep_encryption=False`, which only
-  the pypdf facade passes, to write what pypdf writes: the update in the clear and no
-  /Encrypt in its trailer, so readers treat the file as plain and the earlier objects no
-  longer decrypt.
+  update would be a false promise. The one exception is `keep_encryption=False`, which
+  writes what pypdf writes: the update in the clear and no /Encrypt in its trailer, so
+  readers treat the file as plain and the earlier objects no longer decrypt.
 - **A save states how it was made.** `save` and `save_incremental` return `SavedPdf`, which is
   `bytes` with `incremental`, `encrypted`, `encryption` (the algorithm's name, or `None`) and
   `removed`, the objects the source reached and the save no longer does. A full rewrite leaves
@@ -175,12 +183,13 @@ by accident: nobody loses protection without asking for it, and each save says w
 
 The pypdf facade follows pypdf rather than this table, because that is its contract: a
 `PdfWriter` starts empty, so `clone_from` an encrypted reader gives a plain file until
-`encrypt` is called. `encrypt` keeps only the key. A reader reads a file whose /Perms is
-wrong, warns, and reports `are_permissions_valid` as False, as pypdf does: it opens the
-document with `verify_permissions=False`, which core records in `diagnostics`. A file the
-facade encrypts has pypdf's encryption dictionary: /P as the flags were given, unsigned and
-with no bit set or cleared for the revision (`NewEncryption.conforming_permissions` is
-False), pypdf's padding in /U under revisions 3 and 4, and pypdf's order of entries.
+`encrypt` is called. `encrypt` is pypdf's, over core's ciphers: it keeps the key and the
+dictionary's values, not the passwords, and adds the dictionary to the writer's objects. A
+reader reads a file whose /Perms is wrong, warns, and reports `are_permissions_valid` as
+False, as pypdf does: it opens the document with `verify_permissions=False`, which core
+records in `diagnostics`. A file the facade encrypts has pypdf's encryption dictionary: /P as
+the flags were given, unsigned and with no bit set or cleared for the revision, pypdf's
+padding in /U under revisions 3 and 4, and pypdf's order of entries.
 
 Limits worth knowing:
 
@@ -216,7 +225,8 @@ All six are done. Numbers are from main, and CI reruns each of these checks on e
 4. **pypdf `generic` types. Done.** No public `pypdf.generic` name is a stand-in, and it is
    no longer partial in `tests/compat/out_of_scope.toml`. Its private submodules stay stubs.
 5. **`PdfWriter`. Done.** Pages, metadata, annotations, forms and merging. No in-scope test
-   skips for a missing writer feature. Incremental mode is built on `save_incremental`.
+   skips for a missing writer feature. Its saves, incremental ones included, are pypdf's own
+   methods.
    `scripts/check_writer_lossless.py`: 60,278 objects equal by value through a rewrite, and
    all 174 incremental updates start with the source's bytes.
 6. **Encrypted output and xref streams. Done.** The policy is under

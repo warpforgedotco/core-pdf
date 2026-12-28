@@ -541,6 +541,7 @@ class FormWriter:
     _root_object: DictionaryObject
     pages: Any
     _add_object: Any
+    _replace_object: Any
     _get_qualified_field_name: Any
 
     FFBITS_NUL = FA.FfBits(0)
@@ -693,8 +694,8 @@ class FormWriter:
         entries = annotation["/AP"]
         current = entries.get("/N")
         if isinstance(current, IndirectObject):
-            self._objects[current.idnum - 1] = stream
-            stream.indirect_reference = IndirectObject(current.idnum, 0, self)
+            # As pypdf: the replaced object keeps its generation.
+            self._replace_object(current.idnum, stream)
         else:
             entries[NameObject("/N")] = self._add_object(stream)
 

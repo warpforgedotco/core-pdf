@@ -1,9 +1,8 @@
-"""pypdf's PdfWriter, over a table of generic objects and core-pdf's serializer."""
+"""pypdf's PdfWriter, over a table of generic objects."""
 
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import logging
 import sys
 from collections.abc import Iterable
@@ -11,7 +10,6 @@ from io import BytesIO, IOBase
 from pathlib import Path
 from typing import IO, Any, Literal, NamedTuple, NoReturn, Self, cast
 
-from core_pdf.impl.document.object_writer import serialize_object
 lazy from core_pdf_compat.pypdf._page_labels import index2labels
 
 from ._deprecation import deprecation_with_replacement
@@ -45,7 +43,6 @@ from .generic import (
     create_string_object,
     is_null_or_none,
     logger_warning,
-    to_core,
 )
 lazy from . import PdfReader
 lazy from .xmp import XmpInformation
@@ -69,10 +66,6 @@ class SaveReport(NamedTuple):
     objects_written: int
     superseded: tuple[int, ...]
     removed: tuple[int, ...]
-
-
-def _digest_core(core: Any) -> bytes:
-    return hashlib.blake2b(serialize_object(core), digest_size=16).digest()
 
 
 def _get_max_pdf_version_header(header1: str, header2: str) -> str:
@@ -153,7 +146,7 @@ class PdfWriter(
         self.strict = strict
         self.incremental = incremental or full
         self._objects = []
-        self._original_hash: list[bytes | None] = []
+        self._original_hash: list[int] = []
         self._idnum_hash: dict[bytes, tuple[IndirectObject, list[IndirectObject]]] = {}
         self._id_translated = {}
         self._info_obj: Any
@@ -162,16 +155,11 @@ class PdfWriter(
         self._unresolved_links: list[tuple[ReferenceLink, ReferenceLink]] = []
         self._merged_in_pages: dict[IndirectObject | None, IndirectObject | None] = {}
         # The facade's own state. Copies of a page a link reached before the page itself was
-        # added (see _add_page); for an incremental update, what the file reached; while the
-        # writer opens and while it writes, each object's core form by index, and the changed
-        # objects; and how the last save was made.
+        # added (see _add_page); for an incremental update, what the file reached; and how
+        # the last save was made.
         self._superseded_pages: set[int] = set()
-        self._file_id: bytes | None = None
         self._original_reachable: set[int] = set()
-        self._write_cores: dict[int, Any] | None = None
-        self._increment_cache: list[IndirectObject] | None = None
         self.last_save: SaveReport | None = None
-        self._objects_written = 0
         self._incremental_clone_object_count_limit = (
             incremental_clone_object_count_limit
             if isinstance(incremental_clone_object_count_limit, int)
@@ -234,7 +222,7 @@ class PdfWriter(
         self._root_page_prefix = _RootPagePrefix()
         self._page_id2num: dict[int, int] = {}
         self._encryption: Encryption | None = None
-        self._encrypt_entry: dict[Any, Any] | None = None
+        self._encrypt_entry: DictionaryObject | None = None
         if clone_from is not None:
             if not isinstance(clone_from, PdfReader):
                 clone_from = PdfReader(clone_from)
@@ -703,13 +691,17 @@ class PdfWriter(
 
     @property
     def user_access_permissions(self) -> UserAccessPermissions | None:
-        encryption = self._encryption
-        return None if encryption is None else UserAccessPermissions(encryption.P)
+        if self._encryption is None:
+            return None
+        return UserAccessPermissions(self._encryption.permissions)
 
     @property
     def are_permissions_valid(self) -> bool | None:
-        # pypdf answers for a file it has decrypted, which a writer's own encryption is not.
-        return None
+        if self._encryption is None:
+            return None
+        if not self._encryption.is_decrypted():
+            return None
+        return self._encryption._are_permissions_valid
 
     def create_viewer_preferences(self) -> ViewerPreferences:
         o = ViewerPreferences()
@@ -725,32 +717,6 @@ class PdfWriter(
 
     def add_attachment(self, filename: str, data: str | bytes) -> EmbeddedFile:
         return EmbeddedFile._create_new(self, filename, data)
-
-    def list_objects_in_increment(self) -> list[IndirectObject]:
-        """The new and changed objects an incremental save writes."""
-        if self._increment_cache is not None:
-            return list(self._increment_cache)
-        known = len(self._original_hash)
-        changed = [
-            item.indirect_reference
-            for index, item in enumerate(self._objects)
-            if item is not None
-            and (
-                index >= known or _digest_core(self._core_form(index)) != self._original_hash[index]
-            )
-        ]
-        if self._write_cores is not None:
-            self._increment_cache = changed
-        return list(changed)
-
-    def _core_form(self, index: int) -> Any:
-        """The core form of self._objects[index], made once per write."""
-        cores = self._write_cores
-        if cores is None:
-            return to_core(self._objects[index])
-        if index not in cores:
-            cores[index] = to_core(self._objects[index])
-        return cores[index]
 
     def _repr_mimebundle_(
         self, include: Iterable[str] | None = None, exclude: Iterable[str] | None = None

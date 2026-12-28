@@ -474,13 +474,13 @@ class ContentStream(DecodedStreamObject):
             else stream._get_data_without_caching()
         )
 
-    def write_to_stream(self, stream: Any, encryption_key: object = None) -> None:
-        # pypdf 7.0.0 dropped the parameter everywhere else; ContentStream still takes and
-        # ignores it, and since 7.2.0 warns that it will go.
+    def write_to_stream(self, stream: Any, encryption_key: str | bytes | None = None) -> None:
         if encryption_key is not None:
             deprecate_no_replacement(
                 "The encryption_key parameter of ContentStream.write_to_stream()", "8.0.0"
             )
+        if not self._data and self._operations:
+            self.get_data()
         super().write_to_stream(stream)
 
     @staticmethod

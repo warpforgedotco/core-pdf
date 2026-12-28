@@ -152,6 +152,7 @@ class XrefScan:
         self.xref_free_entry: dict[int, dict[int, bool]] = {}
         self.xref_objStm: dict[int, tuple[int, int]] = {}  # noqa: N815
         self.xref_index = 0
+        self.startxref = 0
         self.trailer = DictionaryObject()
         self.xref_stream_entries = 0
         self.xref_stream_maximum_entries: int = getattr(
@@ -169,6 +170,7 @@ class XrefScan:
             # Repaired like a zero pointer, rather than seeking before the file.
             logger.warning("Negative startxref pointer (%d), treating it as zero.", startxref)
             startxref = 0
+        self.startxref = startxref
         issue = self._xref_issue(startxref)
         if issue:
             if self.strict:

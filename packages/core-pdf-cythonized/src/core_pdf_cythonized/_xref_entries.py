@@ -226,7 +226,8 @@ def pypdf_table_entries(rows: bytes, start: object, offsets: dict, free: dict):
     """Add the rows of a cross-reference table to pypdf's xref and xref_free_entry.
 
     False, with nothing added, unless every row has the standard's form. An object already
-    in the table keeps its entry: pypdf reads the newest table first.
+    in the table keeps its entry: pypdf reads the newest table first. The first row's key is
+    start itself, the number object pypdf read, and the others are the ints it counts on to.
     """
     data: cython.p_const_uchar = rows
     row: cython.p_const_uchar
@@ -239,6 +240,7 @@ def pypdf_table_entries(rows: bytes, start: object, offsets: dict, free: dict):
     number: object
     if len(rows) != count * ROW_SIZE or not are_regular_rows(data, count):
         return False
+    given: object = start
     start = PyNumber_Index(start)
     if not -NUMBER_LIMIT <= start <= NUMBER_LIMIT - count:
         return False
@@ -250,7 +252,7 @@ def pypdf_table_entries(rows: bytes, start: object, offsets: dict, free: dict):
             previous = generation
             generation_offsets = offsets.setdefault(generation, {})
             generation_free = free.setdefault(generation, {})
-        number = first + i
+        number = given if i == 0 else first + i
         if number not in generation_offsets:
             if row[17] == 0x6E:
                 generation_offsets[number] = decimal(row, 10)

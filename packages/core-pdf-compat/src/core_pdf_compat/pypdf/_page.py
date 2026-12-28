@@ -559,7 +559,7 @@ class PageObject(DictionaryObject):
             number = 0
         else:
             number = cast(int, self.page_number)
-        reader = PdfReader(BytesIO(writer._serialized()))
+        reader = PdfReader(BytesIO(writer._core_document()))
         return reader, reader._core_page(reader.pages[number])
 
     def extract_xform_text(

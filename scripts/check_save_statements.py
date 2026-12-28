@@ -18,18 +18,13 @@ logged warning.
 
 encrypted: PdfWriter.encrypt, with the page kept. The marker must not appear, and SavedPdf must
 name the algorithm.
-
-Last, the writer modules must hold no PDF structure as bytes, as only the serializer writes it.
 """
 
-import ast
 import collections
 import glob
 import logging
-import re
 import sys
 from io import BytesIO
-from pathlib import Path
 from typing import Any
 
 from core_pdf import EditableDocument, PdfDocument
@@ -55,8 +50,6 @@ PATTERNS = (
 )
 MARKER = b"corepdfremovedmarker7f3a91"
 ALGORITHMS = ("RC4-40", "RC4-128", "AES-128", "AES-256-R5", "AES-256")
-WRITER_MODULES = "packages/core-pdf-compat/src/core_pdf_compat/pypdf/_writer*.py"
-PDF_STRUCTURE = re.compile(rb"endobj|endstream|trailer|%%EOF|startxref|\bxref\b|\bobj\b")
 
 
 class Warnings(logging.Handler):
@@ -197,13 +190,6 @@ def check_encrypted(source: bytes, algorithm: str, report: Any) -> None:
     report("encrypted: says it is not", not output.encrypted)
 
 
-def check_writer_modules(report: Any) -> None:
-    for path in glob.glob(WRITER_MODULES):
-        for node in ast.walk(ast.parse(Path(path).read_text())):
-            if isinstance(node, ast.Constant) and isinstance(node.value, bytes):
-                report(f"PDF structure in {path}", bool(PDF_STRUCTURE.search(node.value)))
-
-
 def main() -> int:
     seen = Warnings()
     logging.getLogger().addHandler(seen)
@@ -218,7 +204,6 @@ def main() -> int:
             if len(problems) < 40:
                 problems.append(f"{path}: {claim}")
 
-    check_writer_modules(report)
     for index, path in enumerate(paths):
         try:
             marked = with_marked_page(path)

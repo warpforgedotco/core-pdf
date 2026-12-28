@@ -18,7 +18,6 @@ from .generic import (
 
 # The mixin is one of PdfWriter's bases, so its module cannot import _writer eagerly.
 lazy from ._page import PageObject
-lazy from ._writer import _digest_core
 
 # pypdf logs these from its _writer module.
 _SOURCE = "core_pdf_compat.pypdf._writer"
@@ -36,9 +35,8 @@ class CloneWriter:
     _file_identifiers: Any
     _id_translated: dict[int, dict[Any, Any]]
     _superseded_pages: set[int]
-    _original_hash: list[bytes | None]
+    _original_hash: list[int]
     _original_reachable: set[int]
-    _write_cores: dict[int, Any] | None
     _incremental_clone_object_count_limit: int
     _incremental_clone_object_id_limit: int
     _reader: Any
@@ -47,7 +45,6 @@ class CloneWriter:
     # Provided by the classes PdfWriter is built from.
     root_object: Any
     _add_object: Any
-    _core_form: Any
     _replace_object: Any
     _reachable: Any
 
@@ -84,18 +81,11 @@ class CloneWriter:
             )
         # must be done here before rewriting
         if self.incremental:
-            # The facade's own, where pypdf keeps each object's hash_bin: a digest of each
-            # object's core form, and what the file reaches. One core form per object serves
-            # both.
-            self._write_cores = {}
-            try:
-                self._original_hash = [
-                    None if item is None else _digest_core(self._core_form(index))
-                    for index, item in enumerate(self._objects)
-                ]
-                self._original_reachable = set(self._reachable())
-            finally:
-                self._write_cores = None
+            self._original_hash = [
+                obj.hash_bin() if obj is not None else 0 for obj in self._objects
+            ]
+            # The facade's own, for last_save: what the file reaches.
+            self._original_reachable = self._reachable()
         try:
             self._flatten()
         except IndexError as exception:
@@ -161,9 +151,9 @@ class CloneWriter:
             if inf is not None:
                 self._info_obj = cast(IndirectObject, inf.clone(self).indirect_reference)
                 assert isinstance(self._info, DictionaryObject), "mypy"
-                # The facade's digest, where pypdf stores the dictionary's hash_bin.
-                index = self._info_obj.indirect_reference.idnum - 1
-                self._original_hash[index] = _digest_core(self._core_form(index))
+                self._original_hash[self._info_obj.indirect_reference.idnum - 1] = (
+                    self._info.hash_bin()
+                )
         elif inf is not None:
             self._info_obj = self._add_object(inf.clone(self))
         with contextlib.suppress(AttributeError):

@@ -196,6 +196,8 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         self.stream, self._data, self._stream_opened = _source_bytes(stream)
         scan = XrefScan(self._data, self.strict, self)
         scan.read()
+        # Where the file says its last cross-reference section is, as pypdf keeps it.
+        self._startxref = scan.startxref
         self.xref = scan.xref
         self.xref_free_entry = scan.xref_free_entry
         self.xref_objStm = scan.xref_objStm  # noqa: N815

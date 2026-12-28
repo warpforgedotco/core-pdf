@@ -1,33 +1,30 @@
 """pypdf's object types, converted to and from core-pdf's parsed objects.
 
-Bytes are always written by core_pdf.impl.spec's serializer, so there is one writer.
+Each type writes and hashes itself with pypdf's own methods, so a saved file holds the bytes
+pypdf's holds. core-pdf reads the objects through to_core.
 """
 
 from __future__ import annotations
 
+import binascii
 import codecs
 import functools
 import hashlib
 import inspect
 import logging
-import math
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from math import log10
+from struct import iter_unpack
 from typing import Any, ClassVar, Self, cast
 
 from core_pdf.impl.base.types import PdfName, PdfReference, PdfString
-from core_pdf.impl.document.object_writer import serialize_object
 from core_pdf.impl.recovery.lexer import BareKeyword
-from core_pdf.impl.spec.s_07_filters.codecs import encode_flate
 from core_pdf.impl.spec.s_07_syntax.stream import PdfStream
 from core_pdf_compat.pypdf._configuration import get_configuration
-lazy from core_pdf.impl.spec.s_07_syntax.serialize import (
-    ObjectLayout,
-    serialize_name,
-    serialize_spaced_real,
-)
+lazy from core_pdf_compat.pypdf.constants import FilterTypes, StreamAttributes
 lazy from core_pdf_compat.pypdf.errors import (
     STREAM_TRUNCATED_PREMATURELY,
     LimitReachedError,
@@ -51,8 +48,8 @@ def logger_warning(message: str, *, source: str, **values: Any) -> None:
         logging.getLogger(source).warning(message)
 
 
-# clone, replicate and the hash functions follow pypdf, Copyright (c) 2006, Mathieu Fenniak,
-# under its BSD-style license.
+# clone, replicate, write_to_stream and the hash functions are pypdf's, Copyright (c) 2006,
+# Mathieu Fenniak, under its BSD-style license.
 class PdfObject:
     hash_func: Callable[..., Any] = hashlib.sha1
     # Declared, not defaulted: as in pypdf, a direct object has no indirect_reference.
@@ -67,8 +64,9 @@ class PdfObject:
         return f"{self}".encode()
 
     def hash_value(self) -> bytes:
-        digest = self.hash_func(self.hash_value_data()).hexdigest()
-        return f"{self.__class__.__name__}:{digest}".encode()
+        return (
+            f"{self.__class__.__name__}:{self.hash_func(self.hash_value_data()).hexdigest()}"
+        ).encode()
 
     def replicate(self, pdf_dest: Any) -> Any:
         return self.clone(pdf_dest)
@@ -134,7 +132,7 @@ class PdfObject:
         return self
 
     def write_to_stream(self, stream: Any) -> None:
-        stream.write(serialize_object(to_core(self), ObjectLayout.SPACED))
+        raise NotImplementedError
 
 
 class NullObject(PdfObject):
@@ -151,6 +149,9 @@ class NullObject(PdfObject):
 
     def hash_bin(self) -> int:
         return hash((self.__class__,))
+
+    def write_to_stream(self, stream: Any) -> None:
+        stream.write(b"null")
 
     @staticmethod
     def read_from_stream(stream: Any) -> NullObject:
@@ -189,6 +190,12 @@ class BooleanObject(PdfObject):
     def hash_bin(self) -> int:
         return hash((self.__class__, self.value))
 
+    def write_to_stream(self, stream: Any) -> None:
+        if self.value:
+            stream.write(b"true")
+        else:
+            stream.write(b"false")
+
     @staticmethod
     def read_from_stream(stream: Any) -> BooleanObject:
         word = stream.read(4)
@@ -199,10 +206,12 @@ class BooleanObject(PdfObject):
             return BooleanObject(False)
         raise PdfReadError("Could not read Boolean object")
 
-    def __eq__(self, other: object) -> bool:
-        if isinstance(other, BooleanObject):
-            return self.value == other.value
-        return self.value == other if isinstance(other, bool) else False
+    def __eq__(self, o: object, /) -> bool:
+        if isinstance(o, BooleanObject):
+            return self.value == o.value
+        if isinstance(o, bool):
+            return self.value == o
+        return False
 
     def __hash__(self) -> int:
         return self.hash_bin()
@@ -235,10 +244,13 @@ class NumberObject(int, PdfObject):
         )
 
     def hash_bin(self) -> int:
-        return hash((self.__class__, int(self)))
+        return hash((self.__class__, self.as_numeric()))
 
     def as_numeric(self) -> int:
-        return int(self)
+        return int(repr(self).encode("utf8"))
+
+    def write_to_stream(self, stream: Any) -> None:
+        stream.write(repr(self).encode("utf8"))
 
     @staticmethod
     def read_from_stream(stream: Any) -> NumberObject | FloatObject:
@@ -248,6 +260,9 @@ class NumberObject(int, PdfObject):
         if b"." in num:
             return FloatObject(num)
         return NumberObject(num)
+
+
+FLOAT_WRITE_PRECISION = 8  # shall be min 5 digits max, allow user adj
 
 
 class FloatObject(float, PdfObject):
@@ -278,20 +293,22 @@ class FloatObject(float, PdfObject):
         )
 
     def hash_bin(self) -> int:
-        return hash((self.__class__, float(self)))
+        return hash((self.__class__, self.as_numeric()))
 
     def myrepr(self) -> str:
-        if not math.isfinite(self):
-            # pypdf's own error: its rounding takes the integer part of the logarithm.
-            int(math.log10(abs(self)))
-        # Rounded as pypdf writes it, which is also what the serializer writes.
-        return serialize_spaced_real(float(self)).decode("ascii")
+        if self == 0:
+            return "0.0"
+        nb = FLOAT_WRITE_PRECISION - int(log10(abs(self)))
+        return f"{self:.{max(1, nb)}f}".rstrip("0").rstrip(".")
 
     def __repr__(self) -> str:
         return self.myrepr()
 
     def as_numeric(self) -> float:
         return float(self)
+
+    def write_to_stream(self, stream: Any) -> None:
+        stream.write(self.myrepr().encode("utf8"))
 
 
 class NameObject(str, PdfObject):  # noqa: SLOT000
@@ -318,11 +335,30 @@ class NameObject(str, PdfObject):  # noqa: SLOT000
         return hash((self.__class__, self))
 
     def renumber(self) -> bytes:
-        return serialize_name(_name_bytes(self))
+        out = self[0].encode("utf-8")
+        if out != b"/":
+            raise PdfStreamError(
+                f"Incorrect first char in NameObject, should start with '/': ({self})"
+            )
+        parts = [out]
+        for c in self[1:]:
+            if c > "~":
+                parts.extend(f"#{x:02X}".encode() for x in c.encode("utf-8"))
+            else:
+                try:
+                    parts.append(self.renumber_table[c])
+                except KeyError:
+                    parts.append(c.encode("utf-8"))
+        return b"".join(parts)
 
     def _sanitize(self) -> NameObject:
         name = str(self).removeprefix("/")
-        return NameObject("/" + re.sub(r"[^a-zA-Z0-9_-]", "_", name))
+        name = re.sub(" ", "_", name)
+        name = re.sub("[^a-zA-Z0-9_-]", "_", name)
+        return NameObject("/" + name)
+
+    def write_to_stream(self, stream: Any) -> None:
+        stream.write(self.renumber())
 
     @staticmethod
     def unnumber(sin: bytes) -> bytes:
@@ -446,27 +482,47 @@ class TextStringObject(str, PdfObject):  # noqa: SLOT000
 
     @property
     def original_bytes(self) -> bytes:
-        return self.get_original_bytes() if self._original_bytes is None else self._original_bytes
-
-    def _encode_utf16(self) -> bytes:
-        if self.utf16_bom == codecs.BOM_UTF16_LE:
-            return codecs.BOM_UTF16_LE + self.encode("utf-16le")
-        if self.utf16_bom == codecs.BOM_UTF16_BE:
-            return codecs.BOM_UTF16_BE + self.encode("utf-16be")
-        return self.encode("utf-16be")
-
-    def get_original_bytes(self) -> bytes:
-        return self._encode_utf16() if self.autodetect_utf16 else encode_pdfdocencoding(self)
-
-    def get_encoded_bytes(self) -> bytes:
         if self._original_bytes is not None:
             return self._original_bytes
+        return self.get_original_bytes()
+
+    def get_original_bytes(self) -> bytes:
         if self.autodetect_utf16:
-            return self._encode_utf16()
-        try:
+            if self.utf16_bom == codecs.BOM_UTF16_LE:
+                return codecs.BOM_UTF16_LE + self.encode("utf-16le")
+            if self.utf16_bom == codecs.BOM_UTF16_BE:
+                return codecs.BOM_UTF16_BE + self.encode("utf-16be")
+            return self.encode("utf-16be")
+        if self.autodetect_pdfdocencoding:
             return encode_pdfdocencoding(self)
+        raise Exception("no information about original bytes")
+
+    def get_encoded_bytes(self) -> bytes:
+        try:
+            if self._original_bytes is not None:
+                return self._original_bytes
+            if self.autodetect_utf16:
+                raise UnicodeEncodeError("", "forced", -1, -1, "")
+            bytearr = encode_pdfdocencoding(self)
         except UnicodeEncodeError:
-            return self._encode_utf16()
+            if self.utf16_bom == codecs.BOM_UTF16_LE:
+                bytearr = codecs.BOM_UTF16_LE + self.encode("utf-16le")
+            elif self.utf16_bom == codecs.BOM_UTF16_BE:
+                bytearr = codecs.BOM_UTF16_BE + self.encode("utf-16be")
+            else:
+                bytearr = self.encode("utf-16be")
+        return bytearr
+
+    def write_to_stream(self, stream: Any) -> None:
+        bytearr = self.get_encoded_bytes()
+        stream.write(b"(")
+        for c_ in iter_unpack("c", bytearr):
+            c = cast(bytes, c_[0])
+            if not c.isalnum() and c != b" ":
+                stream.write(b"\\%03o" % ord(c))
+            else:
+                stream.write(c)
+        stream.write(b")")
 
 
 class ByteStringObject(bytes, PdfObject):
@@ -486,14 +542,20 @@ class ByteStringObject(bytes, PdfObject):
 
     @property
     def original_bytes(self) -> bytes:
-        return bytes(self)
+        return self
+
+    def write_to_stream(self, stream: Any) -> None:
+        stream.write(b"<")
+        stream.write(binascii.hexlify(self))
+        stream.write(b">")
 
     def __str__(self) -> str:
-        for charset in ("utf-16", *NameObject.CHARSETS):
+        charset_to_try = ["utf-16", *list(NameObject.CHARSETS)]
+        for enc in charset_to_try:
             try:
-                return self.decode(charset)
+                return self.decode(enc)
             except UnicodeDecodeError:
-                continue
+                pass
         raise PdfReadError("Cannot decode ByteStringObject.")
 
 
@@ -545,7 +607,14 @@ class ArrayObject(list[Any], PdfObject):
         return arr
 
     def hash_bin(self) -> int:
-        return hash((self.__class__, tuple(item.hash_bin() for item in self)))
+        return hash((self.__class__, tuple(x.hash_bin() for x in self)))
+
+    def write_to_stream(self, stream: Any) -> None:
+        stream.write(b"[")
+        for data in self:
+            stream.write(b" ")
+            data.write_to_stream(stream)
+        stream.write(b" ]")
 
     def items(self) -> Iterable[Any]:
         return enumerate(self)
@@ -829,8 +898,18 @@ class DictionaryObject(dict[Any, Any], PdfObject):
                     )
 
     def hash_bin(self) -> int:
-        entries = tuple((key, value.hash_bin()) for key, value in dict.items(self))
-        return hash((self.__class__, entries))
+        return hash((self.__class__, tuple(((k, v.hash_bin()) for k, v in self.items()))))
+
+    def write_to_stream(self, stream: Any) -> None:
+        stream.write(b"<<\n")
+        for key, value in self.items():
+            if len(key) > 2 and key[1] == "%" and (key[-1] == "%"):
+                continue
+            key.write_to_stream(stream)
+            stream.write(b" ")
+            value.write_to_stream(stream)
+            stream.write(b"\n")
+        stream.write(b">>")
 
     def __getitem__(self, key: Any) -> Any:
         # pypdf asks every value for its object, a direct one too.
@@ -1084,8 +1163,7 @@ class DictionaryObject(dict[Any, Any], PdfObject):
 # Fenniak, under its BSD-style license. core_pdf.impl.spec does the decoding and encoding.
 class StreamObject(DictionaryObject):
     def __init__(self) -> None:
-        super().__init__()
-        self._data = b""
+        self._data: bytes = b""
         self.decoded_self: DecodedStreamObject | None = None
 
     def replicate(self, pdf_dest: Any) -> StreamObject:
@@ -1130,7 +1208,17 @@ class StreamObject(DictionaryObject):
         return hash((super().hash_bin(), self._data))
 
     def hash_value_data(self) -> bytes:
-        return super().hash_value_data() + self._get_data_without_caching()
+        data = super().hash_value_data()
+        data += self._get_data_without_caching()
+        return data
+
+    def write_to_stream(self, stream: Any) -> None:
+        self[NameObject(StreamAttributes.LENGTH)] = NumberObject(len(self._data))
+        DictionaryObject.write_to_stream(self, stream)
+        del self[StreamAttributes.LENGTH]
+        stream.write(b"\nstream\n")
+        stream.write(self._data)
+        stream.write(b"\nendstream")
 
     def get_data(self) -> bytes:
         return self._data
@@ -1160,29 +1248,48 @@ class StreamObject(DictionaryObject):
     def initialize_from_dictionary(
         data: dict[str, Any],
     ) -> EncodedStreamObject | DecodedStreamObject:
-        stream = EncodedStreamObject() if "/Filter" in data else DecodedStreamObject()
-        stream._data = data.pop("__streamdata__")
-        data.pop("/Length", None)
-        dict.update(stream, data)
-        return stream
+        retval: EncodedStreamObject | DecodedStreamObject
+        if StreamAttributes.FILTER in data:
+            retval = EncodedStreamObject()
+        else:
+            retval = DecodedStreamObject()
+        retval._data = data["__streamdata__"]
+        del data["__streamdata__"]
+        if StreamAttributes.LENGTH in data:
+            del data[StreamAttributes.LENGTH]
+        retval.update(data)
+        return retval
 
     def flate_encode(self, level: int = -1) -> EncodedStreamObject:
-        output = EncodedStreamObject()
-        dict.update(output, self)
-        flate = NameObject("/FlateDecode")
-        if "/Filter" in self:
-            filters = self["/Filter"]
-            names = list(filters) if isinstance(filters, ArrayObject) else [filters]
-            parms = self.get("/DecodeParms", NullObject())
-            parms = list(parms) if isinstance(parms, ArrayObject) else [parms] * len(names)
-            output[NameObject("/Filter")] = ArrayObject([flate, *names])
-            output[NameObject("/DecodeParms")] = ArrayObject([NullObject(), *parms])
+        from .filters import FlateDecode
+
+        if StreamAttributes.FILTER in self:
+            f = self[StreamAttributes.FILTER]
+            if isinstance(f, ArrayObject):
+                f = ArrayObject([NameObject(FilterTypes.FLATE_DECODE), *f])
+                try:
+                    params = ArrayObject(
+                        [NullObject(), *self.get(StreamAttributes.DECODE_PARMS, ArrayObject())]
+                    )
+                except TypeError:
+                    params = ArrayObject(
+                        [NullObject(), self.get(StreamAttributes.DECODE_PARMS, ArrayObject())]
+                    )
+            else:
+                f = ArrayObject([NameObject(FilterTypes.FLATE_DECODE), f])
+                params = ArrayObject(
+                    [NullObject(), self.get(StreamAttributes.DECODE_PARMS, NullObject())]
+                )
         else:
-            output[NameObject("/Filter")] = flate
-        # The bytes held, as in pypdf: a content stream whose operations were read holds
-        # none until get_data writes them back.
-        output._data = encode_flate(self._data, level)
-        return output
+            f = NameObject(FilterTypes.FLATE_DECODE)
+            params = None
+        retval = EncodedStreamObject()
+        retval.update(self)
+        retval[NameObject(StreamAttributes.FILTER)] = f
+        if params is not None:
+            retval[NameObject(StreamAttributes.DECODE_PARMS)] = params
+        retval._data = FlateDecode.encode(self._data, level)
+        return retval
 
 
 class DecodedStreamObject(StreamObject):
@@ -1190,6 +1297,12 @@ class DecodedStreamObject(StreamObject):
 
 
 class EncodedStreamObject(StreamObject):
+    def __init__(self) -> None:
+        self.decoded_self: DecodedStreamObject | None = None
+
+    def hash_value_data(self) -> bytes:
+        return DictionaryObject.hash_value_data(self) + self._data
+
     def get_data(self) -> bytes:
         if self.decoded_self is None:
             decoded = DecodedStreamObject()
@@ -1201,18 +1314,23 @@ class EncodedStreamObject(StreamObject):
         return self.decoded_self.get_data()
 
     def set_data(self, data: bytes) -> None:
-        if self.get("/Filter", "") not in ("/FlateDecode", ["/FlateDecode"]):
+        from .filters import FlateDecode
+
+        if self.get(StreamAttributes.FILTER, "") in (
+            FilterTypes.FLATE_DECODE,
+            [FilterTypes.FLATE_DECODE],
+        ):
+            if not isinstance(data, bytes):
+                raise TypeError("Data must be bytes")
+            if self.decoded_self is None:
+                self.get_data()
+            assert self.decoded_self is not None, "mypy"
+            self.decoded_self.set_data(data)
+            super().set_data(FlateDecode.encode(data))
+        else:
             raise PdfReadError(
                 "Streams encoded with a filter different from FlateDecode are not supported"
             )
-        if not isinstance(data, bytes):
-            raise TypeError("Data must be bytes")
-        self.get_data()
-        assert self.decoded_self is not None
-        self.decoded_self.set_data(data)
-        # The new data has no predictor applied, so the old parameters would corrupt it.
-        self.pop("/DecodeParms", None)
-        self._data = encode_flate(data)
 
     def _get_data_without_caching(self) -> bytes:
         cached = self.decoded_self
@@ -1691,7 +1809,7 @@ def _core_dictionary(items: Iterable[tuple[Any, Any]]) -> dict[Any, Any]:
 
 
 def to_core(value: Any) -> Any:
-    """Convert a pypdf object for core-pdf's serializer."""
+    """Convert a pypdf object to the form core-pdf reads."""
     convert = _TO_CORE.get(type(value))
     return _to_core_by_checks(value) if convert is None else convert(value)
 
