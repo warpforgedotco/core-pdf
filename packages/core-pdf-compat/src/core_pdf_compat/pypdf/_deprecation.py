@@ -43,41 +43,38 @@ def deprecate_no_replacement(name: str, removed_in: str) -> None:
     deprecate(f"{name} is deprecated and will be removed in pypdf {removed_in}.", 4)
 
 
-def deprecate_positional_arguments(
-    removed_in: str, name: str | None = None
-) -> Callable[[Callable[..., Any]], Any]:
-    """For a function whose parameters became keyword-only: take positional arguments for
-    them, in the order of the signature, and warn. `name` is the name to warn with, for a
-    method defined in a mixin of the class pypdf has it in."""
-
-    def decorator(function: Callable[..., Any]) -> Callable[..., Any]:
-        parameters = inspect.signature(function).parameters.values()
+def deprecate_positional_arguments(removed_in: str) -> Callable[[Callable[..., Any]], Any]:
+    def decorator(func: Any) -> Any:
+        parameters = inspect.signature(func).parameters.values()
         positional_count = sum(
             parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
             for parameter in parameters
         )
-        keyword_only = [
+        keyword_only_names = [
             parameter.name for parameter in parameters if parameter.kind == parameter.KEYWORD_ONLY
         ]
-        shown = getattr(function, "__qualname__", "") if name is None else name
 
-        @functools.wraps(function)
+        @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            extra = args[positional_count:]
-            if extra:
-                if len(extra) > len(keyword_only):
+            extra_args = args[positional_count:]
+            if extra_args:
+                if len(extra_args) > len(keyword_only_names):
                     raise TypeError(
-                        f"{shown}() takes {positional_count + len(keyword_only)} "
+                        f"{func.__qualname__}() takes {positional_count + len(keyword_only_names)} "
                         f"positional arguments but {len(args)} were given"
                     )
-                for parameter, value in zip(keyword_only, extra, strict=False):
-                    if parameter in kwargs:
-                        raise TypeError(f"{shown}() got multiple values for argument '{parameter}'")
-                    kwargs[parameter] = value
+                for name, value in zip(keyword_only_names, extra_args, strict=False):
+                    if name in kwargs:
+                        raise TypeError(
+                            f"{func.__qualname__}() got multiple values for argument '{name}'"
+                        )
+                    kwargs[name] = value
                 deprecate_with_replacement(
-                    f"Passing positional arguments to {shown}()", "keyword arguments", removed_in
+                    f"Passing positional arguments to {func.__qualname__}()",
+                    "keyword arguments",
+                    removed_in,
                 )
-            return function(*args[:positional_count], **kwargs)
+            return func(*args[:positional_count], **kwargs)
 
         return wrapper
 

@@ -8,13 +8,14 @@ import sys
 from copy import deepcopy
 from io import BytesIO, UnsupportedOperation
 from pathlib import Path
-from typing import Any, cast
+from types import TracebackType
+from typing import Any, Self, cast
 
 from core_pdf import PdfDocument
 from core_pdf.impl.spec.exceptions import PdfError
 from core_pdf.impl.spec.s_07_syntax.xref import PdfXRefEntry, key_for
 from core_pdf.impl.spec.s_08_graphics.matrix import multiply_affine
-from core_pdf_compat._shared import ClosingMixin, PdfInput
+from core_pdf_compat._shared import PdfInput
 from core_pdf_compat.pdfminer.pdftypes import DocumentView
 from core_pdf_compat.pypdf._configuration import (
     Configuration,
@@ -23,7 +24,7 @@ from core_pdf_compat.pypdf._configuration import (
     get_configuration,
     overwrite_configuration,
 )
-from core_pdf_compat.pypdf._doc_common import DocumentInformation, PdfDocCommon
+from core_pdf_compat.pypdf._doc_common import DocumentInformation, PdfDocCommon, define_in
 from core_pdf_compat.pypdf._encryption import Encryption, PasswordType
 from core_pdf_compat.pypdf._generic_read import (
     read_non_whitespace,
@@ -97,7 +98,7 @@ def _holds_object(data: bytes, offset: object, number: int, generation: int) -> 
     return header is not None and (int(header[1]), int(header[2])) == (number, generation)
 
 
-class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
+class PdfReader(ObjectReader, PdfDocCommon):
     # How many lines pypdf reads back from the end for startxref past a run of %%EOF markers.
     _MAX_STARTXREF_RECOVERY_LINES = 1000
 
@@ -801,6 +802,17 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
             data = {key: value for key, value in data.items() if key not in exclude}
         return data
 
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
     def close(self) -> None:
         if self._stream_opened:
             self.stream.close()
@@ -831,6 +843,8 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
 def mult(m: list[float], n: list[float]) -> list[float]:
     return list(multiply_affine(m, n))
 
+
+define_in(PdfReader, ObjectReader)
 
 __all__ = (
     "Configuration",

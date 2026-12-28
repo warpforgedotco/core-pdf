@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import IO, Any, Literal, NamedTuple, NoReturn, Self, cast
 
 from ._deprecation import deprecation_with_replacement
-from ._doc_common import DocumentInformation, PdfDocCommon, _VirtualList
+from ._doc_common import DocumentInformation, PdfDocCommon, _VirtualList, define_in
 from ._encryption import Encryption
 from ._generic_trees import EmbeddedFile, ReferenceLink, extract_links
 from ._page import PageObject
@@ -710,5 +710,7 @@ class PdfWriter(
             data = {key: value for key, value in data.items() if key not in exclude}
         return data
 
+
+define_in(PdfWriter, OutlineWriter, MergeWriter, EditWriter, FormWriter, CloneWriter, SaveWriter)
 
 __all__ = ("PageObject", "PdfWriter", "SaveReport")

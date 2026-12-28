@@ -39,6 +39,7 @@ import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from types import CodeType, FunctionType
 from typing import Any, cast
 
 from core_pdf_compat.pypdf._configuration import get_configuration
@@ -242,6 +243,43 @@ class _VirtualList(Sequence[Any]):
 
     def __str__(self) -> str:
         return f"[{', '.join(f'PageObject({i})' for i in range(self.length_function()))}]"
+
+
+def _renamed_code(code: CodeType, old: str, new: str) -> CodeType:
+    consts = tuple(
+        _renamed_code(item, old, new) if isinstance(item, CodeType) else item
+        for item in code.co_consts
+    )
+    name = code.co_qualname
+    if name == old or name.startswith(old + "."):
+        name = new + name[len(old) :]
+    return code.replace(co_consts=consts, co_qualname=name)
+
+
+def _functions_of(member: Any) -> Iterator[FunctionType]:
+    if isinstance(member, property):
+        for accessor in (member.fget, member.fset, member.fdel):
+            yield from _functions_of(accessor)
+        return
+    if isinstance(member, (staticmethod, classmethod)):
+        member = member.__func__
+    while isinstance(member, FunctionType):
+        yield member
+        member = getattr(member, "__wrapped__", None)
+
+
+def define_in(owner: type, *mixins: type) -> None:
+    """Name the functions of a class's mixins as pypdf names them, which defines them all
+    in the one class: a wrong call, a deprecation warning and a traceback give that name."""
+    for mixin in mixins:
+        old, new = mixin.__qualname__, owner.__qualname__
+        for member in vars(mixin).values():
+            for function in _functions_of(member):
+                if not function.__qualname__.startswith(old + "."):
+                    continue
+                function.__code__ = _renamed_code(function.__code__, old, new)
+                function.__qualname__ = new + function.__qualname__[len(old) :]
+                function.__module__ = owner.__module__
 
 
 def _kid_position(kids: ArrayObject, page: Any, index: int, pages: Any) -> int:

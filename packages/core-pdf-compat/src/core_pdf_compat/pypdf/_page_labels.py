@@ -11,7 +11,7 @@ import math
 import string
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 from .generic import (
     ArrayObject,
@@ -464,3 +464,55 @@ def index2labels(pdf: Any, page_count: int) -> list[str]:
     if "/Kids" in number_tree and not isinstance(number_tree["/Kids"], NullObject):
         return _get_labels_from_kids(number_tree, page_count)
     return _index2labels_page_by_page(pdf, page_count)
+
+
+def _collect_page_label_nums(node: DictionaryObject, nums: ArrayObject) -> None:
+    visited: set[int] = set()
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if id(current) in visited:
+            continue
+        visited.add(id(current))
+        if not is_null_or_none(current.get("/Kids")):
+            stack.extend(
+                cast(DictionaryObject, kid.get_object())
+                for kid in reversed(cast(ArrayObject, current["/Kids"]))
+            )
+        else:
+            nums.extend(cast(ArrayObject, current["/Nums"]))
+
+
+def nums_insert(key: NumberObject, value: DictionaryObject, nums: ArrayObject) -> None:
+    if len(nums) % 2 != 0:
+        raise ValueError("A nums like array must have an even number of elements")
+    i = len(nums)
+    while i != 0 and key <= nums[i - 2]:
+        i = i - 2
+    if i < len(nums) and key == nums[i]:
+        nums[i + 1] = value
+    else:
+        nums.insert(i, key)
+        nums.insert(i + 1, value)
+
+
+def nums_clear_range(key: NumberObject, page_index_to: int, nums: ArrayObject) -> None:
+    if len(nums) % 2 != 0:
+        raise ValueError("A nums like array must have an even number of elements")
+    if page_index_to < key:
+        raise ValueError("page_index_to must be greater or equal than key")
+    i = nums.index(key) + 2
+    while i < len(nums) and nums[i] <= page_index_to:
+        nums.pop(i)
+        nums.pop(i)
+
+
+def nums_next(
+    key: NumberObject, nums: ArrayObject
+) -> tuple[NumberObject | None, DictionaryObject | None]:
+    if len(nums) % 2 != 0:
+        raise ValueError("A nums like array must have an even number of elements")
+    i = nums.index(key) + 2
+    if i < len(nums):
+        return (nums[i], nums[i + 1])
+    return (None, None)
