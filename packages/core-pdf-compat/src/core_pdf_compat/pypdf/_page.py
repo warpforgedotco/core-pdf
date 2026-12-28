@@ -1166,6 +1166,93 @@ class PageObject(DictionaryObject):
                 else:
                     raise ValueError("Page must be part of a PdfWriter") from exception
 
+    def _get_fonts(self) -> tuple[set[str], set[str]]:
+        obj = self.get_object()
+        assert isinstance(obj, DictionaryObject)
+        fonts: set[str] = set()
+        embedded: set[str] = set()
+        fonts, embedded = _get_fonts_walk(obj, fonts, embedded)
+        unembedded = fonts - embedded
+        return (embedded, unembedded)
+
+
+def _get_fonts_walk(
+    obj: DictionaryObject, fnt: set[str], emb: set[str]
+) -> tuple[set[str], set[str]]:
+    fontkeys = ("/FontFile", "/FontFile2", "/FontFile3")
+
+    def process_font(f: PdfObject) -> None:
+        nonlocal fnt, emb
+        f = cast(DictionaryObject, f.get_object())
+        if "/BaseFont" in f:
+            fnt.add(cast(str, f["/BaseFont"]))
+        if (
+            "/CharProcs" in f
+            or (
+                "/FontDescriptor" in f
+                and any(x in cast(DictionaryObject, f["/FontDescriptor"]) for x in fontkeys)
+            )
+            or (
+                "/DescendantFonts" in f
+                and "/FontDescriptor"
+                in cast(DictionaryObject, cast(ArrayObject, f["/DescendantFonts"])[0].get_object())
+                and any(
+                    x
+                    in cast(
+                        DictionaryObject,
+                        cast(
+                            DictionaryObject,
+                            cast(ArrayObject, f["/DescendantFonts"])[0].get_object(),
+                        )["/FontDescriptor"],
+                    )
+                    for x in fontkeys
+                )
+            )
+        ):
+            try:
+                emb.add(cast(str, f["/BaseFont"]))
+            except KeyError:
+                emb.add("(" + cast(str, f["/Subtype"]) + ")")
+
+    if "/DR" in obj and "/Font" in cast(DictionaryObject, obj["/DR"]):
+        for f in cast(DictionaryObject, cast(DictionaryObject, obj["/DR"])["/Font"]).values():
+            process_font(f)
+    if "/Resources" in obj:
+        resources = cast(DictionaryObject, obj["/Resources"]).get_object()
+        if not isinstance(resources, DictionaryObject):
+            if not is_null_or_none(resources):
+                logger_warning(
+                    "Resources are not a dictionary: %(resources)s",
+                    source=_SOURCE,
+                    resources=resources,
+                )
+            resources = DictionaryObject()
+        if "/Font" in resources:
+            for f in cast(DictionaryObject, resources["/Font"]).values():
+                process_font(f)
+        if "/XObject" in resources:
+            for x in cast(DictionaryObject, resources["/XObject"]).values():
+                _get_fonts_walk(cast(DictionaryObject, x.get_object()), fnt, emb)
+    if "/Annots" in obj:
+        for a in cast(ArrayObject, obj["/Annots"]):
+            _get_fonts_walk(cast(DictionaryObject, a.get_object()), fnt, emb)
+    if "/AP" in obj:
+        normal = cast(DictionaryObject, obj["/AP"]).get("/N")
+        if normal is not None:
+            normal = normal.get_object()
+        if isinstance(normal, StreamObject):
+            _get_fonts_walk(normal, fnt, emb)
+        elif isinstance(normal, DictionaryObject):
+            for a in normal.values():
+                _get_fonts_walk(cast(DictionaryObject, a.get_object()), fnt, emb)
+        elif not is_null_or_none(normal):
+            logger_warning(
+                "The normal appearance is not a stream or a dictionary: %(normal)s",
+                source=_SOURCE,
+                normal=normal,
+            )
+    return (fnt, emb)
+
 
 __all__ = [
     "MERGE_CROP_BOX",
