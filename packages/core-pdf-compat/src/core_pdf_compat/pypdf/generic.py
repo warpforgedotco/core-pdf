@@ -336,8 +336,12 @@ class NameObject(str, PdfObject):  # noqa: SLOT000
 
     def renumber(self) -> bytes:
         # The facade's own: a name the loop below leaves as it is, under the table pypdf
-        # ships (one changed in place is not seen), is written without the loop.
-        if self.renumber_table is _RENUMBER_TABLE and _PLAIN_NAME(self) is not None:
+        # ships (one changed in place is not seen), is written without the loop. The test
+        # allocates nothing, where a regular expression allocates a stack for each match.
+        if (
+            self.renumber_table is _RENUMBER_TABLE
+            and str.rstrip(self, _PLAIN_NAME_CHARACTERS) == "/"
+        ):
             return str.encode(self, "utf-8")
         out = self[0].encode("utf-8")
         if out != b"/":
@@ -430,12 +434,11 @@ def _name_bytes(name: str) -> bytes:
 
 
 _RENUMBER_TABLE = NameObject.renumber_table
-# "/" and characters renumber() writes as they are: none after "~", none in the table.
-_PLAIN_NAME = re.compile(
-    "/["
-    + re.escape("".join(chr(code) for code in range(33, 127) if chr(code) not in _RENUMBER_TABLE))
-    + "]*"
-).fullmatch
+# The characters renumber() writes as they are: none after "~", none in the table, which has
+# "/". A name is "/" and then only these when stripping them from its end leaves "/".
+_PLAIN_NAME_CHARACTERS = "".join(
+    chr(code) for code in range(33, 127) if chr(code) not in _RENUMBER_TABLE
+)
 
 
 class TextStringObject(str, PdfObject):  # noqa: SLOT000
