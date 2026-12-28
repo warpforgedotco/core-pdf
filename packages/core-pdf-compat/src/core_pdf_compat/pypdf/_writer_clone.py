@@ -2,32 +2,26 @@
 
 from __future__ import annotations
 
-import logging
-from copy import copy
+import contextlib
 from typing import Any, cast
 
 from ._page_tree import flatten_page_tree
 from .errors import LimitReachedError, PdfReadError
 from .generic import (
     ArrayObject,
-    ByteStringObject,
-    ContentStream,
     DictionaryObject,
     IndirectObject,
     NameObject,
     NullObject,
-    StreamObject,
-    TextStringObject,
-    is_null_or_none,
     logger_warning,
 )
 
 # The mixin is one of PdfWriter's bases, so its module cannot import _writer eagerly.
 lazy from ._page import PageObject
-lazy from ._writer import PdfWriter, _digest_core
+lazy from ._writer import _digest_core
 
 # pypdf logs these from its _writer module.
-logger = logging.getLogger("core_pdf_compat.pypdf._writer")
+_SOURCE = "core_pdf_compat.pypdf._writer"
 
 
 class CloneWriter:
@@ -45,8 +39,10 @@ class CloneWriter:
     _original_hash: list[bytes | None]
     _original_reachable: set[int]
     _write_cores: dict[int, Any] | None
-    _count_limit: int
-    _id_limit: int
+    _incremental_clone_object_count_limit: int
+    _incremental_clone_object_id_limit: int
+    _reader: Any
+    _info: Any
 
     # Provided by the classes PdfWriter is built from.
     root_object: Any
@@ -55,30 +51,25 @@ class CloneWriter:
     _replace_object: Any
     _reachable: Any
 
-    @staticmethod
-    def _empty_copy(value: Any) -> Any:
-        if isinstance(value, StreamObject):
-            duplicate = (
-                ContentStream(None, None) if isinstance(value, ContentStream) else type(value)()
-            )
-            # The stored bytes stay encoded, so they keep matching the copied /Filter.
-            duplicate._data = value._stored_data()
-            return duplicate
-        if isinstance(value, DictionaryObject):
-            return DictionaryObject()
-        if isinstance(value, ArrayObject):
-            return ArrayObject()
-        return value
-
     def clone_reader_document_root(self, reader: Any) -> None:
         self._info_obj = None
         if self.incremental:
-            self._clone_in_place(reader)
+            object_ids = self._collect_incremental_clone_object_ids(reader)
+            self._objects = [None] * (object_ids[-1] if object_ids else 0)
+            generations = {
+                object_id: generation
+                for generation in sorted(reader.xref)
+                for object_id in reader.xref[generation]
+            }
+            for object_id in object_ids:
+                generation = generations.get(object_id, 0)
+                reader_object = reader.get_object(IndirectObject(object_id, generation, reader))
+                if reader_object is not None:
+                    self._objects[object_id - 1] = reader_object.replicate(self)
         else:
             self._objects.clear()
-            self._root_object = reader.root_object.clone(self)
-            self._pages = self._root_object.raw_get("/Pages")
-
+        self._root_object = reader.root_object.clone(self)
+        self._pages = self._root_object.raw_get("/Pages")
         trailer_size = cast(int, reader.trailer["/Size"])
         if len(self._objects) > trailer_size:
             if self.strict:
@@ -87,14 +78,15 @@ class CloneWriter:
                 )
             logger_warning(
                 "Object count %(object_count)d exceeds defined trailer size %(trailer_size)d",
-                source=logger.name,
+                source=_SOURCE,
                 object_count=len(self._objects),
                 trailer_size=trailer_size,
             )
-
-        # Before flattening, which moves inherited entries into the pages as pypdf does.
+        # must be done here before rewriting
         if self.incremental:
-            # One core form per object serves both the hashes and the reachability walk.
+            # The facade's own, where pypdf keeps each object's hash_bin: a digest of each
+            # object's core form, and what the file reaches. One core form per object serves
+            # both.
             self._write_cores = {}
             try:
                 self._original_hash = [
@@ -104,74 +96,38 @@ class CloneWriter:
                 self._original_reachable = set(self._reachable())
             finally:
                 self._write_cores = None
-
         try:
             self._flatten()
         except IndexError as exception:
             raise PdfReadError("Got index error while flattening.") from exception
-
+        assert self.flattened_pages is not None
         for p in self.flattened_pages:
             self._replace_object(cast(IndirectObject, p.indirect_reference).idnum, p)
             if not self.incremental:
                 p[NameObject("/Parent")] = self._pages
         if not self.incremental:
-            # pypdf lists every page under the root and leaves /Count alone. The nodes this
-            # leaves unreached are still written, as every object is.
             cast(DictionaryObject, self._pages.get_object())[NameObject("/Kids")] = ArrayObject(
                 [p.indirect_reference for p in self.flattened_pages]
             )
 
     def _collect_incremental_clone_object_ids(self, reader: Any) -> list[int]:
-        found = {number for entry in reader.xref.values() for number in entry}
-        numbers = sorted((found | set(reader.xref_objStm)) - {0})
-        if len(numbers) > self._count_limit:
+        object_ids: set[int] = set()
+        for xref_entry in reader.xref.values():
+            object_ids.update(filter(None, xref_entry))
+        object_ids.update(filter(None, reader.xref_objStm))
+        object_count = len(object_ids)
+        if object_count > self._incremental_clone_object_count_limit:
             raise LimitReachedError(
-                f"Incremental clone object count {len(numbers)} exceeds "
-                f"maximum allowed count {self._count_limit}."
+                f"Incremental clone object count {object_count} exceeds "
+                f"maximum allowed count {self._incremental_clone_object_count_limit}."
             )
-        if numbers and numbers[-1] > self._id_limit:
+        max_object_id = max(object_ids, default=0)
+        if max_object_id > self._incremental_clone_object_id_limit:
             raise LimitReachedError(
-                f"Incremental clone object ID {numbers[-1]} exceeds "
-                f"maximum allowed ID {self._id_limit}."
+                f"Incremental clone object ID {max_object_id} exceeds "
+                f"maximum allowed ID {self._incremental_clone_object_id_limit}."
             )
-        return numbers
-
-    def _clone_in_place(self, reader: Any) -> None:
-        """Copy every object under its own number, as an update has to refer to them."""
-        numbers = self._collect_incremental_clone_object_ids(reader)
-        # A generation only grows when a number is reused, so the highest one listed is the
-        # one references point to.
-        generations = {
-            number: generation
-            for generation in sorted(reader.xref)
-            for number in reader.xref[generation]
-        }
-        self._objects = [None] * (numbers[-1] if numbers else 0)
-        for number in numbers:
-            generation = generations.get(number, 0)
-            target = reader.get_object(IndirectObject(number, generation, reader))
-            if target is None or isinstance(target, NullObject):
-                continue
-            duplicate = self._same_numbers(target)
-            duplicate.indirect_reference = IndirectObject(number, generation, self)
-            self._objects[number - 1] = duplicate
-        reference = reader.trailer.raw_get("/Root")
-        self._root_object = self._objects[reference.idnum - 1]
-        self._pages = self._same_numbers(self._root_object.raw_get("/Pages"))
-
-    def _same_numbers(self, value: Any) -> Any:
-        if isinstance(value, IndirectObject):
-            return IndirectObject(value.idnum, value.generation, self)
-        duplicate = self._empty_copy(value)
-        if isinstance(value, DictionaryObject):
-            for key, item in dict.items(value):
-                dict.__setitem__(duplicate, key, self._same_numbers(item))
-        elif isinstance(value, ArrayObject):
-            duplicate.extend(self._same_numbers(item) for item in list.__iter__(value))
-        elif duplicate is value:
-            duplicate = copy(value)
-            duplicate.indirect_reference = None
-        return duplicate
+        return sorted(object_ids)
 
     def _flatten(self, list_only: bool = False) -> None:
         """List the pages, moving what they inherit from the tree into each of them."""
@@ -200,24 +156,20 @@ class CloneWriter:
 
     def clone_document_from_reader(self, reader: Any, after_page_append: Any = None) -> None:
         self.clone_reader_document_root(reader)
+        inf = reader._info
         if self.incremental:
-            info = reader.trailer.get("/Info") if not isinstance(reader, PdfWriter) else None
-            if isinstance(info, IndirectObject):
-                self._info_obj = IndirectObject(info.idnum, info.generation, self)
-            elif not is_null_or_none(info):
-                self._info_obj = self._add_object(cast(Any, info).clone(self))
-        else:
-            inf = reader._info
             if inf is not None:
-                self._info_obj = self._add_object(inf.clone(self))
-        identifier = reader._file_identifiers
-        if identifier is not None:
-            self._file_identifiers = ArrayObject(
-                ByteStringObject(item.original_bytes)
-                if isinstance(item, TextStringObject)
-                else item
-                for item in identifier
-            )
+                self._info_obj = cast(IndirectObject, inf.clone(self).indirect_reference)
+                assert isinstance(self._info, DictionaryObject), "mypy"
+                # The facade's digest, where pypdf stores the dictionary's hash_bin.
+                index = self._info_obj.indirect_reference.idnum - 1
+                self._original_hash[index] = _digest_core(self._core_form(index))
+        elif inf is not None:
+            self._info_obj = self._add_object(inf.clone(self))
+        with contextlib.suppress(AttributeError):
+            self._file_identifiers = cast(ArrayObject, reader._file_identifiers).clone(self)
         if callable(after_page_append):
-            for page in self.flattened_pages:
-                after_page_append(page)
+            for page in cast(
+                ArrayObject, cast(DictionaryObject, self._pages.get_object())["/Kids"]
+            ):
+                after_page_append(page.get_object())

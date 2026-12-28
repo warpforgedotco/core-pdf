@@ -62,7 +62,12 @@ from core_pdf_compat.pypdf.generic import (
     create_string_object,
     is_null_or_none,
 )
-lazy from core_pdf_compat.pypdf.errors import DeprecationError, LimitReachedError, PdfReadError
+lazy from core_pdf_compat.pypdf.errors import (
+    DeprecationError,
+    LimitReachedError,
+    PdfReadError,
+    PyPdfError,
+)
 
 from ._generic_trees import _parse_pdf_date, flatten_name_tree, iter_name_tree
 
@@ -110,15 +115,6 @@ class LazyDict(Mapping[Any, Any]):
 
     def __str__(self) -> str:
         return f"LazyDict(keys={list(self.keys())})"
-
-
-HEADERS = tuple(f"%PDF-{version}" for version in ("1.3", "1.4", "1.5", "1.6", "1.7", "2.0"))
-
-
-def highest_header(first: str, second: str) -> str:
-    """The later of two PDF headers. A malformed one does not count."""
-    known = [HEADERS.index(header) for header in (first, second) if header in HEADERS]
-    return HEADERS[max(known)] if known else first
 
 
 def _info_text(key: str) -> property:
@@ -257,7 +253,23 @@ def _kid_position(kids: ArrayObject, page: Any, index: int, pages: Any) -> int:
 
 
 class PdfDocCommon:
-    strict: bool
+    strict: bool = False  # default
+
+    flattened_pages: Any = None
+
+    _readonly: bool = False
+
+    @property
+    def _info(self) -> DictionaryObject | None:
+        raise NotImplementedError
+
+    @property
+    def metadata(self) -> DocumentInformation | None:
+        retval = DocumentInformation()
+        if self._info is None:
+            return None
+        retval.update(self._info)
+        return retval
 
     @property
     def pages(self) -> Any:
@@ -297,6 +309,38 @@ class PdfDocCommon:
     @property
     def xmp_metadata(self) -> Any:
         return self.root_object.xmp_metadata
+
+    def _get_page_in_node(self, page_number: int) -> tuple[DictionaryObject, int]:
+        top = cast(DictionaryObject, self.root_object["/Pages"])
+        visited: set[int] = set()
+
+        def recursive_call(_node: DictionaryObject, mi: int) -> tuple[Any, int]:
+            _node_id = id(_node)
+            if _node_id in visited:
+                raise LimitReachedError("Detected cycle in /Pages hierarchy when retrieving page.")
+            visited.add(_node_id)
+            ma = cast(int, _node.get("/Count", 1))
+            if _node.get("/Type") == "/Page":
+                if page_number == mi:
+                    return (_node, -1)
+                return (None, mi + 1)
+            if page_number - mi >= ma:
+                if _node == top:
+                    return (top, -1)
+                return (None, mi + ma)
+            for _idx, kid in enumerate(cast(ArrayObject, _node["/Kids"])):
+                kid = cast(DictionaryObject, kid.get_object())
+                n, i = recursive_call(kid, mi)
+                if n is not None:
+                    if i < 0:
+                        return (_node, _idx)
+                    return (n, i)
+                mi = i
+            raise PyPdfError("Unexpectedly cannot find the node.")
+
+        node, idx = recursive_call(top, 0)
+        assert isinstance(node, DictionaryObject), "mypy"
+        return (node, idx)
 
     def _get_page_number_by_indirect(self, indirect_reference: Any) -> int | None:
         raise NotImplementedError
@@ -932,4 +976,4 @@ def _field_labels() -> dict[str, str]:
     return {**FA.attributes_dict(), **CheckboxRadioButtonAttributes.attributes_dict()}
 
 
-__all__ = ("DocumentInformation", "LazyDict", "PdfDocCommon", "_VirtualList", "highest_header")
+__all__ = ("DocumentInformation", "LazyDict", "PdfDocCommon", "_VirtualList")

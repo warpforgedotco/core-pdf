@@ -47,7 +47,12 @@ from core_pdf_compat.pypdf._reader_scan import (
     plain_header,
 )
 from core_pdf_compat.pypdf._text import LegacyTextCaches
-from core_pdf_compat.pypdf.constants import ImageType, ObjectDeletionFlag, UserAccessPermissions
+from core_pdf_compat.pypdf.constants import (
+    ImageType,
+    ObjectDeletionFlag,
+    TrailerKeys,
+    UserAccessPermissions,
+)
 from core_pdf_compat.pypdf.generic import (
     ArrayObject,
     Destination,
@@ -90,8 +95,6 @@ def _source_bytes(stream: PdfInput) -> tuple[Any, bytes, bool]:
         with open(stream, "rb") as source:
             data = source.read()
         return BytesIO(data), data, True
-    if isinstance(stream, (bytes, bytearray, memoryview)):
-        return BytesIO(stream), bytes(stream), False
     readable: Any = stream
     readable.seek(0)
     try:
@@ -650,9 +653,17 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         return obj
 
     @property
-    def _info(self) -> Any:
-        info = self.trailer.get_resolved("/Info")
-        return info if isinstance(info, DictionaryObject) else None
+    def _info(self) -> DictionaryObject | None:
+        info: Any = self.trailer.get(TrailerKeys.INFO, None)
+        if is_null_or_none(info):
+            return None
+        assert info is not None, "mypy"
+        info = info.get_object()
+        if not isinstance(info, DictionaryObject):
+            raise PdfReadError(
+                "Trailer not found or does not point to a document information dictionary"
+            )
+        return info
 
     def _next_object_number(self) -> int:
         # pypdf 7.0.0 allocates past the declared /Size, the file's cross-reference
@@ -701,19 +712,6 @@ class PdfReader(ObjectReader, PdfDocCommon, ClosingMixin):
         # pypdf's trailer is what its walk over the cross-reference data found, even where
         # core recovered more.
         return self.__dict__.get("_generic_trailer", self._scan_trailer)
-
-    @property
-    def metadata(self) -> DocumentInformation | None:
-        info = self.trailer.get_resolved("/Info")
-        if is_null_or_none(info):
-            return None
-        if not isinstance(info, DictionaryObject):
-            raise PdfReadError(
-                "Trailer not found or does not point to a document information dictionary"
-            )
-        metadata = DocumentInformation()
-        metadata.update(info)
-        return metadata
 
     @property
     def xmp_metadata(self) -> Any:

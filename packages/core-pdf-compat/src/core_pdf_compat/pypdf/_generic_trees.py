@@ -613,6 +613,23 @@ class Destination(TreeObject):
             {NameObject("/D"): self.dest_array, NameObject("/S"): NameObject("/GoTo")}
         )
 
+    def write_to_stream(self, stream: Any) -> None:
+        stream.write(b"<<\n")
+        key = NameObject("/D")
+        key.write_to_stream(stream)
+        stream.write(b" ")
+        value = self.dest_array
+        value.write_to_stream(stream)
+
+        key = NameObject("/S")
+        key.write_to_stream(stream)
+        stream.write(b" ")
+        value_s = NameObject("/GoTo")
+        value_s.write_to_stream(stream)
+
+        stream.write(b"\n")
+        stream.write(b">>")
+
     @property
     def title(self) -> str | None:
         return self.get_resolved("/Title")
@@ -678,6 +695,26 @@ class OutlineItem(Destination):
                 form[NameObject(key)] = self.raw_get(key)
         form[NameObject("/Dest")] = self.dest_array
         return form
+
+    def write_to_stream(self, stream: Any) -> None:
+        stream.write(b"<<\n")
+        for key in [
+            NameObject(x)
+            for x in ["/Title", "/Parent", "/First", "/Last", "/Next", "/Prev"]
+            if x in self
+        ]:
+            key.write_to_stream(stream)
+            stream.write(b" ")
+            value = self.raw_get(key)
+            value.write_to_stream(stream)
+            stream.write(b"\n")
+        key = NameObject("/Dest")
+        key.write_to_stream(stream)
+        stream.write(b" ")
+        value = self.dest_array
+        value.write_to_stream(stream)
+        stream.write(b"\n")
+        stream.write(b">>")
 
 
 def _flag(key: str, default: BooleanObject | None) -> property:
